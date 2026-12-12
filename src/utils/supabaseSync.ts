@@ -177,11 +177,6 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
     supabase.from('class_score_sheets').select('*').eq('teacher_id', userId),
   ]);
 
-  if (classesRes.error) throw classesRes.error;
-  if (!classesRes.data || classesRes.data.length === 0) {
-    return null;
-  }
-
   const [teachersRes, accRes, behRes, dailyRes, priorRes, hrRes] = await Promise.all([
     supabase.from('school_teacher_accounts').select('*').eq('teacher_id', userId),
     supabase.from('class_access_accounts').select('*').eq('teacher_id', userId),
@@ -190,6 +185,15 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
     supabase.from('student_prior_transcripts').select('*').eq('teacher_id', userId),
     supabase.from('homeroom_narrative_reports').select('*').eq('teacher_id', userId),
   ]);
+
+  if (classesRes.error) throw classesRes.error;
+  const hasAnyCloudData =
+    Boolean(profileRes.data) ||
+    (classesRes.data && classesRes.data.length > 0) ||
+    Boolean(!teachersRes.error && teachersRes.data && teachersRes.data.length > 0);
+  if (!hasAnyCloudData) {
+    return null;
+  }
 
   const classes: Classroom[] = classesRes.data.map((row, idx) => ({
     id: String(row.id),
@@ -202,7 +206,7 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
         : String(row.grade_level || '').includes('៩') || String(row.grade_level || '').includes('១២')
         ? 25
         : 0,
-    classCode: String(row.class_code || `HSSP-C${idx + 1}`),
+    classCode: String(row.class_code || `CLS-${idx + 1}`),
     academicYear: String(row.academic_year || ''),
     roomNumber: String(row.room_number || ''),
     homeroomTeacher: String(row.homeroom_teacher || ''),
@@ -434,17 +438,17 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
   const activeClassId =
     prof?.active_class_id && classes.some((c) => c.id === prof.active_class_id)
       ? String(prof.active_class_id)
-      : classes[0].id;
+      : classes[0]?.id || '';
 
   const result: AppDatabase = {
     settings: {
-      schoolName: String(prof?.school_name || 'វិទ្យាល័យហ៊ុនសែនសំពៅពូន'),
-      departmentName: String(prof?.department_name || 'មន្ទីរអប់រំ យុវជន និងកីឡា ខេត្តកណ្ដាល'),
+      schoolName: String(prof?.school_name || ''),
+      departmentName: String(prof?.department_name || ''),
       teacherName: String(prof?.teacher_name || ''),
       teacherPhone: String(prof?.teacher_phone || ''),
       principalName: String(prof?.principal_name || ''),
       academicYear: String(prof?.academic_year || '២០២៦-២០២៧'),
-      provinceOrCity: String(prof?.province_or_city || 'ក្រុងសំពៅពូន ខេត្តកណ្ដាល'),
+      provinceOrCity: String(prof?.province_or_city || ''),
     },
     activeClassId,
     teachers,

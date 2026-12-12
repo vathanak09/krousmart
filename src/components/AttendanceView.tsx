@@ -83,8 +83,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     date: todayIso,
     session: 'ព្រឹក',
     cleanliness: 'ល្អ',
-    dutyGroup: 'ក្រុមទី ១',
-    teacherPresenceNote: 'គ្រូមកបង្រៀនគ្រប់ម៉ោង',
+    dutyGroup: '',
+    teacherPresenceNote: '',
     disciplineNote: '',
   });
 
@@ -459,6 +459,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           </div>
 
           {/* Compact High-Density One-Tap Rows (Optimized for 45–60 Students!) */}
+          {classStudents.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
+              មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។ សូមបញ្ចូលបញ្ជីសិស្សក្នុង «សិស្ស» ជាមុនសិន។
+            </div>
+          ) : (
           <div className="space-y-1.5">
             {visibleStudents.map(({ stu, rollNo }) => {
               const entry = resolvedEntries[stu.id] || { status: 'present', note: '' };
@@ -553,6 +558,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               );
             })}
           </div>
+          )}
 
           {/* Optional Note Card */}
           <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
@@ -727,6 +733,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
             <h3 className="text-sm font-bold text-slate-900">ប្រវត្តិការស្រង់វត្តមានទាំងអស់</h3>
+            {classRecords.length === 0 ? (
+              <p className="text-xs text-slate-500 py-2">មិនទាន់មានកំណត់ត្រាវត្តមាននៅឡើយទេ។</p>
+            ) : (
             <div className="space-y-2">
               {classRecords.slice(0, 20).map((rec) => {
                 const pCnt = Object.values(rec.entries).filter((e) => e.status === 'permission').length;
@@ -771,6 +780,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 );
               })}
             </div>
+            )}
           </div>
         </div>
       )}
@@ -836,6 +846,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   type="text"
                   value={journalForm.dutyGroup}
                   onChange={(e) => setJournalForm({ ...journalForm, dutyGroup: e.target.value })}
+                  placeholder="ឧ. ក្រុមទី ១"
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                 />
               </div>

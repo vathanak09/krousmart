@@ -8,6 +8,7 @@ import {
   Crown,
   FileBarChart2,
   FileSpreadsheet,
+  FolderPlus,
   GraduationCap,
   Home,
   Loader2,
@@ -55,7 +56,7 @@ import {
   syncDatabaseToCloud,
 } from './utils/supabaseSync';
 import {
-  createInitialSeedDatabase,
+  createEmptyDatabase,
   normalizeDatabase,
   normalizeTeacherAccount,
 } from './utils/seedData';
@@ -70,8 +71,8 @@ import { SupabaseCloudModal } from './components/SupabaseCloudModal';
 import { RoleLoginPortal } from './components/RoleLoginPortal';
 import { AppSelect } from './components/ui/SystemControls';
 
-const LOCAL_STORAGE_KEY = 'krou_smart_hssp_db_v4';
-const SESSION_STORAGE_KEY = 'krou_smart_hssp_session_v4';
+const LOCAL_STORAGE_KEY = 'krou_smart_db_v5';
+const SESSION_STORAGE_KEY = 'krou_smart_session_v5';
 
 interface WorkspaceProps {
   currentPath: AppRoutePath;
@@ -149,7 +150,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     return {
       role: 'admin',
       accountId: 'school_admin',
-      displayName: 'Admin វិទ្យាល័យហ៊ុនសែនសំពៅពូន',
+      displayName: 'Admin សាលា',
       assignedClassIds: [],
       impersonatingFromAdmin: false,
     };
@@ -241,15 +242,14 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
       if (localParsed) return;
 
-      const seeded = createInitialSeedDatabase();
+      const emptyDb = createEmptyDatabase();
       if (mounted) {
-        setDb(seeded);
-        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(seeded));
-        fetch('/api/data', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(seeded),
-        }).catch(() => {});
+        setDb(emptyDb);
+        try {
+          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(emptyDb));
+        } catch {
+          // ignore
+        }
       }
     }
 
@@ -297,7 +297,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             // ignore
           }
           setLastRealtimeSyncAt(new Date().toISOString());
-        } else if (dbRef.current) {
+        } else if (
+          dbRef.current &&
+          (dbRef.current.classes.length > 0 ||
+            dbRef.current.teachers.length > 0 ||
+            Boolean(dbRef.current.settings.schoolName))
+        ) {
           await pushDbToCloudNow(cloudUser.id, dbRef.current);
         }
       } catch (err) {
@@ -443,7 +448,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   // Visible classrooms restricted strictly by role (uses live teacher record so newly added classes appear at once)
   const accessibleClasses = useMemo(() => {
-    if (!db) return [];
+    if (!db || db.classes.length === 0) return [];
     if (session.role === 'admin') {
       return db.classes;
     }
@@ -452,18 +457,17 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         ? currentTeacher?.assignedClassIds ?? session.assignedClassIds
         : session.assignedClassIds;
     if (!allowedIds || allowedIds.length === 0) {
-      return session.role === 'class_leader' ? [db.classes[0]] : db.classes;
+      return session.role === 'class_leader' ? db.classes.slice(0, 1) : db.classes;
     }
     const filtered = db.classes.filter((c) => allowedIds.includes(c.id));
-    return filtered.length > 0 ? filtered : [db.classes[0]];
+    return filtered.length > 0 ? filtered : db.classes.slice(0, 1);
   }, [db, session, currentTeacher]);
 
   const activeClass: Classroom | undefined = useMemo(() => {
-    if (!db) return undefined;
+    if (!db || accessibleClasses.length === 0) return undefined;
     return (
       accessibleClasses.find((c) => c.id === db.activeClassId) ||
-      accessibleClasses[0] ||
-      db.classes[0]
+      accessibleClasses[0]
     );
   }, [db, accessibleClasses]);
 
@@ -515,13 +519,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     return { mobileNavItems: mobile, desktopNavItems: desktop };
   }, [session.role]);
 
-  if (!db || !activeClass) {
+  if (!db) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50">
         <div className="flex items-center gap-3 rounded-2xl bg-white px-6 py-4 shadow-md">
           <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
           <span className="text-sm font-bold text-slate-700">
-            កំពុងបើក Krou.Smart • វិទ្យាល័យហ៊ុនសែនសំពៅពូន...
+            កំពុងបើក Krou.Smart...
           </span>
         </div>
       </div>
@@ -552,7 +556,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       impersonatedBy: {
         role: 'admin',
         accountId: 'school_admin',
-        displayName: 'Admin វិទ្យាល័យហ៊ុនសែនសំពៅពូន',
+        displayName: db.settings.schoolName ? `Admin ${db.settings.schoolName}` : 'Admin សាលា',
         assignedClassIds: [],
         activeClassId: db?.activeClassId,
       },
@@ -606,7 +610,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       setSession({
         role: 'admin',
         accountId: 'school_admin',
-        displayName: 'Admin វិទ្យាល័យហ៊ុនសែនសំពៅពូន',
+        displayName: db.settings.schoolName ? `Admin ${db.settings.schoolName}` : 'Admin សាលា',
         assignedClassIds: [],
         impersonatingFromAdmin: false,
       });
@@ -728,7 +732,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleDeleteClassroom = (classId: string) => {
     setDb((prev) => {
-      if (!prev || prev.classes.length <= 1) return prev;
+      if (!prev) return prev;
       const remaining = prev.classes.filter((c) => c.id !== classId);
       const validSet = new Set(remaining.map((c) => c.id));
       const nextTeachers = prev.teachers.map((t) =>
@@ -746,7 +750,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         ...prev,
         classes: remaining,
         teachers: nextTeachers,
-        activeClassId: prev.activeClassId === classId ? remaining[0].id : prev.activeClassId,
+        activeClassId:
+          prev.activeClassId === classId ? remaining[0]?.id || '' : prev.activeClassId,
         students: prev.students.filter((s) => s.classId !== classId),
         teachingLogs: prev.teachingLogs.filter((l) => l.classId !== classId),
         attendanceRecords: prev.attendanceRecords.filter((r) => r.classId !== classId),
@@ -988,7 +993,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     fileName: string,
     targetClassId?: string
   ) => {
-    const resolvedClassId = targetClassId || activeClass.id;
+    const resolvedClassId = targetClassId || activeClass?.id;
+    if (!resolvedClassId) return;
     setDb((prev) => {
       if (!prev) return prev;
       const sheetId = `${resolvedClassId}_${periodId}`;
@@ -1122,9 +1128,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         return nextDb;
       });
 
-      const classSheetsCount = latestDb.scoreSheets.filter(
-        (s) => s.classId === activeClass.id
-      ).length;
+      const classSheetsCount = activeClass
+        ? latestDb.scoreSheets.filter((s) => s.classId === activeClass.id).length
+        : latestDb.scoreSheets.length;
       return { ok: true, sheetsCount: classSheetsCount, source };
     } catch {
       return { ok: false, sheetsCount: 0, source: 'Database' };
@@ -1136,7 +1142,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     config: PeriodGradingConfig,
     targetClassId?: string
   ) => {
-    const resolvedClassId = targetClassId || activeClass.id;
+    const resolvedClassId = targetClassId || activeClass?.id;
+    if (!resolvedClassId) return;
     setDb((prev) => {
       if (!prev) return prev;
       const sheetId = `${resolvedClassId}_${periodId}`;
@@ -1157,6 +1164,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleUpdateStudentComment = (periodId: string, studentId: string, comment: string) => {
+    if (!activeClass) return;
     setDb((prev) => {
       if (!prev) return prev;
       const sheetId = `${activeClass.id}_${periodId}`;
@@ -1198,7 +1206,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             <h1 className="text-base font-extrabold tracking-tight text-indigo-950 truncate">
               Krou.Smart
             </h1>
-            <p className="text-[11px] text-slate-500 truncate">{db.settings.schoolName}</p>
+            <p className="text-[11px] text-slate-500 truncate">
+              {db.settings.schoolName || 'ប្រព័ន្ធគ្រប់គ្រងបន្ទុកថ្នាក់'}
+            </p>
           </div>
         </div>
 
@@ -1221,31 +1231,41 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
             ថ្នាក់កំពុងមើល ({accessibleClasses.length} ថ្នាក់)
           </label>
-          <AppSelect
-            value={activeClass.id}
-            onChange={(val) => setDb({ ...db, activeClassId: val })}
-            title="ជ្រើសថ្នាក់រៀន"
-            options={accessibleClasses.map((c) => {
-              const isHr = session.role === 'teacher' && c.id === homeroomClassIdForTeacher;
-              const isTeach = session.role === 'teacher' && c.id !== homeroomClassIdForTeacher;
-              return {
-                value: c.id,
-                label: isHr ? `⭐ ${c.name} (បន្ទុកថ្នាក់)` : isTeach ? `📘 ${c.name} (បង្រៀន)` : `${c.name} (${c.classCode})`,
-                subLabel: isHr
-                  ? `${c.classCode} • លិខិតរដ្ឋបាល & គ្រប់មុខងារ`
-                  : isTeach
-                  ? `${c.classCode} • វត្តមាន សិស្ស មេរៀន`
-                  : undefined,
-                group:
-                  session.role === 'teacher'
-                    ? isHr
-                      ? '⭐ ថ្នាក់ទទួលបន្ទុក (ចេញលិខិតរដ្ឋបាល)'
-                      : '📘 ថ្នាក់បង្រៀនបន្ថែម'
+          {activeClass && accessibleClasses.length > 0 ? (
+            <AppSelect
+              value={activeClass.id}
+              onChange={(val) => setDb({ ...db, activeClassId: val })}
+              title="ជ្រើសថ្នាក់រៀន"
+              options={accessibleClasses.map((c) => {
+                const isHr = session.role === 'teacher' && c.id === homeroomClassIdForTeacher;
+                const isTeach = session.role === 'teacher' && c.id !== homeroomClassIdForTeacher;
+                return {
+                  value: c.id,
+                  label: isHr ? `⭐ ${c.name} (បន្ទុកថ្នាក់)` : isTeach ? `📘 ${c.name} (បង្រៀន)` : `${c.name} (${c.classCode})`,
+                  subLabel: isHr
+                    ? `${c.classCode} • លិខិតរដ្ឋបាល & គ្រប់មុខងារ`
+                    : isTeach
+                    ? `${c.classCode} • វត្តមាន សិស្ស មេរៀន`
                     : undefined,
-              };
-            })}
-            className="w-full rounded-xl border-2 border-indigo-100 bg-indigo-50/60 px-3 py-2 text-xs font-extrabold text-indigo-950"
-          />
+                  group:
+                    session.role === 'teacher'
+                      ? isHr
+                        ? '⭐ ថ្នាក់ទទួលបន្ទុក (ចេញលិខិតរដ្ឋបាល)'
+                        : '📘 ថ្នាក់បង្រៀនបន្ថែម'
+                      : undefined,
+                };
+              })}
+              className="w-full rounded-xl border-2 border-indigo-100 bg-indigo-50/60 px-3 py-2 text-xs font-extrabold text-indigo-950"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => navigateToTab('settings')}
+              className="w-full rounded-xl border border-dashed border-indigo-300 bg-indigo-50/40 px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-50 text-left"
+            >
+              + បង្កើតថ្នាក់រៀនដំបូង
+            </button>
+          )}
         </div>
 
         <nav className="flex-1 space-y-1 p-3 overflow-y-auto">
@@ -1364,7 +1384,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 </div>
                 <div>
                   <span className="text-sm font-extrabold text-indigo-950">Krou.Smart</span>
-                  <p className="text-[10px] text-slate-500 truncate">{db.settings.schoolName}</p>
+                  <p className="text-[10px] text-slate-500 truncate">
+                    {db.settings.schoolName || 'ប្រព័ន្ធគ្រប់គ្រងបន្ទុកថ្នាក់'}
+                  </p>
                 </div>
               </div>
               <button onClick={() => setMobileMenuOpen(false)} className="rounded-lg p-1.5 text-slate-500">
@@ -1456,7 +1478,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 <span className="truncate">
                   {session.impersonatedBy?.role === 'teacher' ? 'គ្រូកំពុងដើរតួជា៖' : 'Admin កំពុងដើរតួជា៖'}{' '}
                   <strong>{session.displayName}</strong>
-                  {session.leaderPosition ? ` (${session.leaderPosition})` : ''} • {activeClass.name}
+                  {session.leaderPosition ? ` (${session.leaderPosition})` : ''}
+                  {activeClass ? ` • ${activeClass.name}` : ''}
                 </span>
               </div>
               <button
@@ -1486,36 +1509,48 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     {roleBadgeInfo.label}
                   </span>
                 </div>
-                <p className="text-[10px] text-slate-500 truncate">{db.settings.schoolName}</p>
+                <p className="text-[10px] text-slate-500 truncate">
+                  {db.settings.schoolName || 'ប្រព័ន្ធគ្រប់គ្រងបន្ទុកថ្នាក់'}
+                </p>
               </div>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0 min-w-0">
-              <AppSelect
-                value={activeClass.id}
-                onChange={(val) => setDb({ ...db, activeClassId: val })}
-                title="ជ្រើសថ្នាក់រៀន"
-                options={accessibleClasses.map((c) => {
-                  const isHr = session.role === 'teacher' && c.id === homeroomClassIdForTeacher;
-                  const isTeach = session.role === 'teacher' && c.id !== homeroomClassIdForTeacher;
-                  return {
-                    value: c.id,
-                    label: isHr ? `⭐ ${c.name}` : isTeach ? `📘 ${c.name}` : c.name,
-                    subLabel: isHr
-                      ? `${c.classCode} • ថ្នាក់ទទួលបន្ទុក (ចេញលិខិតរដ្ឋបាល)`
-                      : isTeach
-                      ? `${c.classCode} • ថ្នាក់បង្រៀនបន្ថែម`
-                      : c.classCode,
-                    group:
-                      session.role === 'teacher'
-                        ? isHr
-                          ? '⭐ ថ្នាក់ទទួលបន្ទុក (ចេញលិខិតរដ្ឋបាល)'
-                          : '📘 ថ្នាក់បង្រៀនបន្ថែម'
-                        : undefined,
-                  };
-                })}
-                className="max-w-[132px] rounded-xl border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-xs font-extrabold text-indigo-950"
-              />
+              {activeClass && accessibleClasses.length > 0 ? (
+                <AppSelect
+                  value={activeClass.id}
+                  onChange={(val) => setDb({ ...db, activeClassId: val })}
+                  title="ជ្រើសថ្នាក់រៀន"
+                  options={accessibleClasses.map((c) => {
+                    const isHr = session.role === 'teacher' && c.id === homeroomClassIdForTeacher;
+                    const isTeach = session.role === 'teacher' && c.id !== homeroomClassIdForTeacher;
+                    return {
+                      value: c.id,
+                      label: isHr ? `⭐ ${c.name}` : isTeach ? `📘 ${c.name}` : c.name,
+                      subLabel: isHr
+                        ? `${c.classCode} • ថ្នាក់ទទួលបន្ទុក (ចេញលិខិតរដ្ឋបាល)`
+                        : isTeach
+                        ? `${c.classCode} • ថ្នាក់បង្រៀនបន្ថែម`
+                        : c.classCode,
+                      group:
+                        session.role === 'teacher'
+                          ? isHr
+                            ? '⭐ ថ្នាក់ទទួលបន្ទុក (ចេញលិខិតរដ្ឋបាល)'
+                            : '📘 ថ្នាក់បង្រៀនបន្ថែម'
+                          : undefined,
+                    };
+                  })}
+                  className="max-w-[132px] rounded-xl border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-xs font-extrabold text-indigo-950"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => navigateToTab('settings')}
+                  className="max-w-[132px] truncate rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-extrabold text-indigo-800"
+                >
+                  + បង្កើតថ្នាក់
+                </button>
+              )}
               <button
                 onClick={() => setRoleModalOpen(true)}
                 className={`rounded-xl border p-2 shrink-0 ${roleBadgeInfo.cls}`}
@@ -1527,127 +1562,190 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           </header>
         </div>
 
-        <main className="flex-1 p-3.5 sm:p-5 lg:p-7 pb-24 lg:pb-8 max-w-[1380px] w-full mx-auto">
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              db={db}
-              activeClass={activeClass}
-              session={session}
-              onNavigate={navigateToTab}
-              onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
-              onOpenReport={handleOpenReport}
-              onActAsTeacher={handleActAsTeacher}
-              onActAsClassLeader={handleActAsClassLeader}
-            />
-          )}
+        <main className="flex-1 p-3.5 sm:p-5 lg:p-7 pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1380px] w-full mx-auto">
+          {!activeClass && activeTab !== 'settings' ? (
+            <div className="mx-auto max-w-2xl rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm text-center space-y-4 my-4">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
+                <FolderPlus className="h-7 w-7" />
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="font-moul text-base sm:text-lg text-slate-900">
+                  ចាប់ផ្ដើមជាមួយទិន្នន័យពិតរបស់អ្នក
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  ប្រព័ន្ធស្អាត (មិនមានទិន្នន័យគំរូទេ)។{' '}
+                  {isManager
+                    ? 'សូមចូលទៅ «កំណត់ (Setting)» ដើម្បីបំពេញព័ត៌មានសាលា បង្កើតថ្នាក់រៀនដំបូង បន្ថែមគណនីគ្រូ និងបញ្ចូលបញ្ជីសិស្សពិត ឬស្ដារពីឯកសារបម្រុងទុក។'
+                    : 'មិនទាន់មានថ្នាក់រៀនក្នុងប្រព័ន្ធនៅឡើយទេ។ សូមសួរ Admin ឬ គ្រូបន្ទុកថ្នាក់បង្កើតថ្នាក់រៀនជាមុនសិន។'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                {isManager ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => navigateToTab('settings')}
+                      className="inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-5 py-3 text-xs sm:text-sm font-extrabold text-white shadow-sm hover:bg-indigo-700 active:scale-[0.99] transition"
+                    >
+                      <Settings className="h-4 w-4" />
+                      បើក Setting ដើម្បីបង្កើតថ្នាក់ & សាលា
+                    </button>
+                    {isSupabaseConfigured && (
+                      <button
+                        type="button"
+                        onClick={() => setCloudModalOpen(true)}
+                        className="inline-flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-bold text-emerald-800 hover:bg-emerald-100 transition"
+                      >
+                        <Cloud className="h-4 w-4" />
+                        ភ្ជាប់ / ទាញពី Supabase Cloud
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setRoleModalOpen(true)}
+                    className="inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-5 py-3 text-xs sm:text-sm font-extrabold text-white shadow-sm"
+                  >
+                    ប្ដូរគណនី / តួនាទី
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              {activeTab === 'dashboard' && activeClass && (
+                <DashboardView
+                  db={db}
+                  activeClass={activeClass}
+                  session={session}
+                  onNavigate={navigateToTab}
+                  onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                  onOpenReport={handleOpenReport}
+                  onActAsTeacher={handleActAsTeacher}
+                  onActAsClassLeader={handleActAsClassLeader}
+                />
+              )}
 
-          {activeTab === 'attendance' && (
-            <AttendanceView
-              db={db}
-              activeClass={activeClass}
-              session={session}
-              onSaveAttendanceRecord={handleSaveAttendanceRecord}
-              onDeleteAttendanceRecord={handleDeleteAttendanceRecord}
-              onSaveClassDailyLog={handleSaveClassDailyLog}
-              onDeleteClassDailyLog={handleDeleteClassDailyLog}
-            />
-          )}
+              {activeTab === 'attendance' && activeClass && (
+                <AttendanceView
+                  db={db}
+                  activeClass={activeClass}
+                  session={session}
+                  onSaveAttendanceRecord={handleSaveAttendanceRecord}
+                  onDeleteAttendanceRecord={handleDeleteAttendanceRecord}
+                  onSaveClassDailyLog={handleSaveClassDailyLog}
+                  onDeleteClassDailyLog={handleDeleteClassDailyLog}
+                />
+              )}
 
-          {activeTab === 'students' && (
-            <StudentsView
-              db={db}
-              activeClass={activeClass}
-              session={session}
-              onSaveStudent={handleSaveStudent}
-              onBulkAddStudents={handleBulkAddStudents}
-              onDeleteStudent={handleDeleteStudent}
-              onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
-              onSaveBehaviorLog={handleSaveBehaviorLog}
-              onDeleteBehaviorLog={handleDeleteBehaviorLog}
-            />
-          )}
+              {activeTab === 'students' && activeClass && (
+                <StudentsView
+                  db={db}
+                  activeClass={activeClass}
+                  session={session}
+                  onSaveStudent={handleSaveStudent}
+                  onBulkAddStudents={handleBulkAddStudents}
+                  onDeleteStudent={handleDeleteStudent}
+                  onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
+                  onSaveBehaviorLog={handleSaveBehaviorLog}
+                  onDeleteBehaviorLog={handleDeleteBehaviorLog}
+                />
+              )}
 
-          {activeTab === 'teaching' && (
-            <TeachingAndAttendanceView
-              db={db}
-              activeClass={activeClass}
-              session={session}
-              onSaveTeachingLog={handleSaveTeachingLog}
-              onDeleteTeachingLog={handleDeleteTeachingLog}
-              onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
-            />
-          )}
+              {activeTab === 'teaching' && activeClass && (
+                <TeachingAndAttendanceView
+                  db={db}
+                  activeClass={activeClass}
+                  session={session}
+                  onSaveTeachingLog={handleSaveTeachingLog}
+                  onDeleteTeachingLog={handleDeleteTeachingLog}
+                  onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
+                />
+              )}
 
-          {activeTab === 'gradebook' && (
-            <RoleRoute
-              currentRole={session.role}
-              allowedRoles={['admin', 'teacher']}
-              onFallback={() => navigateToTab('dashboard')}
-            >
-              <GradebookAndReportsView
-                db={db}
-                activeClass={activeClass}
-                session={session}
-                onImportPeriodScores={handleImportPeriodScores}
-                onImportMultiClassPeriodScores={handleImportMultiClassPeriodScores}
-                onPullLatestFromDatabase={handlePullLatestFromDatabase}
-                onUpdatePeriodConfig={handleUpdatePeriodConfig}
-                onUpdateStudentComment={handleUpdateStudentComment}
-                onOpenReport={handleOpenReport}
-              />
-            </RoleRoute>
-          )}
+              {activeTab === 'gradebook' && activeClass && (
+                <RoleRoute
+                  currentRole={session.role}
+                  allowedRoles={['admin', 'teacher']}
+                  onFallback={() => navigateToTab('dashboard')}
+                >
+                  <GradebookAndReportsView
+                    db={db}
+                    activeClass={activeClass}
+                    session={session}
+                    onImportPeriodScores={handleImportPeriodScores}
+                    onImportMultiClassPeriodScores={handleImportMultiClassPeriodScores}
+                    onPullLatestFromDatabase={handlePullLatestFromDatabase}
+                    onUpdatePeriodConfig={handleUpdatePeriodConfig}
+                    onUpdateStudentComment={handleUpdateStudentComment}
+                    onOpenReport={handleOpenReport}
+                  />
+                </RoleRoute>
+              )}
 
-          {activeTab === 'reports' && (
-            <RoleRoute
-              currentRole={session.role}
-              allowedRoles={['admin', 'teacher']}
-              onFallback={() => navigateToTab('dashboard')}
-            >
-              <ReportsHubView
-                key={`${activeClass.id}_${initialReportKey}`}
-                db={db}
-                activeClass={activeClass}
-                session={session}
-                initialReport={initialReportKey}
-                onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
-                onOpenSettings={() => navigateToTab('settings')}
-                onSavePriorTranscript={handleSavePriorTranscript}
-                onDeletePriorTranscript={handleDeletePriorTranscript}
-                onSaveHomeroomReport={handleSaveHomeroomReport}
-              />
-            </RoleRoute>
-          )}
+              {activeTab === 'reports' && activeClass && (
+                <RoleRoute
+                  currentRole={session.role}
+                  allowedRoles={['admin', 'teacher']}
+                  onFallback={() => navigateToTab('dashboard')}
+                >
+                  <ReportsHubView
+                    key={`${activeClass.id}_${initialReportKey}`}
+                    db={db}
+                    activeClass={activeClass}
+                    session={session}
+                    initialReport={initialReportKey}
+                    onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                    onOpenSettings={() => navigateToTab('settings')}
+                    onSavePriorTranscript={handleSavePriorTranscript}
+                    onDeletePriorTranscript={handleDeletePriorTranscript}
+                    onSaveHomeroomReport={handleSaveHomeroomReport}
+                  />
+                </RoleRoute>
+              )}
 
-          {activeTab === 'settings' && (
-            <RoleRoute
-              currentRole={session.role}
-              allowedRoles={['admin', 'teacher']}
-              onFallback={() => navigateToTab('dashboard')}
-            >
-              <SettingsView
-                db={db}
-                activeClass={activeClass}
-                session={session}
-                cloudUserEmail={cloudUser?.email}
-                onUpdateSettings={handleUpdateSettings}
-                onSaveClassroom={handleSaveClassroom}
-                onDeleteClassroom={handleDeleteClassroom}
-                onSelectActiveClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
-                onAppointClassLeader={handleAppointClassLeader}
-                onSaveAccessAccount={handleSaveAccessAccount}
-                onSaveTeacherAccount={handleSaveTeacherAccount}
-                onDeleteTeacherAccount={handleDeleteTeacherAccount}
-                onSetTeacherClassRole={handleSetTeacherClassRole}
-                onActAsTeacher={handleActAsTeacher}
-                onActAsClassLeader={handleActAsClassLeader}
-                onOpenRoleModal={() => setRoleModalOpen(true)}
-                onOpenCloudModal={() => setCloudModalOpen(true)}
-                onOpenReports={() => navigateToTab('reports')}
-                onImportFullBackup={(backup) => setDb(normalizeDatabase(backup))}
-                onResetToSampleData={() => setDb(createInitialSeedDatabase())}
-              />
-            </RoleRoute>
+              {activeTab === 'settings' && (
+                <RoleRoute
+                  currentRole={session.role}
+                  allowedRoles={['admin', 'teacher']}
+                  onFallback={() => navigateToTab('dashboard')}
+                >
+                  <SettingsView
+                    db={db}
+                    activeClass={activeClass}
+                    session={session}
+                    cloudUserEmail={cloudUser?.email}
+                    onUpdateSettings={handleUpdateSettings}
+                    onSaveClassroom={handleSaveClassroom}
+                    onDeleteClassroom={handleDeleteClassroom}
+                    onSelectActiveClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                    onAppointClassLeader={handleAppointClassLeader}
+                    onSaveAccessAccount={handleSaveAccessAccount}
+                    onSaveTeacherAccount={handleSaveTeacherAccount}
+                    onDeleteTeacherAccount={handleDeleteTeacherAccount}
+                    onSetTeacherClassRole={handleSetTeacherClassRole}
+                    onActAsTeacher={handleActAsTeacher}
+                    onActAsClassLeader={handleActAsClassLeader}
+                    onOpenRoleModal={() => setRoleModalOpen(true)}
+                    onOpenCloudModal={() => setCloudModalOpen(true)}
+                    onOpenReports={() => navigateToTab('reports')}
+                    onImportFullBackup={(backup) => setDb(normalizeDatabase(backup))}
+                    onClearAllData={() => {
+                      const emptyDb = createEmptyDatabase();
+                      setDb(emptyDb);
+                      setSession({
+                        role: 'admin',
+                        accountId: 'school_admin',
+                        displayName: 'Admin សាលា',
+                        assignedClassIds: [],
+                        impersonatingFromAdmin: false,
+                      });
+                    }}
+                  />
+                </RoleRoute>
+              )}
+            </>
           )}
         </main>
 

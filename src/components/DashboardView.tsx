@@ -311,7 +311,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <Crown className="h-3 w-3" /> ADMIN សាលា • សិទ្ធិពេញលេញ
               </span>
               <h2 className="mt-1.5 font-moul text-base sm:text-lg leading-relaxed">
-                {db.settings.schoolName}
+                {db.settings.schoolName || 'ប្រព័ន្ធគ្រប់គ្រងសាលារៀន'}
               </h2>
               <p className="text-xs text-indigo-200">
                 កម្រិតថ្នាក់ទី ៧ ដល់ ១២ • ឆ្នាំសិក្សា {db.settings.academicYear}
@@ -339,6 +339,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             </div>
 
+            {db.teachers.filter((t) => t.active).length === 0 ? (
+              <div className="rounded-xl bg-white/10 border border-white/15 px-3 py-3 text-xs text-indigo-100 flex items-center justify-between gap-2">
+                <span>មិនទាន់មានគណនីគ្រូបង្រៀននៅឡើយទេ។</span>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('settings')}
+                  className="rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-indigo-950 shrink-0"
+                >
+                  + បង្កើតគ្រូ
+                </button>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
               {db.teachers
                 .filter((t) => t.active)
@@ -371,6 +383,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   );
                 })}
             </div>
+            )}
           </div>
 
           {schoolPendingAll > 0 && (
@@ -459,7 +472,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-extrabold text-amber-950">
             <UserCheck className="h-4 w-4 text-amber-600 shrink-0" />
-            <span>ដើរតួសាកល្បងជា ប្រធាន / អនុប្រធាន ({activeClass.name})៖</span>
+            <span>ដើរតួជា ប្រធាន / អនុប្រធាន ({activeClass.name})៖</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {appointedLeaders.map((acc) => (

@@ -118,7 +118,7 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
 }) => {
   const isPureAdmin = session.role === 'admin' && !session.impersonatingFromAdmin;
   const [subTab, setSubTab] = useState<'monthly_results' | 'summary'>('monthly_results');
-  const [selectedPeriodId, setSelectedPeriodId] = useState<string>('m_nov');
+  const [selectedPeriodId, setSelectedPeriodId] = useState<string>('m_oct');
   const [summaryMode, setSummaryMode] = useState<'sem1' | 'sem2' | 'annual'>('sem1');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -1183,7 +1183,16 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredResults.map((r, idx) => {
+                  {filteredResults.length === 0 ? (
+                    <tr>
+                      <td colSpan={30} className="p-6 text-center text-xs text-slate-500">
+                        {classStudents.length === 0
+                          ? `មិនទាន់មានសិស្សនៅក្នុង ${activeClass.name} ទេ។ សូមបញ្ចូលបញ្ជីសិស្សជាមុនសិន។`
+                          : 'រកមិនឃើញសិស្សដែលត្រូវនឹងការស្វែងរកទេ។'}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredResults.map((r, idx) => {
                     const semRow = showSemCols ? currentSemesterRowsMap?.get(r.student.id) : undefined;
                     return (
                       <tr key={r.student.id} className="hover:bg-slate-50/80">
@@ -1287,7 +1296,8 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                         )}
                       </tr>
                     );
-                  })}
+                  })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1389,7 +1399,14 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                         </tr>
                       </thead>
                       <tbody>
-                        {calc.rows.map((r, idx) => (
+                        {calc.rows.length === 0 ? (
+                          <tr>
+                            <td colSpan={15} className="p-6 text-center text-xs text-slate-500">
+                              មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។
+                            </td>
+                          </tr>
+                        ) : (
+                        calc.rows.map((r, idx) => (
                           <tr key={r.student.id}>
                             <td className="p-2 border border-slate-200 text-center">{idx + 1}</td>
                             <td className="p-2 border border-slate-200 font-bold">{r.student.fullNameKh}</td>
@@ -1421,7 +1438,8 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                               {r.rank ?? '—'}
                             </td>
                           </tr>
-                        ))}
+                        ))
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -1444,7 +1462,14 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                     </tr>
                   </thead>
                   <tbody>
-                    {annualCalc.rows.map((r, idx) => (
+                    {annualCalc.rows.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="p-6 text-center text-xs text-slate-500">
+                          មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។
+                        </td>
+                      </tr>
+                    ) : (
+                    annualCalc.rows.map((r, idx) => (
                       <tr key={r.student.id}>
                         <td className="p-2 border border-slate-200 text-center">{idx + 1}</td>
                         <td className="p-2 border border-slate-200 font-bold">{r.student.fullNameKh}</td>
@@ -1484,7 +1509,8 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                           </span>
                         </td>
                       </tr>
-                    ))}
+                    ))
+                    )}
                   </tbody>
                 </table>
               </div>

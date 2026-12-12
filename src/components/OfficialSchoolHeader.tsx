@@ -16,9 +16,9 @@ export const OfficialSchoolHeader: React.FC<HeaderProps> = ({
     <div className="mb-5 text-slate-900">
       <div className="grid grid-cols-2 items-start gap-4">
         <div className="text-left text-xs sm:text-sm leading-relaxed">
-          <p className="font-semibold">{settings.departmentName}</p>
-          <p className="font-bold text-indigo-950">{settings.schoolName}</p>
-          <p className="text-slate-600">ឆ្នាំសិក្សា៖ {settings.academicYear}</p>
+          <p className="font-semibold">{settings.departmentName || 'មន្ទីរអប់រំ យុវជន និងកីឡា'}</p>
+          <p className="font-bold text-indigo-950">{settings.schoolName || 'ឈ្មោះសាលារៀន'}</p>
+          <p className="text-slate-600">ឆ្នាំសិក្សា៖ {settings.academicYear || '—'}</p>
         </div>
         <div className="text-center">
           <p className="font-moul text-sm sm:text-base text-indigo-950">
@@ -66,15 +66,15 @@ export const OfficialSignatureFooter: React.FC<FooterProps> = ({
         <p className="font-medium">បានឃើញ និងឯកភាព</p>
         <p className="font-moul text-xs sm:text-sm mt-1">នាយកសាលា</p>
         <div className="h-16" />
-        <p className="font-bold">{settings.principalName}</p>
+        <p className="font-bold">{settings.principalName || '........................'}</p>
       </div>
       <div className="text-center">
         <p className="text-slate-600">
-          ធ្វើនៅ {settings.provinceOrCity || 'ភ្នំពេញ'}, ថ្ងៃទី {todayStr}
+          ធ្វើនៅ {settings.provinceOrCity || '................'}, ថ្ងៃទី {todayStr}
         </p>
         <p className="font-moul text-xs sm:text-sm mt-1">គ្រូបន្ទុកថ្នាក់</p>
         <div className="h-16" />
-        <p className="font-bold">{homeroomTeacher || settings.teacherName}</p>
+        <p className="font-bold">{homeroomTeacher || settings.teacherName || '........................'}</p>
       </div>
     </div>
   );

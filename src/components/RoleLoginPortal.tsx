@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
-  CheckCircle2,
   Cloud,
   Crown,
   GraduationCap,
@@ -45,7 +44,7 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
 }) => {
   const [selectedRole, setSelectedRole] = useState<UserRole>(currentSession.role);
   const [classCodeInput, setClassCodeInput] = useState(
-    db.classes.find((c) => c.id === db.activeClassId)?.classCode || 'HSSP-12A'
+    db.classes.find((c) => c.id === db.activeClassId)?.classCode || ''
   );
   const [pinInput, setPinInput] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -54,7 +53,7 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
     onSelectSession({
       role: 'admin',
       accountId: 'school_admin',
-      displayName: 'Admin វិទ្យាល័យហ៊ុនសែនសំពៅពូន',
+      displayName: db.settings.schoolName ? `Admin ${db.settings.schoolName}` : 'Admin សាលា',
       assignedClassIds: [],
       impersonatingFromAdmin: false,
     });
@@ -168,7 +167,9 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
                 ថ្នាក់ទី ៧–១២
               </span>
             </div>
-            <p className="text-xs text-indigo-100 mt-0.5">{db.settings.schoolName}</p>
+            <p className="text-xs text-indigo-100 mt-0.5">
+              {db.settings.schoolName || 'ប្រព័ន្ធគ្រប់គ្រងបន្ទុកថ្នាក់'}
+            </p>
           </div>
         </div>
       </div>
@@ -263,33 +264,39 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
                 <Sparkles className="h-3.5 w-3.5 text-purple-600" />
                 ដើរតួជាគណនីគ្រូបង្រៀនភ្លាមៗ (មិនបាច់ Login)៖
               </p>
-              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
-                {activeTeachers.map((tch) => {
-                  const hrCls = db.classes.find((c) => c.id === tch.homeroomClassId);
-                  const teachCnt = (tch.teachingClassIds || []).filter(
-                    (id) => id !== tch.homeroomClassId
-                  ).length;
-                  return (
-                    <button
-                      key={tch.id}
-                      type="button"
-                      onClick={() => loginAsTeacher(tch, true)}
-                      className="flex w-full items-center justify-between rounded-xl border border-purple-100 bg-purple-50/40 px-3 py-2 text-left hover:bg-purple-100/60 transition"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-900 truncate">{tch.fullName}</p>
-                        <p className="text-[10px] text-slate-500 truncate">
-                          {hrCls ? `⭐ ${hrCls.name}` : 'គ្រូបង្រៀន'}
-                          {teachCnt > 0 ? ` + 📘 ${teachCnt} ថ្នាក់` : ''}
-                        </p>
-                      </div>
-                      <span className="rounded-lg bg-purple-700 px-2.5 py-1 text-[10px] font-bold text-white shrink-0 ml-2">
-                        ដើរតួភ្លាម →
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              {activeTeachers.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-3 text-center text-[11px] text-slate-500">
+                  មិនទាន់មានគណនីគ្រូបង្រៀនទេ។ អាចបន្ថែមក្នុង «Setting → គ្រូបង្រៀន»។
+                </div>
+              ) : (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                  {activeTeachers.map((tch) => {
+                    const hrCls = db.classes.find((c) => c.id === tch.homeroomClassId);
+                    const teachCnt = (tch.teachingClassIds || []).filter(
+                      (id) => id !== tch.homeroomClassId
+                    ).length;
+                    return (
+                      <button
+                        key={tch.id}
+                        type="button"
+                        onClick={() => loginAsTeacher(tch, true)}
+                        className="flex w-full items-center justify-between rounded-xl border border-purple-100 bg-purple-50/40 px-3 py-2 text-left hover:bg-purple-100/60 transition"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 truncate">{tch.fullName}</p>
+                          <p className="text-[10px] text-slate-500 truncate">
+                            {hrCls ? `⭐ ${hrCls.name}` : 'គ្រូបង្រៀន'}
+                            {teachCnt > 0 ? ` + 📘 ${teachCnt} ថ្នាក់` : ''}
+                          </p>
+                        </div>
+                        <span className="rounded-lg bg-purple-700 px-2.5 py-1 text-[10px] font-bold text-white shrink-0 ml-2">
+                          ដើរតួភ្លាម →
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Instant 1-Tap Act-As Class President / Vice President for Admin */}
@@ -363,12 +370,13 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
             <form onSubmit={handlePinLogin} className="space-y-2.5">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  លេខកូដថ្នាក់ (ឧ. HSSP-12A)
+                  លេខកូដថ្នាក់ (Class Code)
                 </label>
                 <input
                   type="text"
                   value={classCodeInput}
                   onChange={(e) => setClassCodeInput(e.target.value.toUpperCase())}
+                  placeholder="បញ្ចូលកូដថ្នាក់..."
                   className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold uppercase tracking-wider focus:border-indigo-500 focus:outline-none"
                 />
               </div>
@@ -410,68 +418,19 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
               </button>
             </form>
 
-            {/* Quick Test Account Picker */}
-            <div className="border-t border-slate-100 pt-3 space-y-1.5">
-              <p className="text-[11px] font-bold text-slate-500 flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-                ចុចសាកល្បងរហ័ស (គណនីដែលមានស្រាប់)៖
-              </p>
+            {selectedRole === 'teacher' && activeTeachers.length === 0 && (
+              <div className="rounded-xl bg-slate-50 p-3 text-center text-[11px] text-slate-500">
+                <Users className="h-4 w-4 mx-auto mb-1 text-slate-400" />
+                មិនទាន់មានគណនីគ្រូបង្រៀនទេ។ Admin សាលាអាចបង្កើតគណនីគ្រូក្នុង Setting ជាមុន។
+              </div>
+            )}
 
-              {selectedRole === 'teacher' ? (
-                <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                  {activeTeachers.map((tch) => {
-                    const hrCls = db.classes.find((c) => c.id === tch.homeroomClassId);
-                    const teachCnt = (tch.teachingClassIds || []).filter(
-                      (id) => id !== tch.homeroomClassId
-                    ).length;
-                    return (
-                      <button
-                        key={tch.id}
-                        type="button"
-                        onClick={() => loginAsTeacher(tch, false)}
-                        className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left hover:border-indigo-300 hover:bg-indigo-50/40"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-800 truncate">{tch.fullName}</p>
-                          <p className="text-[10px] text-slate-500 truncate">
-                            {hrCls ? `⭐ ${hrCls.name}` : ''}
-                            {teachCnt > 0 ? ` + 📘 ${teachCnt}` : ''} • កូដ {tch.accessCode} • PIN {tch.pin}
-                          </p>
-                        </div>
-                        <CheckCircle2 className="h-4 w-4 text-indigo-500 shrink-0 ml-2" />
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : activeLeaders.length > 0 ? (
-                <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                  {activeLeaders.map((acc) => {
-                    const cls = db.classes.find((c) => c.id === acc.classId);
-                    return (
-                      <button
-                        key={acc.id}
-                        type="button"
-                        onClick={() => loginAsClassLeader(acc)}
-                        className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left hover:border-amber-300 hover:bg-amber-50/40"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-800 truncate">{acc.displayName}</p>
-                          <p className="text-[10px] text-slate-500 truncate">
-                            {cls?.name} • កូដ {acc.accessCode} • PIN {acc.pin}
-                          </p>
-                        </div>
-                        <CheckCircle2 className="h-4 w-4 text-amber-500 shrink-0 ml-2" />
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="rounded-xl bg-slate-50 p-3 text-center text-[11px] text-slate-500">
-                  <Users className="h-4 w-4 mx-auto mb-1 text-slate-400" />
-                  មិនទាន់មានគណនីប្រធាន/អនុប្រធានថ្នាក់ទេ។ គ្រូបង្រៀនអាចចាត់តាំងបាន ៣ នាក់ក្នុង ១ ថ្នាក់។
-                </div>
-              )}
-            </div>
+            {selectedRole === 'class_leader' && activeLeaders.length === 0 && (
+              <div className="rounded-xl bg-slate-50 p-3 text-center text-[11px] text-slate-500">
+                <Users className="h-4 w-4 mx-auto mb-1 text-slate-400" />
+                មិនទាន់មានគណនីប្រធាន/អនុប្រធានថ្នាក់ទេ។ គ្រូបង្រៀនអាចចាត់តាំងបាន ៣ នាក់ក្នុង ១ ថ្នាក់។
+              </div>
+            )}
           </div>
         )}
       </div>

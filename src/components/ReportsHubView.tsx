@@ -93,9 +93,9 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   onSaveHomeroomReport,
 }) => {
   const [activeReport, setActiveReport] = useState<ReportSectionKey>(initialReport);
-  const [selectedPeriodId, setSelectedPeriodId] = useState<string>('m_nov');
+  const [selectedPeriodId, setSelectedPeriodId] = useState<string>('m_oct');
   const [selectedStudentId, setSelectedStudentId] = useState<string>('first');
-  const [honorSource, setHonorSource] = useState<string>('m_nov');
+  const [honorSource, setHonorSource] = useState<string>('m_oct');
   const [honorMode, setHonorMode] = useState<'poster' | 'certificate'>('poster');
   const [honorLimit, setHonorLimit] = useState<5 | 10>(5);
   const [certStudentId, setCertStudentId] = useState<string>('');
@@ -106,14 +106,14 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   // Prior Transcript quick-add form for សៀវភៅសិក្ខាគារិក
   const [addingPrior, setAddingPrior] = useState(false);
   const [priorForm, setPriorForm] = useState({
-    academicYear: '២០២៥-២០២៦',
-    gradeLevel: 'ថ្នាក់ទី ១១',
+    academicYear: '',
+    gradeLevel: '',
     schoolName: db.settings.schoolName,
     trackLabel: TRACK_LABEL_MAP[activeClass.track],
-    sem1Average: 40,
-    sem2Average: 41,
+    sem1Average: 0,
+    sem2Average: 0,
     rank: 1,
-    gradeLetter: 'B',
+    gradeLetter: 'A',
     absentPermission: 0,
     absentUnexcused: 0,
     conduct: 'ល្អណាស់' as ConductGrade,
@@ -206,13 +206,13 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       id: `hr_${activeClass.id}_annual`,
       classId: activeClass.id,
       periodLabel: `ដំណាច់ឆ្នាំសិក្សា ${activeClass.academicYear}`,
-      generalSituation: `ថ្នាក់ ${activeClass.name} (${TRACK_LABEL_MAP[activeClass.track]}) មានសិស្សសរុប ${enrollmentStats.currentTotal} នាក់ (ស្រី ${enrollmentStats.currentFemale} នាក់)។ បរិយាកាសសិក្សាប្រព្រឹត្តទៅដោយរលូន។`,
-      disciplineSummary: 'សិស្សានុសិស្សភាគច្រើនគោរពវិន័យ ឯកសណ្ឋាន និងម៉ោងសិក្សាបានល្អប្រសើរ។',
-      parentMeetingsCount: 2,
-      parentMeetingsNote: 'បានទាក់ទង និងជួបអាណាព្យាបាលតាមប្រព័ន្ធ Telegram និងកិច្ចប្រជុំដើមឆ្នាំ/ឆមាស។',
-      supportForWeakStudents: 'បានបង្កើតក្រុមមិត្តជួយមិត្ត និងផ្ដល់លំហាត់បំប៉នបន្ថែមដល់សិស្សរៀនខ្សោយ។',
-      challenges: 'សិស្សមួយចំនួននៅមានអវត្តមាន និងខ្វះឯកសារហ្វឹកហាត់។',
-      recommendations: 'សូមគណៈគ្រប់គ្រងសាលា និងអាណាព្យាបាលបន្តសហការជំរុញការសិក្សារបស់សិស្ស។',
+      generalSituation: '',
+      disciplineSummary: '',
+      parentMeetingsCount: 0,
+      parentMeetingsNote: '',
+      supportForWeakStudents: '',
+      challenges: '',
+      recommendations: '',
       updatedAt: new Date().toISOString(),
     };
   });
@@ -513,7 +513,12 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           </div>
 
           <div className="space-y-6">
-            {(selectedStudentId === 'all'
+            {activeStudents.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
+                មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។ សូមបញ្ចូលបញ្ជីសិស្សជាមុនសិន។
+              </div>
+            ) : (
+            (selectedStudentId === 'all'
               ? periodCalc.results
               : periodCalc.results.filter((r) => r.student.id === resolvedSingleStudent?.id)
             ).map((res, idx, arr) => {
@@ -662,12 +667,18 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                   />
                 </div>
               );
-            })}
+            })
+            )}
           </div>
         </div>
       )}
 
       {/* ==================== 2. សៀវភៅសិក្ខាគារិក (CUMULATIVE ACADEMIC RECORD) ==================== */}
+      {activeReport === 'sikkha_karik' && !resolvedSingleStudent && (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
+          មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} សម្រាប់បង្ហាញសៀវភៅសិក្ខាគារិកទេ។
+        </div>
+      )}
       {activeReport === 'sikkha_karik' && resolvedSingleStudent && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs no-print">
@@ -1637,7 +1648,12 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
               </div>
 
               <div className="mt-5 space-y-2.5">
-                {honorRollData.items.map((item) => (
+                {honorRollData.items.length === 0 ? (
+                  <p className="rounded-2xl border border-white/15 bg-white/10 p-6 text-center text-xs text-indigo-100">
+                    មិនទាន់មានទិន្នន័យពិន្ទុសម្រាប់បង្ហាញតារាងកិត្តិយសទេ។
+                  </p>
+                ) : (
+                honorRollData.items.map((item) => (
                   <div
                     key={item.student.id}
                     className={`flex items-center justify-between gap-3 rounded-2xl border p-3 ${
@@ -1681,7 +1697,8 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                       <p className="text-[10px] text-indigo-200">/{honorRollData.scaleMax}</p>
                     </div>
                   </div>
-                ))}
+                ))
+                )}
               </div>
 
               <div className="mt-6 flex items-center justify-between text-[11px] text-indigo-200 border-t border-white/10 pt-3">

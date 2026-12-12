@@ -54,7 +54,7 @@ import { AppSelect } from './ui/SystemControls';
 
 interface SettingsViewProps {
   db: AppDatabase;
-  activeClass: Classroom;
+  activeClass?: Classroom;
   session: ActiveSession;
   cloudUserEmail?: string | null;
   onUpdateSettings: (settings: SchoolSettings) => void;
@@ -85,7 +85,7 @@ interface SettingsViewProps {
   onOpenCloudModal?: () => void;
   onOpenReports?: () => void;
   onImportFullBackup: (backup: AppDatabase) => void;
-  onResetToSampleData: () => void;
+  onClearAllData: () => void;
 }
 
 type SettingSubTab = 'my_classes' | 'account' | 'leaders' | 'teachers' | 'classes' | 'school';
@@ -114,7 +114,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenCloudModal,
   onOpenReports,
   onImportFullBackup,
-  onResetToSampleData,
+  onClearAllData,
 }) => {
   const isAdmin = session.role === 'admin';
   const currentTeacher = useMemo(
@@ -172,16 +172,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [currentTeacher, db.classes]);
 
   const classStudents = useMemo(
-    () => db.students.filter((s) => s.classId === activeClass.id && s.status === 'កំពុងសិក្សា'),
-    [db.students, activeClass.id]
+    () =>
+      activeClass
+        ? db.students.filter((s) => s.classId === activeClass.id && s.status === 'កំពុងសិក្សា')
+        : [],
+    [db.students, activeClass]
   );
 
   const getLeaderForPosition = (pos: LeaderPosition) =>
-    db.accessAccounts.find(
-      (a) => a.classId === activeClass.id && a.role === 'class_leader' && a.leaderPosition === pos
-    );
+    activeClass
+      ? db.accessAccounts.find(
+          (a) => a.classId === activeClass.id && a.role === 'class_leader' && a.leaderPosition === pos
+        )
+      : undefined;
 
   const copyLeaderInvite = (acc: ClassAccessAccount) => {
+    if (!activeClass) return;
     const text = `📲 គណនី ${acc.leaderPosition} — Krou.Smart\nសាលា៖ ${db.settings.schoolName}\nថ្នាក់៖ ${activeClass.name}\nឈ្មោះ៖ ${acc.displayName}\n🔑 លេខកូដថ្នាក់៖ ${acc.accessCode}\n🔐 លេខកូដ PIN៖ ${acc.pin}\n(សិទ្ធិ៖ ចុះវត្តមានសិស្ស និងកត់កំណត់ត្រាមេរៀន)`;
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedId(acc.id);
@@ -207,12 +213,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       fullName: '',
       phone: '',
       email: '',
-      accessCode: `HSSP-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+      accessCode: `TCH-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
       pin: generateSixDigitPin(),
-      homeroomClassId: activeClass.id,
+      homeroomClassId: activeClass?.id || '',
       teachingClassIds: [],
       teachingSubjects: '',
-      assignedClassIds: [activeClass.id],
+      assignedClassIds: activeClass ? [activeClass.id] : [],
       active: true,
       createdAt: new Date().toISOString(),
     });
@@ -264,13 +270,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       gradeLevel: preset.defaultGradeLevel,
       track: preset.track,
       englishDeduction: preset.englishDeduction,
-      classCode: `HSSP-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+      classCode: `CLS-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
       academicYear: db.settings.academicYear || '២០២៦-២០២៧',
-      roomNumber: 'អគារ A • បន្ទប់ ១០១',
+      roomNumber: '',
       homeroomTeacher:
         session.role === 'teacher' && defaultRole === 'homeroom'
           ? currentTeacher?.fullName || session.displayName
-          : db.settings.teacherName,
+          : db.settings.teacherName || '',
       homeroomTeacherId:
         session.role === 'teacher' && defaultRole === 'homeroom' ? session.accountId : undefined,
       createdByTeacherId: session.role === 'teacher' ? session.accountId : undefined,
@@ -321,9 +327,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         ...s,
         name: s.name.trim(),
         shortName: (s.shortName || s.name).trim().slice(0, 12),
-        maxScore: Math.max(1, Number(s.maxScore) || 50),
+        maxScore: Math.max(0, Number(s.maxScore) || 0),
       }));
-    if (cleanedSubjects.length === 0) return;
+    if (cleanedSubjects.length === 0 || !cleanedSubjects.some((s) => s.maxScore > 0)) return;
 
     const isNew = !db.classes.some((c) => c.id === editingClass.id);
     const resolvedTeacherRole = session.role === 'teacher' ? newClassRoleForTeacher : undefined;
@@ -357,7 +363,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onSaveTeacherAccount({
       ...teacherProfileForm,
       fullName: teacherProfileForm.fullName.trim(),
-      accessCode: teacherProfileForm.accessCode.trim().toUpperCase() || 'HSSP-TCH',
+      accessCode: teacherProfileForm.accessCode.trim().toUpperCase() || 'TCH-01',
       pin: teacherProfileForm.pin.trim() || generateSixDigitPin(),
     });
     triggerToast('បានរក្សាទុកព័ត៌មានគណនីរបស់អ្នក!');
@@ -374,7 +380,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `KrouSmart_HSSP_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `KrouSmart_backup_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -536,7 +542,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           }`}
         >
           <UserCheck className="h-4 w-4" />
-          ប្រធាន/អនុ ({activeClass.name})
+          ប្រធាន/អនុ ({activeClass?.name || 'មិនទាន់មានថ្នាក់'})
         </button>
 
         {isAdmin && (
@@ -597,7 +603,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {teacherHomeroomClass ? (
               <div
                 className={`rounded-2xl border-2 p-4 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
-                  activeClass.id === teacherHomeroomClass.id
+                  activeClass?.id === teacherHomeroomClass.id
                     ? 'border-amber-400 bg-amber-50/60'
                     : 'border-amber-200 bg-white'
                 }`}
@@ -613,7 +619,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                       {teacherHomeroomClass.classCode}
                     </span>
-                    {activeClass.id === teacherHomeroomClass.id && (
+                    {activeClass?.id === teacherHomeroomClass.id && (
                       <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
                         កំពុងបើកមើល
                       </span>
@@ -621,13 +627,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   <p className="text-xs text-slate-600">
                     {TRACK_LABEL_MAP[teacherHomeroomClass.track]} • សិស្ស{' '}
-                    <strong>{renderClassStatsCount(teacherHomeroomClass.id)}</strong> នាក់ •{' '}
-                    {teacherHomeroomClass.roomNumber}
+                    <strong>{renderClassStatsCount(teacherHomeroomClass.id)}</strong> នាក់
+                    {teacherHomeroomClass.roomNumber ? ` • ${teacherHomeroomClass.roomNumber}` : ''}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  {activeClass.id !== teacherHomeroomClass.id && (
+                  {activeClass?.id !== teacherHomeroomClass.id && (
                     <button
                       type="button"
                       onClick={() => {
@@ -739,9 +745,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {teacherTeachingClasses.map((cls) => {
-                  const isActive = cls.id === activeClass.id;
-                  const canDeleteClass =
-                    cls.createdByTeacherId === currentTeacher.id && db.classes.length > 1;
+                  const isActive = cls.id === activeClass?.id;
+                  const canDeleteClass = cls.createdByTeacherId === currentTeacher.id;
                   return (
                     <div
                       key={cls.id}
@@ -1018,7 +1023,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* ==================== TAB: APPOINT 3 CLASS LEADERS (Teacher & Admin) ==================== */}
-      {subTab === 'leaders' && (
+      {subTab === 'leaders' && !activeClass && (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-3">
+          <Users className="h-8 w-8 mx-auto text-slate-300" />
+          <p className="text-sm font-bold text-slate-700">
+            មិនទាន់មានថ្នាក់រៀនសម្រាប់ចាត់តាំងប្រធាន / អនុប្រធានថ្នាក់ទេ
+          </p>
+          <p className="text-xs text-slate-500">
+            សូមបង្កើតថ្នាក់រៀន និងបញ្ចូលបញ្ជីសិស្សជាមុនសិន។
+          </p>
+          <button
+            type="button"
+            onClick={() => startCreateNewClass(isAdmin ? 'homeroom' : 'teaching')}
+            className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm"
+          >
+            <FolderPlus className="h-4 w-4" /> បង្កើតថ្នាក់រៀនថ្មី
+          </button>
+        </div>
+      )}
+
+      {subTab === 'leaders' && activeClass && (
         <div className="space-y-4">
           <div className="rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 p-4 text-white shadow-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="min-w-0">
@@ -1191,6 +1215,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
 
+          {db.teachers.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-3">
+              <Users className="h-8 w-8 mx-auto text-slate-300" />
+              <p className="text-sm font-bold text-slate-700">
+                មិនទាន់មានគណនីគ្រូបង្រៀននៅឡើយទេ
+              </p>
+              <p className="text-xs text-slate-500">
+                ចុច «បន្ថែមគណនីគ្រូ» ដើម្បីបង្កើតគណនីគ្រូបន្ទុកថ្នាក់ និងគ្រូបង្រៀនពិតប្រាកដ។
+              </p>
+              <button
+                type="button"
+                onClick={openNewTeacher}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-purple-700 px-4 py-2 text-xs font-extrabold text-white"
+              >
+                <Plus className="h-4 w-4" /> បន្ថែមគណនីគ្រូដំបូង
+              </button>
+            </div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {db.teachers.map((tch) => {
               const hrCls = db.classes.find((c) => c.id === tch.homeroomClassId);
@@ -1280,6 +1322,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               );
             })}
           </div>
+          )}
         </div>
       )}
 
@@ -1288,7 +1331,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-extrabold text-slate-900">
-              បញ្ជីថ្នាក់រៀន វិទ្យាល័យហ៊ុនសែនសំពៅពូន (ថ្នាក់ទី ៧–១២)
+              បញ្ជីថ្នាក់រៀន {db.settings.schoolName ? `${db.settings.schoolName} ` : ''}(ថ្នាក់ទី ៧–១២)
             </h2>
             <button
               type="button"
@@ -1299,6 +1342,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
 
+          {db.classes.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-3">
+              <FolderPlus className="h-8 w-8 mx-auto text-slate-300" />
+              <p className="text-sm font-bold text-slate-700">
+                មិនទាន់មានថ្នាក់រៀននៅឡើយទេ
+              </p>
+              <p className="text-xs text-slate-500">
+                បង្កើតថ្នាក់រៀនពិតប្រាកដដំបូងរបស់អ្នក (ថ្នាក់ទី ៧–១២) ដោយជ្រើសគំរូមុខវិជ្ជាស្តង់ដារ MoEYS ឬកំណត់ផ្ទាល់ខ្លួន។
+              </p>
+              <button
+                type="button"
+                onClick={() => startCreateNewClass('homeroom')}
+                className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm"
+              >
+                <FolderPlus className="h-4 w-4" /> បង្កើតថ្នាក់ដំបូង
+              </button>
+            </div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {db.classes.map((cls) => {
               const isActive = cls.id === db.activeClassId;
@@ -1349,7 +1410,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       >
                         <Edit3 className="h-4 w-4" />
                       </button>
-                      {db.classes.length > 1 && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1361,13 +1421,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
-                      )}
                     </div>
                   </div>
                 </div>
               );
             })}
           </div>
+          )}
         </div>
       )}
 
@@ -1381,7 +1441,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="flex items-center gap-2 border-b border-slate-100 pb-2.5">
               <Building2 className="h-5 w-5 text-indigo-600" />
               <h2 className="text-sm font-extrabold text-slate-900">
-                ព័ត៌មានផ្លូវការវិទ្យាល័យ ({settingsForm.schoolName})
+                ព័ត៌មានផ្លូវការសាលារៀន{settingsForm.schoolName ? ` (${settingsForm.schoolName})` : ''}
               </h2>
             </div>
 
@@ -1392,6 +1452,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="text"
                   value={settingsForm.departmentName}
                   onChange={(e) => setSettingsForm({ ...settingsForm, departmentName: e.target.value })}
+                  placeholder="ឧ. មន្ទីរអប់រំ យុវជន និងកីឡា..."
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                 />
               </div>
@@ -1401,6 +1462,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="text"
                   value={settingsForm.schoolName}
                   onChange={(e) => setSettingsForm({ ...settingsForm, schoolName: e.target.value })}
+                  placeholder="ឧ. វិទ្យាល័យ..."
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
                 />
               </div>
@@ -1410,6 +1472,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="text"
                   value={settingsForm.principalName}
                   onChange={(e) => setSettingsForm({ ...settingsForm, principalName: e.target.value })}
+                  placeholder="បញ្ចូលឈ្មោះនាយកសាលា..."
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                 />
               </div>
@@ -1419,6 +1482,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="text"
                   value={settingsForm.provinceOrCity}
                   onChange={(e) => setSettingsForm({ ...settingsForm, provinceOrCity: e.target.value })}
+                  placeholder="ឧ. ក្រុង... ខេត្ត..."
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                 />
               </div>
@@ -1469,13 +1533,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (window.confirm('កំណត់ទិន្នន័យគំរូវិទ្យាល័យហ៊ុនសែនសំពៅពូនឡើងវិញមែនទេ?')) {
-                  onResetToSampleData();
+                if (window.confirm('តើអ្នកពិតជាចង់លុបទិន្នន័យទាំងអស់ ដើម្បីចាប់ផ្ដើមជាមួយទិន្នន័យថ្មីមែនទេ?')) {
+                  onClearAllData();
+                  triggerToast('បានសម្អាតទិន្នន័យរួចរាល់!');
                 }
               }}
               className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-bold text-rose-700"
             >
-              <RotateCcw className="h-3.5 w-3.5" /> កំណត់ទិន្នន័យគំរូដើមឡើងវិញ
+              <RotateCcw className="h-3.5 w-3.5" /> លុបទិន្នន័យទាំងអស់ (ចាប់ផ្ដើមថ្មី)
             </button>
           </div>
         </div>
@@ -1607,7 +1672,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   required
                   value={editingTeacher.fullName}
                   onChange={(e) => setEditingTeacher({ ...editingTeacher, fullName: e.target.value })}
-                  placeholder="ឧ. លោកគ្រូ សុវណ្ណ ពិសិដ្ឋ"
+                  placeholder="បញ្ចូលឈ្មោះគ្រូបង្រៀន..."
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
                 />
               </div>
@@ -1920,7 +1985,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     />
                     <input
                       type="number"
-                      min={1}
+                      min={0}
                       max={200}
                       value={sub.maxScore}
                       onChange={(e) => {

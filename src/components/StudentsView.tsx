@@ -175,7 +175,6 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     const nextNum = classStudents.length + 1;
     const prefix = activeClass.classCode.replace(/^KS-/, '') || 'ST';
     const code = `${prefix}-${String(nextNum).padStart(3, '0')}`;
-    const defaultDob = '2009-01-01';
     setShowGuardianFields(false);
     setEditingStudent({
       id: `stu_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -185,15 +184,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       fullNameKh: '',
       fullNameEn: '',
       gender: 'ស្រី',
-      dob: defaultDob,
-      pob: 'ស្រុក/ក្រុង សំពៅពូន ខេត្ត/រាជធានី កណ្ដាល',
-      pobProvince: 'កណ្ដាល',
-      pobDistrict: 'សំពៅពូន',
+      dob: '',
+      pob: '',
+      pobProvince: '',
+      pobDistrict: '',
       pobCommune: '',
       pobVillage: '',
-      address: 'ស្រុក/ក្រុង សំពៅពូន ខេត្ត/រាជធានី កណ្ដាល',
-      addrProvince: 'កណ្ដាល',
-      addrDistrict: 'សំពៅពូន',
+      address: '',
+      addrProvince: '',
+      addrDistrict: '',
       addrCommune: '',
       addrVillage: '',
       studentPhone: '',
@@ -215,8 +214,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       telegram: '',
       socialStatus: 'ធម្មតា',
       enrollmentType: 'ឡើងថ្នាក់',
-      previousGrade: activeClass.name,
-      previousSchool: db.settings.schoolName,
+      previousGrade: '',
+      previousSchool: db.settings.schoolName || '',
       otherNotes: '',
       statusDate: '',
       statusReason: '',
@@ -581,7 +580,20 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           </div>
 
           {/* Cards View (Mobile Default) */}
-          {displayMode === 'cards' ? (
+          {filteredStudents.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-2.5">
+              <p className="text-sm font-bold text-slate-700">
+                {classStudents.length === 0
+                  ? `មិនទាន់មានសិស្សនៅក្នុង ${activeClass.name} ទេ`
+                  : 'រកមិនឃើញសិស្សដែលត្រូវនឹងការស្វែងរកទេ'}
+              </p>
+              <p className="text-xs text-slate-500">
+                {classStudents.length === 0 && isHomeroom
+                  ? 'ចុច «បន្ថែមសិស្ស» ឬ Import តាម «Excel» ដើម្បីបញ្ចូលបញ្ជីសិស្សពិត។'
+                  : 'សូមសាកល្បងផ្លាស់ប្ដូរពាក្យស្វែងរក ឬតម្រងខាងលើ។'}
+              </p>
+            </div>
+          ) : displayMode === 'cards' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
               {filteredStudents.map((stu, idx) => {
                 const age = calculateAgeFromDob(stu.dob);

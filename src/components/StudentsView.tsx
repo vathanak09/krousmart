@@ -1,0 +1,1833 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  Copy,
+  Edit3,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
+  Grid,
+  LayoutGrid,
+  List,
+  MapPin,
+  MessageSquarePlus,
+  Phone,
+  Printer,
+  Search,
+  Shuffle,
+  Trash2,
+  Upload,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import {
+  ActiveSession,
+  AppDatabase,
+  BehaviorLog,
+  Classroom,
+  ConductGrade,
+  Student,
+  StudentEnrollmentType,
+  StudentGender,
+  StudentRole,
+  StudentSocialStatus,
+  StudentStatus,
+} from '../types';
+import {
+  BEHAVIOR_TYPE_MAP,
+  calculateAgeFromDob,
+  composeKhmerLocation,
+  CONDUCT_GRADE_OPTIONS,
+  ENROLLMENT_TYPE_OPTIONS,
+  formatIsoDobToDmy,
+  generateAvatarSvgDataUrl,
+  getStudentPrimaryContactPhone,
+  OCCUPATION_OPTIONS,
+  SCORE_PERIODS,
+  SOCIAL_STATUS_OPTIONS,
+} from '../utils/constants';
+import {
+  downloadStudentExcelTemplate,
+  parseStudentsFromExcel,
+} from '../utils/excelHelper';
+import { calculatePeriodResults } from '../utils/grading';
+import { processAndUploadImage } from '../utils/imageHelper';
+import { OfficialSchoolHeader } from './OfficialSchoolHeader';
+import { CambodiaAddressSelector } from './ui/CambodiaAddressSelector';
+import { AppCombobox, AppDatePicker, AppSelect } from './ui/SystemControls';
+
+interface StudentsViewProps {
+  db: AppDatabase;
+  activeClass: Classroom;
+  session: ActiveSession;
+  onSaveStudent: (student: Student) => void;
+  onBulkAddStudents: (students: Student[]) => void;
+  onDeleteStudent: (studentId: string) => void;
+  onUpdateClassroom: (classroom: Classroom) => void;
+  onSaveBehaviorLog: (log: BehaviorLog) => void;
+  onDeleteBehaviorLog: (logId: string) => void;
+}
+
+const ROLES: StudentRole[] = [
+  'សិស្សធម្មតា',
+  'ប្រធានថ្នាក់',
+  'អនុប្រធានទី១',
+  'អនុប្រធានទី២',
+  'ប្រធានក្រុម',
+  'ហិរញ្ញិកថ្នាក់',
+];
+
+export const StudentsView: React.FC<StudentsViewProps> = ({
+  db,
+  activeClass,
+  session,
+  onSaveStudent,
+  onBulkAddStudents,
+  onDeleteStudent,
+  onUpdateClassroom,
+  onSaveBehaviorLog,
+  onDeleteBehaviorLog,
+}) => {
+  const isHomeroom = session.role === 'admin' || session.role === 'teacher';
+  const isPresident = session.role === 'class_leader';
+
+  const [subTab, setSubTab] = useState<'directory' | 'seating'>('directory');
+  const [displayMode, setDisplayMode] = useState<'cards' | 'table'>('cards');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [genderFilter, setGenderFilter] = useState<'all' | StudentGender>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | StudentStatus>('កំពុងសិក្សា');
+
+  const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  const [showGuardianFields, setShowGuardianFields] = useState<boolean>(false);
+  const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
+  const [showProfileGuardian, setShowProfileGuardian] = useState<boolean>(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+
+  // Behavior log inline form inside viewingStudent modal
+  const [behForm, setBehForm] = useState<{
+    type: BehaviorLog['type'];
+    title: string;
+    description: string;
+  }>({ type: 'praise', title: '', description: '' });
+
+  // Camera capture state
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const excelInputRef = useRef<HTMLInputElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+
+  // Seating chart selection
+  const [selectedSeatKey, setSelectedSeatKey] = useState<string | null>(null);
+
+  const classStudents = useMemo(
+    () => db.students.filter((s) => s.classId === activeClass.id),
+    [db.students, activeClass.id]
+  );
+
+  const filteredStudents = useMemo(() => {
+    return classStudents.filter((s) => {
+      if (statusFilter !== 'all' && s.status !== statusFilter) return false;
+      if (genderFilter !== 'all' && s.gender !== genderFilter) return false;
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase();
+      return (
+        s.fullNameKh.toLowerCase().includes(q) ||
+        s.fullNameEn.toLowerCase().includes(q) ||
+        s.studentCode.toLowerCase().includes(q) ||
+        (s.bemisCode || '').toLowerCase().includes(q) ||
+        (!isPresident &&
+          getStudentPrimaryContactPhone(s).toLowerCase().includes(q))
+      );
+    });
+  }, [classStudents, statusFilter, genderFilter, searchQuery, isPresident]);
+
+  const startViewStudent = (stu: Student) => {
+    setViewingStudent(stu);
+    setShowProfileGuardian(Boolean(stu.hasGuardian || stu.guardianName));
+  };
+
+  const startEditStudent = (stu: Student) => {
+    setEditingStudent({
+      ...stu,
+      pobProvince: stu.pobProvince || '',
+      pobVillage: stu.pobVillage || '',
+      pobCommune: stu.pobCommune || '',
+      pobDistrict: stu.pobDistrict || '',
+      addrProvince: stu.addrProvince || '',
+      addrVillage: stu.addrVillage || '',
+      addrCommune: stu.addrCommune || '',
+      addrDistrict: stu.addrDistrict || '',
+      studentPhone: stu.studentPhone || '',
+      fatherPhone: stu.fatherPhone || '',
+      motherPhone: stu.motherPhone || '',
+      guardianName: stu.guardianName || '',
+      guardianGender: stu.guardianGender || 'ស្រី',
+      guardianJob: stu.guardianJob || '',
+      previousGrade: stu.previousGrade || '',
+      otherNotes: stu.otherNotes || '',
+    });
+    setShowGuardianFields(Boolean(stu.hasGuardian || stu.guardianName));
+  };
+
+  const openCreateStudent = () => {
+    const nextNum = classStudents.length + 1;
+    const prefix = activeClass.classCode.replace(/^KS-/, '') || 'ST';
+    const code = `${prefix}-${String(nextNum).padStart(3, '0')}`;
+    const defaultDob = '2009-01-01';
+    setShowGuardianFields(false);
+    setEditingStudent({
+      id: `stu_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      classId: activeClass.id,
+      studentCode: code,
+      bemisCode: '',
+      fullNameKh: '',
+      fullNameEn: '',
+      gender: 'ស្រី',
+      dob: defaultDob,
+      pob: 'ស្រុក/ក្រុង សំពៅពូន ខេត្ត/រាជធានី កណ្ដាល',
+      pobProvince: 'កណ្ដាល',
+      pobDistrict: 'សំពៅពូន',
+      pobCommune: '',
+      pobVillage: '',
+      address: 'ស្រុក/ក្រុង សំពៅពូន ខេត្ត/រាជធានី កណ្ដាល',
+      addrProvince: 'កណ្ដាល',
+      addrDistrict: 'សំពៅពូន',
+      addrCommune: '',
+      addrVillage: '',
+      studentPhone: '',
+      nationality: 'ខ្មែរ',
+      ethnicity: 'ខ្មែរ',
+      photoUrl: '',
+      role: 'សិស្សធម្មតា',
+      fatherName: '',
+      fatherJob: '',
+      fatherPhone: '',
+      motherName: '',
+      motherJob: '',
+      motherPhone: '',
+      hasGuardian: false,
+      guardianName: '',
+      guardianGender: 'ស្រី',
+      guardianJob: '',
+      guardianPhone: '',
+      telegram: '',
+      socialStatus: 'ធម្មតា',
+      enrollmentType: 'ឡើងថ្នាក់',
+      previousGrade: activeClass.name,
+      previousSchool: db.settings.schoolName,
+      otherNotes: '',
+      statusDate: '',
+      statusReason: '',
+      conductGrade: 'ល្អណាស់',
+      healthNotes: '',
+      behaviorNotes: '',
+      status: 'កំពុងសិក្សា',
+    });
+  };
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setCameraOpen(false);
+  };
+
+  const startCamera = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: 480, height: 480 },
+      });
+      streamRef.current = stream;
+      setCameraOpen(true);
+      setTimeout(() => {
+        if (videoRef.current) videoRef.current.srcObject = stream;
+      }, 100);
+    } catch {
+      alert('មិនអាចបើកកាមេរ៉ាបានទេ សូមជ្រើសរើសរូបភាពពីឯកសារជំនួសវិញ។');
+    }
+  };
+
+  const captureCameraFrame = async () => {
+    if (!videoRef.current || !editingStudent) return;
+    const video = videoRef.current;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 400;
+    canvas.height = video.videoHeight || 400;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const rawUrl = canvas.toDataURL('image/jpeg', 0.9);
+      setUploadingPhoto(true);
+      const uploadedUrl = await processAndUploadImage(rawUrl);
+      setEditingStudent({ ...editingStudent, photoUrl: uploadedUrl });
+      setUploadingPhoto(false);
+    }
+    stopCamera();
+  };
+
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingStudent) return;
+    setUploadingPhoto(true);
+    try {
+      const uploadedUrl = await processAndUploadImage(file);
+      setEditingStudent({ ...editingStudent, photoUrl: uploadedUrl });
+    } finally {
+      setUploadingPhoto(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSaveStudentSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStudent || !editingStudent.fullNameKh.trim()) return;
+    const finalPhoto =
+      editingStudent.photoUrl ||
+      generateAvatarSvgDataUrl(
+        editingStudent.fullNameKh,
+        editingStudent.gender,
+        classStudents.length
+      );
+
+    const composedPob = composeKhmerLocation(
+      editingStudent.pobVillage,
+      editingStudent.pobCommune,
+      editingStudent.pobDistrict,
+      editingStudent.pob,
+      editingStudent.pobProvince
+    );
+    const composedAddress = composeKhmerLocation(
+      editingStudent.addrVillage,
+      editingStudent.addrCommune,
+      editingStudent.addrDistrict,
+      editingStudent.address,
+      editingStudent.addrProvince
+    );
+
+    onSaveStudent({
+      ...editingStudent,
+      fullNameKh: editingStudent.fullNameKh.trim(),
+      fullNameEn: editingStudent.fullNameEn.trim().toUpperCase(),
+      pob: composedPob,
+      address: composedAddress,
+      hasGuardian: showGuardianFields,
+      photoUrl: finalPhoto,
+    });
+    stopCamera();
+    setEditingStudent(null);
+  };
+
+  const handleExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const imported = await parseStudentsFromExcel(file, activeClass.id, classStudents.length);
+      if (imported.length === 0) {
+        alert('រកមិនឃើញទិន្នន័យសិស្សនៅក្នុងឯកសារ Excel នេះទេ។');
+        return;
+      }
+      onBulkAddStudents(imported);
+      alert(`បាននាំចូលសិស្សចំនួន ${imported.length} នាក់ ដោយជោគជ័យ!`);
+    } catch {
+      alert('មានបញ្ហាក្នុងការអានឯកសារ Excel សូមពិនិត្យទម្រង់គំរូ។');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleAddBehaviorLog = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!viewingStudent || !behForm.title.trim()) return;
+    onSaveBehaviorLog({
+      id: `beh_${Date.now()}`,
+      classId: activeClass.id,
+      studentId: viewingStudent.id,
+      date: new Date().toISOString().slice(0, 10),
+      type: behForm.type,
+      title: behForm.title.trim(),
+      description: behForm.description.trim(),
+      recordedBy: session.displayName,
+    });
+    setBehForm({ type: 'praise', title: '', description: '' });
+  };
+
+  // Seating chart helpers
+  const autoArrangeSeats = () => {
+    const active = classStudents.filter((s) => s.status === 'កំពុងសិក្សា');
+    const rows = Math.max(3, Math.ceil(active.length / activeClass.seatingCols));
+    const map: Record<string, string> = {};
+    active.forEach((stu, idx) => {
+      const r = Math.floor(idx / activeClass.seatingCols);
+      const c = idx % activeClass.seatingCols;
+      map[`${r}-${c}`] = stu.id;
+    });
+    onUpdateClassroom({ ...activeClass, seatingRows: rows, seatingMap: map });
+    setSelectedSeatKey(null);
+  };
+
+  const handleSeatClick = (seatKey: string) => {
+    if (!isHomeroom) return;
+    if (!selectedSeatKey) {
+      setSelectedSeatKey(seatKey);
+      return;
+    }
+    if (selectedSeatKey === seatKey) {
+      setSelectedSeatKey(null);
+      return;
+    }
+    const nextMap = { ...activeClass.seatingMap };
+    const firstStu = nextMap[selectedSeatKey];
+    const secondStu = nextMap[seatKey];
+    if (secondStu) nextMap[selectedSeatKey] = secondStu;
+    else delete nextMap[selectedSeatKey];
+    if (firstStu) nextMap[seatKey] = firstStu;
+    else delete nextMap[seatKey];
+    onUpdateClassroom({ ...activeClass, seatingMap: nextMap });
+    setSelectedSeatKey(null);
+  };
+
+  const assignStudentToSelectedSeat = (studentId: string) => {
+    if (!selectedSeatKey) return;
+    const nextMap = { ...activeClass.seatingMap };
+    Object.keys(nextMap).forEach((k) => {
+      if (nextMap[k] === studentId) delete nextMap[k];
+    });
+    if (studentId) nextMap[selectedSeatKey] = studentId;
+    else delete nextMap[selectedSeatKey];
+    onUpdateClassroom({ ...activeClass, seatingMap: nextMap });
+    setSelectedSeatKey(null);
+  };
+
+  const studentById = useMemo(
+    () => new Map(classStudents.map((s) => [s.id, s])),
+    [classStudents]
+  );
+
+  const viewingInsights = useMemo(() => {
+    if (!viewingStudent) return null;
+    const attRecords = db.attendanceRecords.filter((r) => r.classId === activeClass.id);
+    const attCounts = { present: 0, permission: 0, absent: 0, late: 0 };
+    attRecords.forEach((r) => {
+      const st = r.entries[viewingStudent.id]?.status || 'present';
+      attCounts[st] += 1;
+    });
+
+    const periodScores = isPresident
+      ? []
+      : (SCORE_PERIODS.map((p) => {
+          const sheet = db.scoreSheets.find(
+            (s) => s.classId === activeClass.id && s.periodId === p.id
+          );
+          if (!sheet) return null;
+          const calc = calculatePeriodResults(activeClass, classStudents, sheet);
+          const row = calc.results.find((r) => r.student.id === viewingStudent.id);
+          if (!row || !row.hasAnyScore) return null;
+          return { period: p, row, scaleMax: calc.stats.scaleMax };
+        }).filter(Boolean) as Array<{
+          period: (typeof SCORE_PERIODS)[number];
+          row: ReturnType<typeof calculatePeriodResults>['results'][number];
+          scaleMax: number;
+        }>);
+
+    const behaviorLogs = db.behaviorLogs
+      .filter((b) => b.studentId === viewingStudent.id)
+      .sort((a, b) => b.date.localeCompare(a.date));
+
+    return { attCounts, periodScores, behaviorLogs };
+  }, [viewingStudent, db, activeClass, classStudents, isPresident]);
+
+  const activeCount = classStudents.filter((s) => s.status === 'កំពុងសិក្សា').length;
+  const activeFemaleCount = classStudents.filter(
+    (s) => s.status === 'កំពុងសិក្សា' && s.gender === 'ស្រី'
+  ).length;
+
+  return (
+    <div className="space-y-4">
+      {/* Header & Mobile Action Row */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between no-print">
+        <div>
+          <h1 className="font-moul text-base sm:text-lg text-slate-900">
+            បញ្ជីសិស្ស និងប្លង់តុ ({activeClass.name})
+          </h1>
+          <p className="text-xs text-slate-500">
+            កំពុងសិក្សា <strong className="text-slate-800">{activeCount} នាក់</strong> (ស្រី{' '}
+            <strong className="text-pink-600">{activeFemaleCount}</strong>) • ផ្ទេរ/ឈប់{' '}
+            <strong>{classStudents.length - activeCount}</strong>
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-2xl border border-slate-200 bg-white p-1">
+            <button
+              onClick={() => setSubTab('directory')}
+              className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                subTab === 'directory' ? 'bg-indigo-600 text-white' : 'text-slate-600'
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" /> បញ្ជីសិស្ស
+            </button>
+            <button
+              onClick={() => setSubTab('seating')}
+              className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                subTab === 'seating' ? 'bg-indigo-600 text-white' : 'text-slate-600'
+              }`}
+            >
+              <Grid className="h-3.5 w-3.5" /> ប្លង់តុ
+            </button>
+          </div>
+
+          {isHomeroom && subTab === 'directory' && (
+            <>
+              <button
+                onClick={openCreateStudent}
+                className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm active:scale-95 transition"
+              >
+                <UserPlus className="h-4 w-4" /> បន្ថែមសិស្ស
+              </button>
+              <input
+                ref={excelInputRef}
+                type="file"
+                accept=".xlsx,.xls"
+                onChange={handleExcelImport}
+                className="hidden"
+              />
+              <button
+                onClick={() => excelInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700"
+              >
+                <Upload className="h-3.5 w-3.5" /> Excel
+              </button>
+              <button
+                onClick={() => downloadStudentExcelTemplate(activeClass.name)}
+                className="inline-flex items-center gap-1 rounded-2xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600"
+                title="ទាញយកគំរូ Excel"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" /> គំរូ
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* ==================== DIRECTORY SUB-TAB ==================== */}
+      {subTab === 'directory' && (
+        <div className="space-y-3">
+          {/* Mobile Search + Filter Bar */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2.5 no-print">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="ស្វែងរកឈ្មោះ អត្តលេខ BEMIS..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs font-medium focus:border-indigo-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div className="hidden sm:inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+                <button
+                  onClick={() => setDisplayMode('cards')}
+                  className={`rounded-lg p-1.5 ${
+                    displayMode === 'cards' ? 'bg-white text-indigo-600 shadow-xs' : 'text-slate-500'
+                  }`}
+                >
+                  <LayoutGrid className="h-4 w-4" />
+                </button>
+                <button
+                  onClick={() => setDisplayMode('table')}
+                  className={`rounded-lg p-1.5 ${
+                    displayMode === 'table' ? 'bg-white text-indigo-600 shadow-xs' : 'text-slate-500'
+                  }`}
+                >
+                  <List className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {(['កំពុងសិក្សា', 'all', 'ផ្ទេរចេញ', 'ឈប់រៀន'] as const).map((st) => (
+                <button
+                  key={st}
+                  onClick={() => setStatusFilter(st)}
+                  className={`rounded-xl px-2.5 py-1 text-[11px] font-bold whitespace-nowrap ${
+                    statusFilter === st
+                      ? 'bg-indigo-900 text-white'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {st === 'all' ? 'ទាំងអស់' : st}
+                </button>
+              ))}
+              <span className="text-slate-300">|</span>
+              {(['all', 'ស្រី', 'ប្រុស'] as const).map((g) => (
+                <button
+                  key={g}
+                  onClick={() => setGenderFilter(g)}
+                  className={`rounded-xl px-2.5 py-1 text-[11px] font-bold whitespace-nowrap ${
+                    genderFilter === g
+                      ? 'bg-pink-600 text-white'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {g === 'all' ? 'គ្រប់ភេទ' : g}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Cards View (Mobile Default) */}
+          {displayMode === 'cards' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+              {filteredStudents.map((stu, idx) => {
+                const age = calculateAgeFromDob(stu.dob);
+                return (
+                  <div
+                    key={stu.id}
+                    className={`rounded-2xl border bg-white p-3.5 shadow-xs space-y-3 ${
+                      stu.status !== 'កំពុងសិក្សា'
+                        ? 'border-rose-200 bg-rose-50/20'
+                        : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <img
+                        src={stu.photoUrl}
+                        alt={stu.fullNameKh}
+                        className="h-14 w-14 rounded-2xl object-cover border border-slate-100 shadow-xs shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-bold text-slate-400">
+                            #{idx + 1} • {stu.studentCode}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              stu.status === 'កំពុងសិក្សា'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-rose-100 text-rose-700'
+                            }`}
+                          >
+                            {stu.status}
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-extrabold text-slate-900 truncate mt-0.5">
+                          {stu.fullNameKh}
+                        </h3>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {stu.gender} {age ? `• ${age} ឆ្នាំ` : ''} • {stu.role}
+                        </p>
+                        {!isPresident && stu.socialStatus && stu.socialStatus !== 'ធម្មតា' && (
+                          <span className="mt-1 inline-block rounded-md bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                            {stu.socialStatus}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-1.5 border-t border-slate-100 pt-2.5">
+                      <button
+                        onClick={() => startViewStudent(stu)}
+                        className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-slate-100 px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200"
+                      >
+                        <Eye className="h-3.5 w-3.5" /> ប្រវត្តិរូប
+                      </button>
+
+                      {!isPresident && getStudentPrimaryContactPhone(stu) && (
+                        <a
+                          href={`tel:${getStudentPrimaryContactPhone(stu).replace(/\s+/g, '')}`}
+                          className="inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-bold text-emerald-700"
+                          title={getStudentPrimaryContactPhone(stu)}
+                        >
+                          <Phone className="h-3.5 w-3.5" /> ហៅ
+                        </a>
+                      )}
+
+                      {isHomeroom && (
+                        <>
+                          <button
+                            onClick={() => startEditStudent(stu)}
+                            className="rounded-xl border border-indigo-200 bg-indigo-50 p-2 text-indigo-700"
+                            title="កែប្រែ"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (window.confirm(`លុបសិស្ស "${stu.fullNameKh}" មែនទេ?`)) {
+                                onDeleteStudent(stu.id);
+                              }
+                            }}
+                            className="rounded-xl border border-rose-200 bg-rose-50 p-2 text-rose-600"
+                            title="លុប"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            /* Table View (Desktop) */
+            <div className="rounded-2xl border border-slate-200 bg-white overflow-x-auto shadow-xs">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <th className="p-2.5 text-center">ល.រ</th>
+                    <th className="p-2.5 text-left">អត្តលេខ</th>
+                    <th className="p-2.5 text-left">គោត្តនាម-នាម</th>
+                    <th className="p-2.5 text-center">ភេទ</th>
+                    <th className="p-2.5 text-left">ថ្ងៃកំណើត</th>
+                    {!isPresident && <th className="p-2.5 text-left">ស្ថានភាពសង្គម</th>}
+                    {!isPresident && <th className="p-2.5 text-left">ទូរស័ព្ទអាណាព្យាបាល</th>}
+                    <th className="p-2.5 text-center">សកម្មភាព</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredStudents.map((stu, idx) => (
+                    <tr key={stu.id} className="hover:bg-slate-50/70">
+                      <td className="p-2.5 text-center text-slate-500">{idx + 1}</td>
+                      <td className="p-2.5 font-mono text-[11px]">{stu.studentCode}</td>
+                      <td className="p-2.5 font-bold text-slate-900">{stu.fullNameKh}</td>
+                      <td className="p-2.5 text-center">{stu.gender}</td>
+                      <td className="p-2.5">{formatIsoDobToDmy(stu.dob) || '—'}</td>
+                      {!isPresident && <td className="p-2.5">{stu.socialStatus || 'ធម្មតា'}</td>}
+                      {!isPresident && (
+                        <td className="p-2.5">{getStudentPrimaryContactPhone(stu) || '—'}</td>
+                      )}
+                      <td className="p-2.5 text-center">
+                        <div className="inline-flex gap-1">
+                          <button
+                            onClick={() => startViewStudent(stu)}
+                            className="rounded-lg bg-slate-100 px-2 py-1 font-bold text-slate-700"
+                          >
+                            មើល
+                          </button>
+                          {isHomeroom && (
+                            <button
+                              onClick={() => startEditStudent(stu)}
+                              className="rounded-lg bg-indigo-50 px-2 py-1 font-bold text-indigo-700"
+                            >
+                              កែ
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== SEATING CHART SUB-TAB ==================== */}
+      {subTab === 'seating' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-4 print-area">
+          <div className="print-only hidden">
+            <OfficialSchoolHeader
+              settings={db.settings}
+              title={`ប្លង់តុអង្គុយសិស្ស ${activeClass.name}`}
+              subtitle={`បន្ទប់ ${activeClass.roomNumber} • ឆ្នាំសិក្សា ${activeClass.academicYear}`}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 no-print">
+            <p className="text-xs font-bold text-slate-600">
+              {isHomeroom
+                ? 'ចុចលើតុ ២ ដើម្បីប្ដូរកន្លែងសិស្សគ្នា ឬចុច «រៀបស្វ័យប្រវត្តិ»'
+                : 'ប្លង់តុអង្គុយក្នុងថ្នាក់'}
+            </p>
+            <div className="flex items-center gap-2">
+              {isHomeroom && (
+                <button
+                  onClick={autoArrangeSeats}
+                  className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-1.5 text-xs font-bold text-indigo-700"
+                >
+                  <Shuffle className="h-3.5 w-3.5" /> រៀបស្វ័យប្រវត្តិ
+                </button>
+              )}
+              <button
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white"
+              >
+                <Printer className="h-3.5 w-3.5" /> Print
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-indigo-900 py-2 text-center text-xs font-bold text-white">
+            ក្ដារខៀន និងតុគ្រូ (មុខថ្នាក់)
+          </div>
+
+          {selectedSeatKey && isHomeroom && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-xs no-print">
+              <span className="font-bold text-amber-900">ជ្រើសសិស្សដាក់តុនេះ៖</span>
+              <AppSelect
+                value={activeClass.seatingMap[selectedSeatKey] || ''}
+                onChange={(val) => assignStudentToSelectedSeat(val)}
+                title="ជ្រើសសិស្សដាក់តុ"
+                placeholder="— ទុកតុទំនេរ —"
+                searchable
+                allowClear
+                options={[
+                  { value: '', label: '— ទុកតុទំនេរ —' },
+                  ...classStudents
+                    .filter((s) => s.status === 'កំពុងសិក្សា')
+                    .map((s) => ({ value: s.id, label: s.fullNameKh, subLabel: s.studentCode })),
+                ]}
+                className="flex-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+              />
+              <button
+                onClick={() => setSelectedSeatKey(null)}
+                className="rounded-lg bg-white px-2.5 py-1.5 font-bold text-slate-600 border border-amber-200"
+              >
+                បិទ
+              </button>
+            </div>
+          )}
+
+          <div className="overflow-x-auto">
+            <div
+              className="grid gap-2 min-w-[460px]"
+              style={{
+                gridTemplateColumns: `repeat(${activeClass.seatingCols || 4}, minmax(0, 1fr))`,
+              }}
+            >
+              {Array.from({ length: activeClass.seatingRows || 4 }).map((_, r) =>
+                Array.from({ length: activeClass.seatingCols || 4 }).map((__, c) => {
+                  const key = `${r}-${c}`;
+                  const stuId = activeClass.seatingMap[key];
+                  const stu = stuId ? studentById.get(stuId) : null;
+                  const isSel = selectedSeatKey === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => handleSeatClick(key)}
+                      className={`flex flex-col items-center justify-center rounded-xl border-2 p-2.5 text-center min-h-[76px] transition ${
+                        isSel
+                          ? 'border-amber-500 bg-amber-50'
+                          : stu
+                          ? 'border-indigo-100 bg-indigo-50/40'
+                          : 'border-dashed border-slate-200 bg-slate-50/60'
+                      }`}
+                    >
+                      {stu ? (
+                        <>
+                          <img
+                            src={stu.photoUrl}
+                            alt={stu.fullNameKh}
+                            className="h-8 w-8 rounded-lg object-cover mb-1"
+                          />
+                          <p className="text-[11px] font-bold text-slate-900 leading-tight line-clamp-1">
+                            {stu.fullNameKh}
+                          </p>
+                          <span className="text-[9px] text-slate-500">{stu.role}</span>
+                        </>
+                      ) : (
+                        <span className="text-[10px] text-slate-400">
+                          តុ {r + 1}-{c + 1}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: STUDENT DETAIL & BEHAVIOR LOG ==================== */}
+      {viewingStudent && viewingInsights && (
+        <div
+          className="ks-modal-backdrop no-print"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setViewingStudent(null);
+          }}
+        >
+          <div className="ks-modal-sheet max-w-xl rounded-t-3xl sm:rounded-3xl bg-white p-4 sm:p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-3">
+                <img
+                  src={viewingStudent.photoUrl}
+                  alt={viewingStudent.fullNameKh}
+                  className="h-16 w-16 rounded-2xl object-cover border border-slate-200"
+                />
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    {viewingStudent.fullNameKh}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {viewingStudent.fullNameEn} • {viewingStudent.studentCode}
+                    {viewingStudent.bemisCode ? ` • BEMIS: ${viewingStudent.bemisCode}` : ''}
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                      {viewingStudent.role}
+                    </span>
+                    <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                      អាកប្បកិរិយា៖ {viewingStudent.conductGrade || 'ល្អណាស់'}
+                    </span>
+                    {!isPresident && viewingStudent.socialStatus && (
+                      <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                        {viewingStudent.socialStatus}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={() => setViewingStudent(null)}
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Attendance Quick Summary */}
+            <div className="grid grid-cols-4 gap-2 text-center">
+              <div className="rounded-xl bg-emerald-50 p-2">
+                <p className="text-[10px] text-emerald-700 font-bold">មករៀន</p>
+                <p className="text-base font-extrabold text-emerald-800">{viewingInsights.attCounts.present}</p>
+              </div>
+              <div className="rounded-xl bg-amber-50 p-2">
+                <p className="text-[10px] text-amber-700 font-bold">ច្បាប់ (P)</p>
+                <p className="text-base font-extrabold text-amber-800">{viewingInsights.attCounts.permission}</p>
+              </div>
+              <div className="rounded-xl bg-rose-50 p-2">
+                <p className="text-[10px] text-rose-700 font-bold">អត់ច្បាប់ (A)</p>
+                <p className="text-base font-extrabold text-rose-800">{viewingInsights.attCounts.absent}</p>
+              </div>
+              <div className="rounded-xl bg-indigo-50 p-2">
+                <p className="text-[10px] text-indigo-700 font-bold">យឺត (L)</p>
+                <p className="text-base font-extrabold text-indigo-800">{viewingInsights.attCounts.late}</p>
+              </div>
+            </div>
+
+            {/* Private Info (Hidden from Class President) */}
+            {!isPresident && (
+              <div className="rounded-2xl bg-slate-50 p-3.5 text-xs space-y-2 text-slate-700">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <p>
+                    <strong>ថ្ងៃខែឆ្នាំកំណើត៖</strong> {formatIsoDobToDmy(viewingStudent.dob) || '—'}{' '}
+                    {calculateAgeFromDob(viewingStudent.dob) ? (
+                      <span className="font-bold text-indigo-700">
+                        ({calculateAgeFromDob(viewingStudent.dob)} ឆ្នាំ)
+                      </span>
+                    ) : null}
+                  </p>
+                  <p>
+                    <strong>ទូរស័ព្ទសិស្ស៖</strong>{' '}
+                    {viewingStudent.studentPhone ? (
+                      <a
+                        href={`tel:${viewingStudent.studentPhone.replace(/\s+/g, '')}`}
+                        className="font-bold text-indigo-700 underline"
+                      >
+                        {viewingStudent.studentPhone}
+                      </a>
+                    ) : (
+                      '—'
+                    )}
+                  </p>
+                </div>
+
+                <p>
+                  <strong>មកពី៖</strong> {viewingStudent.enrollmentType || 'ឡើងថ្នាក់'}
+                  {viewingStudent.previousGrade ? ` • ថ្នាក់ទី៖ ${viewingStudent.previousGrade}` : ''}
+                  {viewingStudent.previousSchool ? ` • មកពីសាលា៖ ${viewingStudent.previousSchool}` : ''}
+                </p>
+
+                <p className="flex items-start gap-1">
+                  <MapPin className="h-3.5 w-3.5 text-indigo-500 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>ទីកន្លែងកំណើត៖</strong>{' '}
+                    {composeKhmerLocation(
+                      viewingStudent.pobVillage,
+                      viewingStudent.pobCommune,
+                      viewingStudent.pobDistrict,
+                      viewingStudent.pob,
+                      viewingStudent.pobProvince
+                    ) || '—'}
+                  </span>
+                </p>
+
+                <p className="flex items-start gap-1">
+                  <MapPin className="h-3.5 w-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>ទីលំនៅបច្ចុប្បន្ន៖</strong>{' '}
+                    {composeKhmerLocation(
+                      viewingStudent.addrVillage,
+                      viewingStudent.addrCommune,
+                      viewingStudent.addrDistrict,
+                      viewingStudent.address,
+                      viewingStudent.addrProvince
+                    ) || 'មិនទាន់បំពេញ'}
+                  </span>
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-slate-200/70">
+                  <div>
+                    <p>
+                      <strong>ឪពុក៖</strong> {viewingStudent.fatherName || '—'} (
+                      {viewingStudent.fatherJob || '—'})
+                    </p>
+                    {viewingStudent.fatherPhone && (
+                      <p className="text-[11px]">
+                        ទូរស័ព្ទ៖{' '}
+                        <a
+                          href={`tel:${viewingStudent.fatherPhone.replace(/\s+/g, '')}`}
+                          className="font-bold text-indigo-700 underline"
+                        >
+                          {viewingStudent.fatherPhone}
+                        </a>
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <p>
+                      <strong>ម្ដាយ៖</strong> {viewingStudent.motherName || '—'} (
+                      {viewingStudent.motherJob || '—'})
+                    </p>
+                    {viewingStudent.motherPhone && (
+                      <p className="text-[11px]">
+                        ទូរស័ព្ទ៖{' '}
+                        <a
+                          href={`tel:${viewingStudent.motherPhone.replace(/\s+/g, '')}`}
+                          className="font-bold text-indigo-700 underline"
+                        >
+                          {viewingStudent.motherPhone}
+                        </a>
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Guardian Info Section with Show / Hide Toggle */}
+                <div className="pt-1.5 border-t border-slate-200/70">
+                  <button
+                    type="button"
+                    onClick={() => setShowProfileGuardian((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-50"
+                  >
+                    {showProfileGuardian ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                    ព័ត៌មានអាណាព្យាបាល ({showProfileGuardian ? 'លាក់' : 'បង្ហាញ'})
+                  </button>
+
+                  {showProfileGuardian && (
+                    <div className="mt-2 rounded-xl border border-indigo-100 bg-white p-2.5 space-y-1 text-[11px]">
+                      <p>
+                        <strong>អាណាព្យាបាល៖</strong> {viewingStudent.guardianName || '—'} •{' '}
+                        <strong>ភេទ៖</strong> {viewingStudent.guardianGender || '—'} •{' '}
+                        <strong>មុខរបរ៖</strong> {viewingStudent.guardianJob || '—'}
+                      </p>
+                      <p>
+                        <strong>លេខទូរស័ព្ទ៖</strong>{' '}
+                        {viewingStudent.guardianPhone ? (
+                          <a
+                            href={`tel:${viewingStudent.guardianPhone.replace(/\s+/g, '')}`}
+                            className="font-bold text-indigo-700 underline"
+                          >
+                            {viewingStudent.guardianPhone}
+                          </a>
+                        ) : (
+                          '—'
+                        )}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {viewingStudent.otherNotes && (
+                  <p className="pt-1 border-t border-slate-200/70">
+                    <strong>ផ្សេងៗ៖</strong> {viewingStudent.otherNotes}
+                  </p>
+                )}
+
+                {viewingStudent.status !== 'កំពុងសិក្សា' && (
+                  <p className="text-rose-700 font-semibold">
+                    ស្ថានភាព៖ {viewingStudent.status} ({viewingStudent.statusDate}) —{' '}
+                    {viewingStudent.statusReason}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Academic History Summary (Hidden from Class President) */}
+            {!isPresident && viewingInsights.periodScores.length > 0 && (
+              <div className="space-y-1.5">
+                <h4 className="text-xs font-extrabold text-slate-800">លទ្ធផលសិក្សាឆ្នាំនេះ</h4>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {viewingInsights.periodScores.map(({ period, row }) => (
+                    <div
+                      key={period.id}
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                    >
+                      <p className="text-[10px] font-bold text-slate-500">{period.shortLabel}</p>
+                      <p className="font-extrabold text-indigo-900">
+                        {row.average.toFixed(2)} • លេខ {row.rank} ({row.grade.letter})
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Behavior & Discipline Log */}
+            {!isPresident && (
+              <div className="space-y-2.5 border-t border-slate-100 pt-3">
+                <h4 className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                  <MessageSquarePlus className="h-4 w-4 text-indigo-600" />
+                  កំណត់ត្រាវិន័យ អាកប្បកិរិយា និងការប្រឹក្សា
+                </h4>
+
+                <form onSubmit={handleAddBehaviorLog} className="space-y-2 rounded-2xl bg-slate-50 p-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <AppSelect
+                      value={behForm.type}
+                      onChange={(val) =>
+                        setBehForm({ ...behForm, type: val as BehaviorLog['type'] })
+                      }
+                      title="ប្រភេទកំណត់ត្រាវិន័យ"
+                      options={[
+                        { value: 'praise', label: 'សរសើរ / គំរូល្អ' },
+                        { value: 'warning', label: 'ដាស់តឿន / វិន័យ' },
+                        { value: 'parent_meeting', label: 'ជួបអាណាព្យាបាល' },
+                        { value: 'counseling', label: 'ប្រឹក្សា / បំប៉ន' },
+                      ]}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={behForm.title}
+                      onChange={(e) => setBehForm({ ...behForm, title: e.target.value })}
+                      placeholder="ចំណងជើងកំណត់ត្រា..."
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={behForm.description}
+                      onChange={(e) => setBehForm({ ...behForm, description: e.target.value })}
+                      placeholder="បរិយាយលម្អិត..."
+                      className="flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white"
+                    >
+                      បន្ថែម
+                    </button>
+                  </div>
+                </form>
+
+                {viewingInsights.behaviorLogs.length === 0 ? (
+                  <p className="text-[11px] text-slate-400">មិនទាន់មានកំណត់ត្រាវិន័យនៅឡើយទេ។</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {viewingInsights.behaviorLogs.map((b) => (
+                      <div
+                        key={b.id}
+                        className="flex items-start justify-between gap-2 rounded-xl border border-slate-100 bg-white p-2.5 text-xs"
+                      >
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${
+                                BEHAVIOR_TYPE_MAP[b.type].badge
+                              }`}
+                            >
+                              {BEHAVIOR_TYPE_MAP[b.type].label}
+                            </span>
+                            <span className="text-[10px] text-slate-400">{b.date}</span>
+                          </div>
+                          <p className="font-bold text-slate-800 mt-1">{b.title}</p>
+                          {b.description && <p className="text-slate-600 text-[11px]">{b.description}</p>}
+                        </div>
+                        {isHomeroom && (
+                          <button
+                            onClick={() => onDeleteBehaviorLog(b.id)}
+                            className="text-rose-400 hover:text-rose-600 p-1"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: ADD / EDIT STUDENT ==================== */}
+      {editingStudent && isHomeroom && (
+        <div
+          className="ks-modal-backdrop no-print"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              stopCamera();
+              setEditingStudent(null);
+            }
+          }}
+        >
+          <form
+            id="ks-student-edit-form"
+            onSubmit={handleSaveStudentSubmit}
+            className="ks-modal-card max-w-2xl rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl flex flex-col"
+          >
+            {/* Pinned Header */}
+            <div className="shrink-0 flex items-center justify-between border-b border-slate-100 px-4 py-3.5 sm:px-5">
+              <div className="min-w-0">
+                <h3 className="text-sm font-extrabold text-slate-900 truncate">
+                  ព័ត៌មានសិស្សវិទ្យាល័យ ({activeClass.name})
+                </h3>
+                <p className="text-[11px] text-slate-500 truncate">
+                  បំពេញព័ត៌មានសិស្ស ប្រភព ទីកន្លែងកំណើត អាសយដ្ឋាន និងឪពុកម្ដាយ
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  stopCamera();
+                  setEditingStudent(null);
+                }}
+                className="rounded-xl border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-4">
+              {/* Photo Upload / Camera */}
+              <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-slate-50 p-3">
+                <img
+                  src={
+                    editingStudent.photoUrl ||
+                    generateAvatarSvgDataUrl(editingStudent.fullNameKh || 'ស', editingStudent.gender)
+                  }
+                  alt="preview"
+                  className="h-14 w-14 rounded-2xl object-cover border border-slate-200 shrink-0"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePhotoFileChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingPhoto}
+                    onClick={() => photoInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700"
+                  >
+                    <Upload className="h-3.5 w-3.5" /> ជ្រើសរូបថត
+                  </button>
+                  <button
+                    type="button"
+                    onClick={startCamera}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-2 text-xs font-bold text-indigo-700"
+                  >
+                    <Camera className="h-3.5 w-3.5" /> ថតរូបផ្ទាល់
+                  </button>
+                </div>
+              </div>
+
+              {cameraOpen && (
+                <div className="rounded-2xl bg-slate-900 p-3 text-center space-y-2">
+                  <video ref={videoRef} autoPlay playsInline className="mx-auto max-h-56 rounded-xl" />
+                  <div className="flex justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={captureCameraFrame}
+                      className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white"
+                    >
+                      ថតយករូប
+                    </button>
+                    <button
+                      type="button"
+                      onClick={stopCamera}
+                      className="rounded-xl bg-slate-700 px-4 py-2 text-xs font-bold text-white"
+                    >
+                      បោះបង់
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* 1. Core Identity: អត្តលេខ, គោត្តនាម និងនាម, ភេទ */}
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">អត្តលេខ *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingStudent.studentCode}
+                    onChange={(e) =>
+                      setEditingStudent({ ...editingStudent, studentCode: e.target.value })
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
+                  />
+                </div>
+                <div className="sm:col-span-2 min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    គោត្តនាម និងនាម *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingStudent.fullNameKh}
+                    onChange={(e) =>
+                      setEditingStudent({ ...editingStudent, fullNameKh: e.target.value })
+                    }
+                    placeholder="ឧ. សុខ ចាន់ធីតា"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">ភេទ *</label>
+                  <AppSelect
+                    value={editingStudent.gender}
+                    onChange={(val) =>
+                      setEditingStudent({
+                        ...editingStudent,
+                        gender: val as StudentGender,
+                      })
+                    }
+                    title="ជ្រើសភេទសិស្ស"
+                    options={[
+                      { value: 'ស្រី', label: 'ស្រី' },
+                      { value: 'ប្រុស', label: 'ប្រុស' },
+                    ]}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold"
+                  />
+                </div>
+              </div>
+
+              {/* 2. DOB (ជ្រើស ឬវាយ dd/mm/yyyy), Auto Age, លេខទូរស័ព្ទសិស្ស */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-5 min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    ថ្ងៃខែឆ្នាំកំណើត (ជ្រើស ឬវាយ dd/mm/yyyy)
+                  </label>
+                  <AppDatePicker
+                    allowTextInput
+                    value={editingStudent.dob}
+                    onChange={(iso) => setEditingStudent({ ...editingStudent, dob: iso })}
+                    title="ជ្រើសថ្ងៃខែឆ្នាំកំណើត"
+                    placeholder="dd/mm/yyyy (ឧ. 14/05/2009)"
+                  />
+                </div>
+
+                <div className="sm:col-span-3 min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    អាយុ (Auto)
+                  </label>
+                  <div className="flex h-9 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 text-xs font-extrabold text-indigo-900">
+                    {calculateAgeFromDob(editingStudent.dob) !== null
+                      ? `${calculateAgeFromDob(editingStudent.dob)} ឆ្នាំ`
+                      : '—'}
+                  </div>
+                </div>
+
+                <div className="sm:col-span-4 min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    លេខទូរស័ព្ទសិស្ស
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={editingStudent.studentPhone || ''}
+                    onChange={(e) =>
+                      setEditingStudent({ ...editingStudent, studentPhone: e.target.value })
+                    }
+                    placeholder="0xx xxx xxx"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* 3. មកពី, ថ្នាក់ទី, មកពីសាលា */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-2xl bg-indigo-50/50 border border-indigo-100 p-3">
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-indigo-900 mb-1">មកពី (ប្រភព)</label>
+                  <AppSelect
+                    value={editingStudent.enrollmentType || 'ឡើងថ្នាក់'}
+                    onChange={(val) =>
+                      setEditingStudent({
+                        ...editingStudent,
+                        enrollmentType: val as StudentEnrollmentType,
+                      })
+                    }
+                    title="ប្រភពសិស្ស (មកពី)"
+                    options={ENROLLMENT_TYPE_OPTIONS.map((t) => ({ value: t, label: t }))}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-indigo-900 mb-1">ថ្នាក់ទី</label>
+                  <input
+                    type="text"
+                    value={editingStudent.previousGrade || ''}
+                    onChange={(e) =>
+                      setEditingStudent({ ...editingStudent, previousGrade: e.target.value })
+                    }
+                    placeholder="ឧ. ១១A ឬ ថ្នាក់ទី ៦"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-indigo-900 mb-1">មកពីសាលា</label>
+                  <input
+                    type="text"
+                    value={editingStudent.previousSchool || ''}
+                    onChange={(e) =>
+                      setEditingStudent({ ...editingStudent, previousSchool: e.target.value })
+                    }
+                    placeholder={db.settings.schoolName}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* 4. ទីកន្លែងកំណើត (ខេត្ត -> ស្រុក/ក្រុង/ខណ្ឌ -> ឃុំ/សង្កាត់ -> ភូមិ) */}
+              <CambodiaAddressSelector
+                title="ទីកន្លែងកំណើត (ខេត្ត → ស្រុក/ក្រុង → ឃុំ/សង្កាត់ → ភូមិ)"
+                variant="indigo"
+                value={{
+                  province: editingStudent.pobProvince || '',
+                  district: editingStudent.pobDistrict || '',
+                  commune: editingStudent.pobCommune || '',
+                  village: editingStudent.pobVillage || '',
+                }}
+                onChange={(loc) =>
+                  setEditingStudent({
+                    ...editingStudent,
+                    pobProvince: loc.province,
+                    pobDistrict: loc.district,
+                    pobCommune: loc.commune,
+                    pobVillage: loc.village,
+                  })
+                }
+              />
+
+              {/* 5. ទីលំនៅបច្ចុប្បន្ន (ខេត្ត -> ស្រុក/ក្រុង/ខណ្ឌ -> ឃុំ/សង្កាត់ -> ភូមិ) */}
+              <CambodiaAddressSelector
+                title="ទីលំនៅបច្ចុប្បន្ន (ខេត្ត → ស្រុក/ក្រុង → ឃុំ/សង្កាត់ → ភូមិ)"
+                variant="emerald"
+                value={{
+                  province: editingStudent.addrProvince || '',
+                  district: editingStudent.addrDistrict || '',
+                  commune: editingStudent.addrCommune || '',
+                  village: editingStudent.addrVillage || '',
+                }}
+                onChange={(loc) =>
+                  setEditingStudent({
+                    ...editingStudent,
+                    addrProvince: loc.province,
+                    addrDistrict: loc.district,
+                    addrCommune: loc.commune,
+                    addrVillage: loc.village,
+                  })
+                }
+                rightAction={
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingStudent({
+                        ...editingStudent,
+                        addrProvince: editingStudent.pobProvince || '',
+                        addrDistrict: editingStudent.pobDistrict || '',
+                        addrCommune: editingStudent.pobCommune || '',
+                        addrVillage: editingStudent.pobVillage || '',
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-50"
+                  >
+                    <Copy className="h-3 w-3" /> ដូចទីកន្លែងកំណើត
+                  </button>
+                }
+              />
+
+              {/* 6. ព័ត៌មានឪពុក និងម្ដាយ (ឈ្មោះ, មុខរបរ Dropdown/វាយ, លេខទូរស័ព្ទ) */}
+              <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-3">
+                <p className="text-[11px] font-extrabold text-slate-800">ព័ត៌មានឪពុក និងម្ដាយ</p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      ឈ្មោះឪពុក
+                    </label>
+                    <input
+                      type="text"
+                      value={editingStudent.fatherName}
+                      onChange={(e) =>
+                        setEditingStudent({ ...editingStudent, fatherName: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      មុខរបរឪពុក
+                    </label>
+                    <AppCombobox
+                      value={editingStudent.fatherJob}
+                      onChange={(val) => setEditingStudent({ ...editingStudent, fatherJob: val })}
+                      presets={OCCUPATION_OPTIONS}
+                      title="ជ្រើស ឬវាយមុខរបរឪពុក"
+                      placeholder="ជ្រើស ឬវាយមុខរបរ..."
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      លេខទូរស័ព្ទឪពុក
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      value={editingStudent.fatherPhone || ''}
+                      onChange={(e) =>
+                        setEditingStudent({ ...editingStudent, fatherPhone: e.target.value })
+                      }
+                      placeholder="0xx xxx xxx"
+                      className="w-full rounded-xl border border-slate-200 px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 border-t border-slate-100">
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      ឈ្មោះម្ដាយ
+                    </label>
+                    <input
+                      type="text"
+                      value={editingStudent.motherName}
+                      onChange={(e) =>
+                        setEditingStudent({ ...editingStudent, motherName: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      មុខរបរម្ដាយ
+                    </label>
+                    <AppCombobox
+                      value={editingStudent.motherJob}
+                      onChange={(val) => setEditingStudent({ ...editingStudent, motherJob: val })}
+                      presets={OCCUPATION_OPTIONS}
+                      title="ជ្រើស ឬវាយមុខរបរម្ដាយ"
+                      placeholder="ជ្រើស ឬវាយមុខរបរ..."
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      លេខទូរស័ព្ទម្ដាយ
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      value={editingStudent.motherPhone || ''}
+                      onChange={(e) =>
+                        setEditingStudent({ ...editingStudent, motherPhone: e.target.value })
+                      }
+                      placeholder="0xx xxx xxx"
+                      className="w-full rounded-xl border border-slate-200 px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 7. អាណាព្យាបាល — ដាក់ជាជម្រើស លាក់/បង្ហាញ */}
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/45 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-amber-950">អាណាព្យាបាល</p>
+                    <p className="text-[10px] text-amber-800">
+                      ជម្រើសលាក់ / បង្ហាញ (សម្រាប់សិស្សស្នាក់នៅជាមួយអាណាព្យាបាល)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowGuardianFields((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold transition shrink-0 ${
+                      showGuardianFields
+                        ? 'border-amber-400 bg-amber-500 text-white'
+                        : 'border-amber-300 bg-white text-amber-900 hover:bg-amber-50'
+                    }`}
+                  >
+                    {showGuardianFields ? (
+                      <>
+                        <EyeOff className="h-3.5 w-3.5" /> លាក់
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="h-3.5 w-3.5" /> បង្ហាញ
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {showGuardianFields && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-1 border-t border-amber-200/70">
+                    <div className="min-w-0">
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                        ឈ្មោះអាណាព្យាបាល
+                      </label>
+                      <input
+                        type="text"
+                        value={editingStudent.guardianName || ''}
+                        onChange={(e) =>
+                          setEditingStudent({ ...editingStudent, guardianName: e.target.value })
+                        }
+                        placeholder="ឈ្មោះអាណាព្យាបាល..."
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">ភេទ</label>
+                      <AppSelect
+                        value={editingStudent.guardianGender || 'ស្រី'}
+                        onChange={(val) =>
+                          setEditingStudent({
+                            ...editingStudent,
+                            guardianGender: val as StudentGender,
+                          })
+                        }
+                        title="ភេទអាណាព្យាបាល"
+                        options={[
+                          { value: 'ស្រី', label: 'ស្រី' },
+                          { value: 'ប្រុស', label: 'ប្រុស' },
+                        ]}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">មុខរបរ</label>
+                      <AppCombobox
+                        value={editingStudent.guardianJob || ''}
+                        onChange={(val) =>
+                          setEditingStudent({ ...editingStudent, guardianJob: val })
+                        }
+                        presets={OCCUPATION_OPTIONS}
+                        title="ជ្រើស ឬវាយមុខរបរអាណាព្យាបាល"
+                        placeholder="ជ្រើស ឬវាយមុខរបរ..."
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                        លេខទូរស័ព្ទ
+                      </label>
+                      <input
+                        type="tel"
+                        inputMode="tel"
+                        value={editingStudent.guardianPhone}
+                        onChange={(e) =>
+                          setEditingStudent({ ...editingStudent, guardianPhone: e.target.value })
+                        }
+                        placeholder="0xx xxx xxx"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 8. ផ្សេងៗ + Class Role / MoEYS Status */}
+              <div className="space-y-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">ផ្សេងៗ</label>
+                  <textarea
+                    rows={2}
+                    value={editingStudent.otherNotes || ''}
+                    onChange={(e) =>
+                      setEditingStudent({ ...editingStudent, otherNotes: e.target.value })
+                    }
+                    placeholder="កំណត់សម្គាល់បន្ថែមផ្សេងៗ..."
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-slate-100">
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      តួនាទីក្នុងថ្នាក់
+                    </label>
+                    <AppSelect
+                      value={editingStudent.role}
+                      onChange={(val) =>
+                        setEditingStudent({ ...editingStudent, role: val as StudentRole })
+                      }
+                      title="តួនាទីក្នុងថ្នាក់"
+                      options={ROLES.map((r) => ({ value: r, label: r }))}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      អាកប្បកិរិយា
+                    </label>
+                    <AppSelect
+                      value={editingStudent.conductGrade || 'ល្អណាស់'}
+                      onChange={(val) =>
+                        setEditingStudent({
+                          ...editingStudent,
+                          conductGrade: val as ConductGrade,
+                        })
+                      }
+                      title="វាយតម្លៃអាកប្បកិរិយា"
+                      options={CONDUCT_GRADE_OPTIONS.map((c) => ({ value: c, label: c }))}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      ស្ថានភាពសង្គម
+                    </label>
+                    <AppSelect
+                      value={editingStudent.socialStatus || 'ធម្មតា'}
+                      onChange={(val) =>
+                        setEditingStudent({
+                          ...editingStudent,
+                          socialStatus: val as StudentSocialStatus,
+                        })
+                      }
+                      title="ស្ថានភាពសង្គម"
+                      options={SOCIAL_STATUS_OPTIONS.map((s) => ({ value: s, label: s }))}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      ស្ថានភាពសិក្សា
+                    </label>
+                    <AppSelect
+                      value={editingStudent.status}
+                      onChange={(val) =>
+                        setEditingStudent({
+                          ...editingStudent,
+                          status: val as StudentStatus,
+                        })
+                      }
+                      title="ស្ថានភាពសិក្សា"
+                      options={[
+                        { value: 'កំពុងសិក្សា', label: 'កំពុងសិក្សា' },
+                        { value: 'ផ្ទេរចេញ', label: 'ផ្ទេរចេញ' },
+                        { value: 'ឈប់រៀន', label: 'ឈប់រៀន / បោះបង់' },
+                      ]}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
+                    />
+                  </div>
+                </div>
+
+                {editingStudent.status !== 'កំពុងសិក្សា' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-xl bg-rose-50 p-2.5 border border-rose-200">
+                    <div className="min-w-0">
+                      <label className="block text-[10px] font-bold text-rose-700 mb-0.5">
+                        ថ្ងៃផ្ទេរ/ឈប់
+                      </label>
+                      <AppDatePicker
+                        value={editingStudent.statusDate || ''}
+                        onChange={(iso) =>
+                          setEditingStudent({ ...editingStudent, statusDate: iso })
+                        }
+                        title="ថ្ងៃផ្ទេរចេញ / ឈប់រៀន"
+                        allowClear
+                        className="w-full rounded-xl border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-bold"
+                      />
+                    </div>
+                    <div className="sm:col-span-2 min-w-0">
+                      <label className="block text-[10px] font-bold text-rose-700 mb-0.5">
+                        មូលហេតុផ្ទេរចេញ / បោះបង់ការសិក្សា
+                      </label>
+                      <input
+                        type="text"
+                        value={editingStudent.statusReason || ''}
+                        onChange={(e) =>
+                          setEditingStudent({ ...editingStudent, statusReason: e.target.value })
+                        }
+                        className="w-full rounded-xl border border-rose-200 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-400 mb-0.5">
+                      អត្តលេខ BEMIS (បន្ថែម)
+                    </label>
+                    <input
+                      type="text"
+                      value={editingStudent.bemisCode || ''}
+                      onChange={(e) =>
+                        setEditingStudent({ ...editingStudent, bemisCode: e.target.value })
+                      }
+                      placeholder="KH-..."
+                      className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-400 mb-0.5">
+                      ឈ្មោះអក្សរឡាតាំង (បន្ថែម)
+                    </label>
+                    <input
+                      type="text"
+                      value={editingStudent.fullNameEn}
+                      onChange={(e) =>
+                        setEditingStudent({ ...editingStudent, fullNameEn: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs uppercase"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Pinned Footer */}
+            <div className="shrink-0 flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 rounded-b-3xl">
+              <button
+                type="button"
+                onClick={() => {
+                  stopCamera();
+                  setEditingStudent(null);
+                }}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700"
+              >
+                បោះបង់
+              </button>
+              <button
+                type="submit"
+                form="ks-student-edit-form"
+                className="flex-1 sm:flex-none rounded-xl bg-indigo-600 px-6 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-md hover:bg-indigo-700"
+              >
+                រក្សាទុកព័ត៌មានសិស្ស
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

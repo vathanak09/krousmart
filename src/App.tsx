@@ -1,0 +1,1734 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  BookOpen,
+  CalendarCheck,
+  CheckCircle2,
+  Cloud,
+  Crown,
+  FileBarChart2,
+  FileSpreadsheet,
+  GraduationCap,
+  Home,
+  Loader2,
+  LogOut,
+  Menu,
+  Settings,
+  ShieldCheck,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  ActiveSession,
+  ActiveTab,
+  AppDatabase,
+  AttendanceRecord,
+  BehaviorLog,
+  ClassAccessAccount,
+  ClassDailyLog,
+  Classroom,
+  ClassScoreSheet,
+  HomeroomNarrativeReport,
+  LeaderPosition,
+  PeriodGradingConfig,
+  PriorYearTranscript,
+  SchoolSettings,
+  Student,
+  StudentExamMeta,
+  TeacherAccount,
+  TeachingLog,
+} from './types';
+import { isSupabaseConfigured } from './lib/supabase';
+import { useAuth } from './context/AuthContext';
+import {
+  AppRoutePath,
+  getPathForTab,
+  getRouteDefByPath,
+  normalizePathname,
+} from './utils/routes';
+import { ProtectedRoute, RoleRoute } from './components/auth/ProtectedRoute';
+import {
+  CloudRealtimeStatus,
+  fetchCloudDatabase,
+  subscribeToCloudRealtime,
+  syncDatabaseToCloud,
+} from './utils/supabaseSync';
+import {
+  createInitialSeedDatabase,
+  normalizeDatabase,
+  normalizeTeacherAccount,
+} from './utils/seedData';
+import { DashboardView } from './components/DashboardView';
+import { AttendanceView } from './components/AttendanceView';
+import { StudentsView } from './components/StudentsView';
+import { TeachingAndAttendanceView } from './components/TeachingAndAttendanceView';
+import { GradebookAndReportsView } from './components/GradebookAndReportsView';
+import { ReportsHubView, ReportSectionKey } from './components/ReportsHubView';
+import { SettingsView } from './components/SettingsView';
+import { SupabaseCloudModal } from './components/SupabaseCloudModal';
+import { RoleLoginPortal } from './components/RoleLoginPortal';
+import { AppSelect } from './components/ui/SystemControls';
+
+const LOCAL_STORAGE_KEY = 'krou_smart_hssp_db_v4';
+const SESSION_STORAGE_KEY = 'krou_smart_hssp_session_v4';
+
+interface WorkspaceProps {
+  currentPath: AppRoutePath;
+  onNavigatePath: (path: string) => void;
+}
+
+export const App: React.FC = () => {
+  const [currentPath, setCurrentPath] = useState<AppRoutePath>(() =>
+    normalizePathname(window.location.pathname)
+  );
+
+  const navigateToPath = useCallback((rawPath: string) => {
+    const normalized = normalizePathname(rawPath);
+    if (window.location.pathname !== normalized) {
+      window.history.pushState({}, '', normalized);
+    }
+    setCurrentPath(normalized);
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setCurrentPath(normalizePathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  return (
+    <ProtectedRoute currentPath={currentPath} onNavigatePath={navigateToPath}>
+      <AuthenticatedWorkspace currentPath={currentPath} onNavigatePath={navigateToPath} />
+    </ProtectedRoute>
+  );
+};
+
+const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavigatePath }) => {
+  const { user: cloudUser, isOfflineDemo, signOut, exitOfflineDemo } = useAuth();
+  const [db, setDb] = useState<AppDatabase | null>(null);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
+    currentPath === '/login' || currentPath === '/reset-password'
+      ? 'dashboard'
+      : getRouteDefByPath(currentPath).tab
+  );
+  const [initialReportKey, setInitialReportKey] = useState<ReportSectionKey>('tracking_book');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [roleModalOpen, setRoleModalOpen] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('saved');
+
+  useEffect(() => {
+    if (currentPath !== '/login' && currentPath !== '/reset-password') {
+      setActiveTab(getRouteDefByPath(currentPath).tab);
+    }
+  }, [currentPath]);
+
+  const navigateToTab = useCallback(
+    (tab: ActiveTab) => {
+      setActiveTab(tab);
+      onNavigatePath(getPathForTab(tab));
+    },
+    [onNavigatePath]
+  );
+
+  // Default to Admin so school owner immediately has full control & 1-tap Act-as-Teacher
+  const [session, setSession] = useState<ActiveSession>(() => {
+    try {
+      const saved = localStorage.getItem(SESSION_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as ActiveSession;
+        if (parsed.role === 'admin' || parsed.role === 'teacher' || parsed.role === 'class_leader') {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      role: 'admin',
+      accountId: 'school_admin',
+      displayName: 'Admin វិទ្យាល័យហ៊ុនសែនសំពៅពូន',
+      assignedClassIds: [],
+      impersonatingFromAdmin: false,
+    };
+  });
+
+  // Supabase Cloud Sync & Realtime state
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudRealtimeStatus, setCloudRealtimeStatus] =
+    useState<CloudRealtimeStatus>('disconnected');
+  const [lastRealtimeSyncAt, setLastRealtimeSyncAt] = useState<string | null>(null);
+  const [realtimeToastMsg, setRealtimeToastMsg] = useState('');
+
+  const isFirstLoadRef = useRef(true);
+  const skipNextCloudPushRef = useRef(false);
+  const isPushingCloudRef = useRef(false);
+  const hydratedUserIdRef = useRef<string | null>(null);
+  const lastCloudPushAtRef = useRef(0);
+  const rtPullTimerRef = useRef<number | null>(null);
+  const dbRef = useRef<AppDatabase | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    dbRef.current = db;
+  }, [db]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    } catch {
+      // ignore
+    }
+  }, [session]);
+
+  // 1. Initial load: v4 localStorage -> check /api/data for newer Admin master scoreSheets -> fallback Seed
+  useEffect(() => {
+    let mounted = true;
+    async function loadInitial() {
+      let localParsed: AppDatabase | null = null;
+      const cachedV3 = localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (cachedV3) {
+        try {
+          localParsed = normalizeDatabase(JSON.parse(cachedV3));
+          if (mounted) {
+            setDb(localParsed);
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      try {
+        const res = await fetch('/api/data');
+        if (res.ok) {
+          const json = await res.json();
+          if (json.initialized && json.data && Array.isArray(json.data.teachers) && mounted) {
+            const serverDb = normalizeDatabase(json.data);
+            if (!localParsed) {
+              setDb(serverDb);
+              localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(serverDb));
+              return;
+            }
+            // Merge any newer Admin-saved scoreSheets from server DB into local state
+            const localSheetMap = new Map(localParsed.scoreSheets.map((s) => [s.id, s]));
+            let mergedAny = false;
+            const mergedSheets = [...localParsed.scoreSheets];
+            for (const srvSheet of serverDb.scoreSheets) {
+              const loc = localSheetMap.get(srvSheet.id);
+              const srvTs = srvSheet.importedAt ? Date.parse(srvSheet.importedAt) : 0;
+              const locTs = loc?.importedAt ? Date.parse(loc.importedAt) : 0;
+              if (!loc || srvTs > locTs) {
+                mergedAny = true;
+                const idx = mergedSheets.findIndex((s) => s.id === srvSheet.id);
+                if (idx >= 0) mergedSheets[idx] = srvSheet;
+                else mergedSheets.push(srvSheet);
+              }
+            }
+            if (mergedAny) {
+              const merged = { ...localParsed, scoreSheets: mergedSheets };
+              setDb(merged);
+              localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(merged));
+            }
+            return;
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      if (localParsed) return;
+
+      const seeded = createInitialSeedDatabase();
+      if (mounted) {
+        setDb(seeded);
+        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(seeded));
+        fetch('/api/data', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(seeded),
+        }).catch(() => {});
+      }
+    }
+
+    loadInitial();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const pushDbToCloudNow = async (userId: string, snapshot: AppDatabase) => {
+    isPushingCloudRef.current = true;
+    setCloudSyncing(true);
+    try {
+      await syncDatabaseToCloud(userId, snapshot);
+      lastCloudPushAtRef.current = Date.now();
+    } finally {
+      isPushingCloudRef.current = false;
+      setCloudSyncing(false);
+    }
+  };
+
+  // 2. Cloud hydration whenever authenticated Supabase Auth user changes
+  useEffect(() => {
+    if (!cloudUser) {
+      hydratedUserIdRef.current = null;
+      setCloudRealtimeStatus('disconnected');
+      return;
+    }
+    if (hydratedUserIdRef.current === cloudUser.id) return;
+    hydratedUserIdRef.current = cloudUser.id;
+
+    let active = true;
+    (async () => {
+      setCloudSyncing(true);
+      try {
+        const cloudDb = await fetchCloudDatabase(cloudUser.id);
+        if (!active) return;
+        if (cloudDb) {
+          skipNextCloudPushRef.current = true;
+          const normalized = normalizeDatabase(cloudDb);
+          setDb(normalized);
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalized));
+          } catch {
+            // ignore
+          }
+          setLastRealtimeSyncAt(new Date().toISOString());
+        } else if (dbRef.current) {
+          await pushDbToCloudNow(cloudUser.id, dbRef.current);
+        }
+      } catch (err) {
+        console.error('Supabase cloud sync error:', err);
+      } finally {
+        if (active) setCloudSyncing(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [cloudUser?.id]);
+
+  // 2b. Supabase Realtime Subscription across all tables for live multi-device sync
+  useEffect(() => {
+    if (!cloudUser) {
+      setCloudRealtimeStatus('disconnected');
+      return;
+    }
+    let active = true;
+    const unsubscribe = subscribeToCloudRealtime(
+      cloudUser.id,
+      () => {
+        if (!active) return;
+        if (isPushingCloudRef.current || Date.now() - lastCloudPushAtRef.current < 2200) {
+          return;
+        }
+        if (rtPullTimerRef.current) window.clearTimeout(rtPullTimerRef.current);
+        rtPullTimerRef.current = window.setTimeout(async () => {
+          if (!active || isPushingCloudRef.current) return;
+          try {
+            const remoteDb = await fetchCloudDatabase(cloudUser.id);
+            if (!active || !remoteDb) return;
+            skipNextCloudPushRef.current = true;
+            const normalized = normalizeDatabase(remoteDb);
+            const preservedActiveClassId =
+              dbRef.current?.activeClassId &&
+              normalized.classes.some((c) => c.id === dbRef.current!.activeClassId)
+                ? dbRef.current.activeClassId
+                : normalized.activeClassId;
+            const merged = { ...normalized, activeClassId: preservedActiveClassId };
+            setDb(merged);
+            try {
+              localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(merged));
+            } catch {
+              // ignore
+            }
+            setLastRealtimeSyncAt(new Date().toISOString());
+            setRealtimeToastMsg('🔄 បានទទួលទិន្នន័យថ្មីពី Supabase Real-time');
+            window.setTimeout(() => setRealtimeToastMsg(''), 2400);
+          } catch (err) {
+            console.error('Supabase Realtime pull error:', err);
+          }
+        }, 650);
+      },
+      (status) => {
+        if (active) setCloudRealtimeStatus(status);
+      }
+    );
+
+    return () => {
+      active = false;
+      if (rtPullTimerRef.current) window.clearTimeout(rtPullTimerRef.current);
+      unsubscribe();
+    };
+  }, [cloudUser?.id]);
+
+  // 3. Auto-persist locally & to Supabase Cloud
+  useEffect(() => {
+    if (!db) return;
+    if (isFirstLoadRef.current) {
+      isFirstLoadRef.current = false;
+      return;
+    }
+
+    setSaveStatus('saving');
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(db));
+    } catch {
+      // ignore
+    }
+
+    const shouldSkipCloud = skipNextCloudPushRef.current;
+    skipNextCloudPushRef.current = false;
+
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+
+    saveTimerRef.current = window.setTimeout(async () => {
+      try {
+        await fetch('/api/data', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(db),
+        }).catch(() => {});
+
+        if (cloudUser && !shouldSkipCloud) {
+          await pushDbToCloudNow(cloudUser.id, db);
+        }
+      } catch (err) {
+        console.error('Auto-save error:', err);
+        isPushingCloudRef.current = false;
+        setCloudSyncing(false);
+      } finally {
+        setSaveStatus('saved');
+      }
+    }, 450);
+  }, [db, cloudUser]);
+
+  const handleManualCloudSync = async () => {
+    if (!cloudUser || !db) return;
+    await pushDbToCloudNow(cloudUser.id, db);
+  };
+
+  const handleManualCloudPull = async () => {
+    if (!cloudUser) return;
+    setCloudSyncing(true);
+    try {
+      const remoteDb = await fetchCloudDatabase(cloudUser.id);
+      if (remoteDb) {
+        skipNextCloudPushRef.current = true;
+        const normalized = normalizeDatabase(remoteDb);
+        setDb(normalized);
+        try {
+          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalized));
+        } catch {
+          // ignore
+        }
+        setLastRealtimeSyncAt(new Date().toISOString());
+      }
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const currentTeacher = useMemo(() => {
+    if (!db || session.role !== 'teacher') return undefined;
+    return db.teachers.find((t) => t.id === session.accountId);
+  }, [db, session.role, session.accountId]);
+
+  const homeroomClassIdForTeacher =
+    session.role === 'teacher' ? currentTeacher?.homeroomClassId || '' : '';
+
+  // Visible classrooms restricted strictly by role (uses live teacher record so newly added classes appear at once)
+  const accessibleClasses = useMemo(() => {
+    if (!db) return [];
+    if (session.role === 'admin') {
+      return db.classes;
+    }
+    const allowedIds =
+      session.role === 'teacher'
+        ? currentTeacher?.assignedClassIds ?? session.assignedClassIds
+        : session.assignedClassIds;
+    if (!allowedIds || allowedIds.length === 0) {
+      return session.role === 'class_leader' ? [db.classes[0]] : db.classes;
+    }
+    const filtered = db.classes.filter((c) => allowedIds.includes(c.id));
+    return filtered.length > 0 ? filtered : [db.classes[0]];
+  }, [db, session, currentTeacher]);
+
+  const activeClass: Classroom | undefined = useMemo(() => {
+    if (!db) return undefined;
+    return (
+      accessibleClasses.find((c) => c.id === db.activeClassId) ||
+      accessibleClasses[0] ||
+      db.classes[0]
+    );
+  }, [db, accessibleClasses]);
+
+  const pendingAttendanceCount = useMemo(() => {
+    if (!db || !activeClass) return 0;
+    return db.attendanceRecords.filter(
+      (r) => r.classId === activeClass.id && r.approvalStatus === 'submitted'
+    ).length;
+  }, [db, activeClass]);
+
+  const isManager = session.role === 'admin' || session.role === 'teacher';
+
+  // Role-specific Mobile Bottom Navigation & Desktop Sidebar
+  const { mobileNavItems, desktopNavItems } = useMemo(() => {
+    if (session.role === 'class_leader') {
+      const items: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
+        { id: 'dashboard', label: 'ទំព័រដើមថ្នាក់', shortLabel: 'ដើម', icon: <Home className="h-5 w-5" /> },
+        { id: 'attendance', label: 'ចុះវត្តមានសិស្ស', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-5 w-5" /> },
+        { id: 'teaching', label: 'កត់កំណត់ត្រាមេរៀន', shortLabel: 'មេរៀន', icon: <BookOpen className="h-5 w-5" /> },
+        { id: 'students', label: 'បញ្ជីសិស្ស & ប្លង់តុ', shortLabel: 'សិស្ស', icon: <Users className="h-5 w-5" /> },
+      ];
+      return { mobileNavItems: items, desktopNavItems: items };
+    }
+
+    // Both Admin and Teacher (Homeroom & Multi-class Teacher)
+    const mobile: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
+      { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-5 w-5" /> },
+      { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-5 w-5" /> },
+      { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-5 w-5" /> },
+      { id: 'gradebook', label: 'ពិន្ទុ Excel', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-5 w-5" /> },
+      { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-5 w-5" /> },
+      { id: 'settings', label: 'កំណត់ (Setting)', shortLabel: 'កំណត់', icon: <Settings className="h-5 w-5" /> },
+    ];
+
+    const desktop: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
+      { id: 'dashboard', label: session.role === 'admin' ? 'ទំព័រដើម Admin សាលា' : 'ទំព័រដើមគ្រូបង្រៀន', shortLabel: 'ដើម', icon: <Home className="h-4 w-4" /> },
+      { id: 'attendance', label: 'វត្តមាន & អនុម័ត', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4" /> },
+      { id: 'students', label: 'ព័ត៌មានសិស្ស (៤៥-៦០)', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4" /> },
+      { id: 'teaching', label: 'កំណត់ត្រាមេរៀន & កាលវិភាគ', shortLabel: 'មេរៀន', icon: <BookOpen className="h-4 w-4" /> },
+      { id: 'gradebook', label: session.role === 'admin' ? 'បញ្ចូលពិន្ទុ (៧–១២) & មេគុណ' : 'ទាញពិន្ទុ & លទ្ធផល', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4" /> },
+      { id: 'reports', label: 'លិខិតរដ្ឋបាល & របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4" /> },
+      {
+        id: 'settings',
+        label: session.role === 'admin' ? 'កំណត់ (Setting) • គណនី & ថ្នាក់' : 'កំណត់ (Setting) • គណនី & ថ្នាក់',
+        shortLabel: 'កំណត់',
+        icon: <Settings className="h-4 w-4" />,
+      },
+    ];
+    return { mobileNavItems: mobile, desktopNavItems: desktop };
+  }, [session.role]);
+
+  if (!db || !activeClass) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <div className="flex items-center gap-3 rounded-2xl bg-white px-6 py-4 shadow-md">
+          <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+          <span className="text-sm font-bold text-slate-700">
+            កំពុងបើក Krou.Smart • វិទ្យាល័យហ៊ុនសែនសំពៅពូន...
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== SESSION & IMPERSONATION HANDLERS ====================
+  const handleSelectSession = (nextSession: ActiveSession, targetClassId?: string) => {
+    setSession(nextSession);
+    navigateToTab('dashboard');
+    if (targetClassId) {
+      setDb((prev) => (prev ? { ...prev, activeClassId: targetClassId } : prev));
+    }
+  };
+
+  /**
+   * Admin 1-Tap "Act as Teacher" — switches immediately into that Teacher's view without any login!
+   */
+  const handleActAsTeacher = (teacher: TeacherAccount) => {
+    const normalized = normalizeTeacherAccount(teacher);
+    const firstClassId = normalized.homeroomClassId || normalized.assignedClassIds[0];
+    setSession({
+      role: 'teacher',
+      accountId: normalized.id,
+      displayName: normalized.fullName,
+      assignedClassIds: normalized.assignedClassIds,
+      impersonatingFromAdmin: true,
+      impersonatedBy: {
+        role: 'admin',
+        accountId: 'school_admin',
+        displayName: 'Admin វិទ្យាល័យហ៊ុនសែនសំពៅពូន',
+        assignedClassIds: [],
+        activeClassId: db?.activeClassId,
+      },
+    });
+    if (firstClassId) {
+      setDb((prev) => (prev ? { ...prev, activeClassId: firstClassId } : prev));
+    }
+    navigateToTab('dashboard');
+  };
+
+  /**
+   * Admin or Homeroom Teacher 1-Tap "Act as Class President / Vice President" (without PIN!)
+   */
+  const handleActAsClassLeader = (acc: ClassAccessAccount) => {
+    const origin = session.impersonatedBy
+      ? session.impersonatedBy
+      : {
+          role: session.role,
+          accountId: session.accountId,
+          displayName: session.displayName,
+          assignedClassIds: session.assignedClassIds,
+          activeClassId: db?.activeClassId,
+        };
+    setSession({
+      role: 'class_leader',
+      accountId: acc.id,
+      displayName: acc.displayName,
+      leaderPosition: acc.leaderPosition,
+      assignedClassIds: [acc.classId],
+      impersonatingFromAdmin: origin.role === 'admin',
+      impersonatedBy: origin,
+    });
+    setDb((prev) => (prev ? { ...prev, activeClassId: acc.classId } : prev));
+    navigateToTab('attendance');
+  };
+
+  const handleReturnFromImpersonation = () => {
+    const origin = session.impersonatedBy;
+    if (origin) {
+      setSession({
+        role: origin.role,
+        accountId: origin.accountId,
+        displayName: origin.displayName,
+        assignedClassIds: origin.assignedClassIds,
+        impersonatingFromAdmin: false,
+      });
+      if (origin.activeClassId) {
+        setDb((prev) => (prev ? { ...prev, activeClassId: origin.activeClassId! } : prev));
+      }
+    } else {
+      setSession({
+        role: 'admin',
+        accountId: 'school_admin',
+        displayName: 'Admin វិទ្យាល័យហ៊ុនសែនសំពៅពូន',
+        assignedClassIds: [],
+        impersonatingFromAdmin: false,
+      });
+    }
+    navigateToTab('dashboard');
+  };
+
+  const handleOpenReport = (key: string) => {
+    setInitialReportKey(key as ReportSectionKey);
+    navigateToTab('reports');
+  };
+
+  // ==================== DATA MUTATION HANDLERS ====================
+  const handleUpdateSettings = (settings: SchoolSettings) => {
+    setDb((prev) => (prev ? { ...prev, settings } : prev));
+  };
+
+  const applyTeacherClassRole = (
+    prev: AppDatabase,
+    teacherId: string,
+    classId: string,
+    role: 'homeroom' | 'teaching' | 'none'
+  ): AppDatabase => {
+    const validSet = new Set(prev.classes.map((c) => c.id));
+    let updatedTeacherName = '';
+    const nextTeachers = prev.teachers.map((rawT) => {
+      if (rawT.id !== teacherId) return rawT;
+      const t = normalizeTeacherAccount(rawT, validSet);
+      updatedTeacherName = t.fullName;
+      let nextHr = t.homeroomClassId || '';
+      let nextTeach = [...(t.teachingClassIds || [])];
+
+      if (role === 'homeroom') {
+        if (nextHr && nextHr !== classId && !nextTeach.includes(nextHr)) {
+          nextTeach = [nextHr, ...nextTeach];
+        }
+        nextHr = classId;
+        nextTeach = nextTeach.filter((id) => id !== classId);
+      } else if (role === 'teaching') {
+        if (nextHr === classId) nextHr = '';
+        if (!nextTeach.includes(classId)) nextTeach.push(classId);
+      } else {
+        if (t.assignedClassIds.length <= 1) return t;
+        if (nextHr === classId) nextHr = '';
+        nextTeach = nextTeach.filter((id) => id !== classId);
+      }
+
+      return normalizeTeacherAccount(
+        {
+          ...t,
+          homeroomClassId: nextHr,
+          teachingClassIds: nextTeach,
+          assignedClassIds: [...(nextHr ? [nextHr] : []), ...nextTeach],
+        },
+        validSet
+      );
+    });
+
+    const nextClasses =
+      role === 'homeroom' && updatedTeacherName
+        ? prev.classes.map((c) =>
+            c.id === classId
+              ? { ...c, homeroomTeacher: updatedTeacherName, homeroomTeacherId: teacherId }
+              : c
+          )
+        : prev.classes;
+
+    const targetTeacher = nextTeachers.find((t) => t.id === teacherId);
+    const nextActiveClassId =
+      role === 'none' &&
+      prev.activeClassId === classId &&
+      targetTeacher &&
+      targetTeacher.assignedClassIds.length > 0
+        ? targetTeacher.assignedClassIds[0]
+        : prev.activeClassId;
+
+    if (session.role === 'teacher' && session.accountId === teacherId && targetTeacher) {
+      setSession((s) => ({ ...s, assignedClassIds: targetTeacher.assignedClassIds }));
+    }
+
+    return {
+      ...prev,
+      teachers: nextTeachers,
+      classes: nextClasses,
+      activeClassId: nextActiveClassId,
+    };
+  };
+
+  const handleSetTeacherClassRole = (
+    teacherId: string,
+    classId: string,
+    role: 'homeroom' | 'teaching' | 'none'
+  ) => {
+    setDb((prev) => (prev ? applyTeacherClassRole(prev, teacherId, classId, role) : prev));
+  };
+
+  const handleSaveClassroom = (
+    classroom: Classroom,
+    setAsActive = false,
+    teacherRole?: 'homeroom' | 'teaching'
+  ) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const exists = prev.classes.some((c) => c.id === classroom.id);
+      const nextClasses = exists
+        ? prev.classes.map((c) => (c.id === classroom.id ? classroom : c))
+        : [...prev.classes, classroom];
+      let nextDb: AppDatabase = {
+        ...prev,
+        classes: nextClasses,
+        activeClassId: setAsActive ? classroom.id : prev.activeClassId,
+      };
+      if (session.role === 'teacher' && teacherRole) {
+        nextDb = applyTeacherClassRole(nextDb, session.accountId, classroom.id, teacherRole);
+      }
+      return nextDb;
+    });
+  };
+
+  const handleDeleteClassroom = (classId: string) => {
+    setDb((prev) => {
+      if (!prev || prev.classes.length <= 1) return prev;
+      const remaining = prev.classes.filter((c) => c.id !== classId);
+      const validSet = new Set(remaining.map((c) => c.id));
+      const nextTeachers = prev.teachers.map((t) =>
+        normalizeTeacherAccount(
+          {
+            ...t,
+            homeroomClassId: t.homeroomClassId === classId ? '' : t.homeroomClassId,
+            teachingClassIds: (t.teachingClassIds || []).filter((id) => id !== classId),
+            assignedClassIds: t.assignedClassIds.filter((id) => id !== classId),
+          },
+          validSet
+        )
+      );
+      return {
+        ...prev,
+        classes: remaining,
+        teachers: nextTeachers,
+        activeClassId: prev.activeClassId === classId ? remaining[0].id : prev.activeClassId,
+        students: prev.students.filter((s) => s.classId !== classId),
+        teachingLogs: prev.teachingLogs.filter((l) => l.classId !== classId),
+        attendanceRecords: prev.attendanceRecords.filter((r) => r.classId !== classId),
+        scoreSheets: prev.scoreSheets.filter((s) => s.classId !== classId),
+        accessAccounts: prev.accessAccounts.filter((a) => a.classId !== classId),
+        behaviorLogs: prev.behaviorLogs.filter((b) => b.classId !== classId),
+        classDailyLogs: prev.classDailyLogs.filter((d) => d.classId !== classId),
+        homeroomReports: prev.homeroomReports.filter((h) => h.classId !== classId),
+      };
+    });
+  };
+
+  /**
+   * Appoint or remove 1 of the 3 Class Leaders (ប្រធានថ្នាក់, អនុប្រធានទី១, អនុប្រធានទី២)
+   */
+  const handleAppointClassLeader = (
+    classId: string,
+    position: LeaderPosition,
+    student: Student | null
+  ) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const cls = prev.classes.find((c) => c.id === classId);
+      if (!cls) return prev;
+
+      const existingAcc = prev.accessAccounts.find(
+        (a) => a.classId === classId && a.role === 'class_leader' && a.leaderPosition === position
+      );
+
+      // Update student roles in this class cleanly
+      const nextStudents = prev.students.map((s) => {
+        if (s.classId !== classId) return s;
+        if (student && s.id === student.id) {
+          return { ...s, role: position };
+        }
+        if (s.role === position) {
+          return { ...s, role: 'សិស្សធម្មតា' as const };
+        }
+        return s;
+      });
+
+      // Remove old slot account if unassigning
+      const otherAccounts = prev.accessAccounts.filter(
+        (a) => !(a.classId === classId && a.role === 'class_leader' && a.leaderPosition === position)
+      );
+
+      if (!student) {
+        return { ...prev, students: nextStudents, accessAccounts: otherAccounts };
+      }
+
+      const newAcc: ClassAccessAccount = {
+        id: existingAcc?.id || `ldr_${classId}_${Date.now()}`,
+        classId,
+        role: 'class_leader',
+        leaderPosition: position,
+        displayName: `${student.fullNameKh} (${position})`,
+        studentId: student.id,
+        phone: student.guardianPhone,
+        accessCode: cls.classCode,
+        pin: existingAcc?.pin || String(Math.floor(100000 + Math.random() * 900000)),
+        active: true,
+        createdAt: existingAcc?.createdAt || new Date().toISOString(),
+      };
+
+      return {
+        ...prev,
+        students: nextStudents,
+        accessAccounts: [...otherAccounts, newAcc],
+      };
+    });
+  };
+
+  const handleSaveAccessAccount = (account: ClassAccessAccount) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const exists = prev.accessAccounts.some((a) => a.id === account.id);
+      return {
+        ...prev,
+        accessAccounts: exists
+          ? prev.accessAccounts.map((a) => (a.id === account.id ? account : a))
+          : [...prev.accessAccounts, account],
+      };
+    });
+  };
+
+  const handleSaveTeacherAccount = (teacher: TeacherAccount) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const validSet = new Set(prev.classes.map((c) => c.id));
+      const normalized = normalizeTeacherAccount(teacher, validSet);
+      const exists = prev.teachers.some((t) => t.id === normalized.id);
+      const nextTeachers = exists
+        ? prev.teachers.map((t) => (t.id === normalized.id ? normalized : t))
+        : [...prev.teachers, normalized];
+      // Sync homeroomTeacher name ONLY onto this teacher's designated homeroom class (leave teaching classes untouched)
+      const nextClasses = prev.classes.map((c) =>
+        normalized.homeroomClassId && c.id === normalized.homeroomClassId
+          ? { ...c, homeroomTeacher: normalized.fullName, homeroomTeacherId: normalized.id }
+          : c
+      );
+      return { ...prev, teachers: nextTeachers, classes: nextClasses };
+    });
+    if (session.role === 'teacher' && session.accountId === teacher.id) {
+      const normalized = normalizeTeacherAccount(teacher);
+      setSession((s) => ({
+        ...s,
+        displayName: normalized.fullName,
+        assignedClassIds: normalized.assignedClassIds,
+      }));
+    }
+  };
+
+  const handleDeleteTeacherAccount = (teacherId: string) => {
+    setDb((prev) =>
+      prev ? { ...prev, teachers: prev.teachers.filter((t) => t.id !== teacherId) } : prev
+    );
+  };
+
+  const handleSaveStudent = (student: Student) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const exists = prev.students.some((s) => s.id === student.id);
+      return {
+        ...prev,
+        students: exists
+          ? prev.students.map((s) => (s.id === student.id ? student : s))
+          : [...prev.students, student],
+      };
+    });
+  };
+
+  const handleBulkAddStudents = (newStudents: Student[]) => {
+    setDb((prev) => (prev ? { ...prev, students: [...prev.students, ...newStudents] } : prev));
+  };
+
+  const handleDeleteStudent = (studentId: string) => {
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            students: prev.students.filter((s) => s.id !== studentId),
+            behaviorLogs: prev.behaviorLogs.filter((b) => b.studentId !== studentId),
+            priorTranscripts: prev.priorTranscripts.filter((p) => p.studentId !== studentId),
+          }
+        : prev
+    );
+  };
+
+  const handleSaveTeachingLog = (log: TeachingLog) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const exists = prev.teachingLogs.some((l) => l.id === log.id);
+      return {
+        ...prev,
+        teachingLogs: exists
+          ? prev.teachingLogs.map((l) => (l.id === log.id ? log : l))
+          : [log, ...prev.teachingLogs],
+      };
+    });
+  };
+
+  const handleDeleteTeachingLog = (logId: string) => {
+    setDb((prev) =>
+      prev ? { ...prev, teachingLogs: prev.teachingLogs.filter((l) => l.id !== logId) } : prev
+    );
+  };
+
+  const handleSaveAttendanceRecord = (record: AttendanceRecord) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const exists = prev.attendanceRecords.some((r) => r.id === record.id);
+      return {
+        ...prev,
+        attendanceRecords: exists
+          ? prev.attendanceRecords.map((r) => (r.id === record.id ? record : r))
+          : [record, ...prev.attendanceRecords],
+      };
+    });
+  };
+
+  const handleDeleteAttendanceRecord = (recordId: string) => {
+    setDb((prev) =>
+      prev
+        ? { ...prev, attendanceRecords: prev.attendanceRecords.filter((r) => r.id !== recordId) }
+        : prev
+    );
+  };
+
+  const handleSaveClassDailyLog = (log: ClassDailyLog) => {
+    setDb((prev) => (prev ? { ...prev, classDailyLogs: [log, ...prev.classDailyLogs] } : prev));
+  };
+
+  const handleDeleteClassDailyLog = (logId: string) => {
+    setDb((prev) =>
+      prev ? { ...prev, classDailyLogs: prev.classDailyLogs.filter((l) => l.id !== logId) } : prev
+    );
+  };
+
+  const handleSaveBehaviorLog = (log: BehaviorLog) => {
+    setDb((prev) => (prev ? { ...prev, behaviorLogs: [log, ...prev.behaviorLogs] } : prev));
+  };
+
+  const handleDeleteBehaviorLog = (logId: string) => {
+    setDb((prev) =>
+      prev ? { ...prev, behaviorLogs: prev.behaviorLogs.filter((b) => b.id !== logId) } : prev
+    );
+  };
+
+  const handleSavePriorTranscript = (transcript: PriorYearTranscript) => {
+    setDb((prev) =>
+      prev ? { ...prev, priorTranscripts: [...prev.priorTranscripts, transcript] } : prev
+    );
+  };
+
+  const handleDeletePriorTranscript = (id: string) => {
+    setDb((prev) =>
+      prev ? { ...prev, priorTranscripts: prev.priorTranscripts.filter((p) => p.id !== id) } : prev
+    );
+  };
+
+  const handleSaveHomeroomReport = (report: HomeroomNarrativeReport) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const exists = prev.homeroomReports.some((r) => r.id === report.id);
+      return {
+        ...prev,
+        homeroomReports: exists
+          ? prev.homeroomReports.map((r) => (r.id === report.id ? report : r))
+          : [...prev.homeroomReports, report],
+      };
+    });
+  };
+
+  const handleImportPeriodScores = (
+    periodId: string,
+    importedScores: Record<string, Record<string, number | null>>,
+    importedComments: Record<string, string>,
+    importedExamMeta: Record<string, StudentExamMeta>,
+    fileName: string,
+    targetClassId?: string
+  ) => {
+    const resolvedClassId = targetClassId || activeClass.id;
+    setDb((prev) => {
+      if (!prev) return prev;
+      const sheetId = `${resolvedClassId}_${periodId}`;
+      const existing = prev.scoreSheets.find((s) => s.id === sheetId);
+      const mergedScores: Record<string, Record<string, number | null>> = {
+        ...(existing?.scores || {}),
+      };
+      Object.entries(importedScores).forEach(([stuId, subScores]) => {
+        mergedScores[stuId] = { ...(mergedScores[stuId] || {}), ...subScores };
+      });
+
+      const updatedSheet: ClassScoreSheet = {
+        id: sheetId,
+        classId: resolvedClassId,
+        periodId,
+        scores: mergedScores,
+        comments: { ...(existing?.comments || {}), ...importedComments },
+        examMeta: { ...(existing?.examMeta || {}), ...importedExamMeta },
+        periodConfig: existing?.periodConfig,
+        importedFileName: fileName,
+        importedAt: new Date().toISOString(),
+        importedByName: session.displayName,
+      };
+
+      const nextSheets = existing
+        ? prev.scoreSheets.map((s) => (s.id === sheetId ? updatedSheet : s))
+        : [...prev.scoreSheets, updatedSheet];
+
+      return { ...prev, scoreSheets: nextSheets };
+    });
+  };
+
+  /** Admin imports ONE master Excel covering multiple/all Grades 7-12 classes for a month -> saves to Database */
+  const handleImportMultiClassPeriodScores = (
+    periodId: string,
+    classPayloads: Array<{
+      classId: string;
+      scores: Record<string, Record<string, number | null>>;
+      comments: Record<string, string>;
+      examMeta: Record<string, StudentExamMeta>;
+    }>,
+    fileName: string
+  ) => {
+    const nowIso = new Date().toISOString();
+    setDb((prev) => {
+      if (!prev) return prev;
+      const sheetMap = new Map(prev.scoreSheets.map((s) => [s.id, s]));
+
+      classPayloads.forEach((payload) => {
+        const sheetId = `${payload.classId}_${periodId}`;
+        const existing = sheetMap.get(sheetId);
+        const mergedScores: Record<string, Record<string, number | null>> = {
+          ...(existing?.scores || {}),
+        };
+        Object.entries(payload.scores).forEach(([stuId, subScores]) => {
+          mergedScores[stuId] = { ...(mergedScores[stuId] || {}), ...subScores };
+        });
+
+        sheetMap.set(sheetId, {
+          id: sheetId,
+          classId: payload.classId,
+          periodId,
+          scores: mergedScores,
+          comments: { ...(existing?.comments || {}), ...payload.comments },
+          examMeta: { ...(existing?.examMeta || {}), ...payload.examMeta },
+          periodConfig: existing?.periodConfig,
+          importedFileName: fileName,
+          importedAt: nowIso,
+          importedByName: session.displayName,
+        });
+      });
+
+      return { ...prev, scoreSheets: Array.from(sheetMap.values()) };
+    });
+  };
+
+  /** Homeroom Teacher pulls the latest saved scores & class data from Server/Cloud Database */
+  const handlePullLatestFromDatabase = async (): Promise<{
+    ok: boolean;
+    sheetsCount: number;
+    source: string;
+  }> => {
+    try {
+      let latestDb: AppDatabase | null = null;
+      let source = 'Server Database';
+
+      if (cloudUser) {
+        try {
+          const cloudData = await fetchCloudDatabase(cloudUser.id);
+          if (cloudData) {
+            latestDb = normalizeDatabase(cloudData);
+            source = 'Supabase Cloud';
+          }
+        } catch {
+          // fallback to local /api/data
+        }
+      }
+
+      if (!latestDb) {
+        const res = await fetch('/api/data', { cache: 'no-store' });
+        if (res.ok) {
+          const json = await res.json();
+          if (json.initialized && json.data && Array.isArray(json.data.teachers)) {
+            latestDb = normalizeDatabase(json.data);
+          }
+        }
+      }
+
+      if (!latestDb) {
+        return { ok: false, sheetsCount: 0, source };
+      }
+
+      skipNextCloudPushRef.current = true;
+      setDb((prev) => {
+        if (!prev) return latestDb!;
+        const mergedSheetMap = new Map(prev.scoreSheets.map((s) => [s.id, s]));
+        latestDb!.scoreSheets.forEach((srv) => {
+          mergedSheetMap.set(srv.id, srv);
+        });
+        const nextDb: AppDatabase = {
+          ...prev,
+          classes: latestDb!.classes,
+          students: latestDb!.students,
+          scoreSheets: Array.from(mergedSheetMap.values()),
+        };
+        try {
+          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(nextDb));
+        } catch {
+          // ignore
+        }
+        return nextDb;
+      });
+
+      const classSheetsCount = latestDb.scoreSheets.filter(
+        (s) => s.classId === activeClass.id
+      ).length;
+      return { ok: true, sheetsCount: classSheetsCount, source };
+    } catch {
+      return { ok: false, sheetsCount: 0, source: 'Database' };
+    }
+  };
+
+  const handleUpdatePeriodConfig = (
+    periodId: string,
+    config: PeriodGradingConfig,
+    targetClassId?: string
+  ) => {
+    const resolvedClassId = targetClassId || activeClass.id;
+    setDb((prev) => {
+      if (!prev) return prev;
+      const sheetId = `${resolvedClassId}_${periodId}`;
+      const existing = prev.scoreSheets.find((s) => s.id === sheetId);
+      const baseSheet: ClassScoreSheet = existing || {
+        id: sheetId,
+        classId: resolvedClassId,
+        periodId,
+        scores: {},
+        comments: {},
+      };
+      const updatedSheet: ClassScoreSheet = { ...baseSheet, periodConfig: config };
+      const nextSheets = existing
+        ? prev.scoreSheets.map((s) => (s.id === sheetId ? updatedSheet : s))
+        : [...prev.scoreSheets, updatedSheet];
+      return { ...prev, scoreSheets: nextSheets };
+    });
+  };
+
+  const handleUpdateStudentComment = (periodId: string, studentId: string, comment: string) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const sheetId = `${activeClass.id}_${periodId}`;
+      const existing = prev.scoreSheets.find((s) => s.id === sheetId);
+      const baseSheet: ClassScoreSheet = existing || {
+        id: sheetId,
+        classId: activeClass.id,
+        periodId,
+        scores: {},
+        comments: {},
+      };
+      const updatedSheet: ClassScoreSheet = {
+        ...baseSheet,
+        comments: { ...baseSheet.comments, [studentId]: comment },
+      };
+      const nextSheets = existing
+        ? prev.scoreSheets.map((s) => (s.id === sheetId ? updatedSheet : s))
+        : [...prev.scoreSheets, updatedSheet];
+      return { ...prev, scoreSheets: nextSheets };
+    });
+  };
+
+  const roleBadgeInfo =
+    session.role === 'admin'
+      ? { label: 'Admin', cls: 'bg-purple-100 text-purple-900 border-purple-300', icon: <Crown className="h-3.5 w-3.5" /> }
+      : session.role === 'class_leader'
+      ? { label: session.leaderPosition || 'ប្រធាន/អនុ', cls: 'bg-amber-100 text-amber-900 border-amber-300', icon: <UserCheck className="h-3.5 w-3.5" /> }
+      : { label: 'គ្រូបង្រៀន', cls: 'bg-indigo-100 text-indigo-900 border-indigo-300', icon: <ShieldCheck className="h-3.5 w-3.5" /> };
+
+  return (
+    <div className="min-h-screen flex bg-slate-50">
+      {/* ==================== DESKTOP LEFT SIDEBAR ==================== */}
+      <aside className="hidden lg:flex lg:w-72 flex-col border-r border-slate-200 bg-white no-print shrink-0">
+        <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-4">
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-900 to-blue-700 text-amber-300 shadow-sm">
+            <GraduationCap className="h-6 w-6" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-base font-extrabold tracking-tight text-indigo-950 truncate">
+              Krou.Smart
+            </h1>
+            <p className="text-[11px] text-slate-500 truncate">{db.settings.schoolName}</p>
+          </div>
+        </div>
+
+        {/* Active Role Switcher */}
+        <div className="border-b border-slate-100 px-4 py-3">
+          <button
+            onClick={() => setRoleModalOpen(true)}
+            className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold transition hover:brightness-95 ${roleBadgeInfo.cls}`}
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              {roleBadgeInfo.icon}
+              <span className="truncate">{session.displayName}</span>
+            </span>
+            <span className="text-[10px] underline shrink-0 ml-1">ប្ដូរ</span>
+          </button>
+        </div>
+
+        {/* Classroom Quick Selector */}
+        <div className="border-b border-slate-100 p-4">
+          <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+            ថ្នាក់កំពុងមើល ({accessibleClasses.length} ថ្នាក់)
+          </label>
+          <AppSelect
+            value={activeClass.id}
+            onChange={(val) => setDb({ ...db, activeClassId: val })}
+            title="ជ្រើសថ្នាក់រៀន"
+            options={accessibleClasses.map((c) => {
+              const isHr = session.role === 'teacher' && c.id === homeroomClassIdForTeacher;
+              const isTeach = session.role === 'teacher' && c.id !== homeroomClassIdForTeacher;
+              return {
+                value: c.id,
+                label: isHr ? `⭐ ${c.name} (បន្ទុកថ្នាក់)` : isTeach ? `📘 ${c.name} (បង្រៀន)` : `${c.name} (${c.classCode})`,
+                subLabel: isHr
+                  ? `${c.classCode} • លិខិតរដ្ឋបាល & គ្រប់មុខងារ`
+                  : isTeach
+                  ? `${c.classCode} • វត្តមាន សិស្ស មេរៀន`
+                  : undefined,
+                group:
+                  session.role === 'teacher'
+                    ? isHr
+                      ? '⭐ ថ្នាក់ទទួលបន្ទុក (ចេញលិខិតរដ្ឋបាល)'
+                      : '📘 ថ្នាក់បង្រៀនបន្ថែម'
+                    : undefined,
+              };
+            })}
+            className="w-full rounded-xl border-2 border-indigo-100 bg-indigo-50/60 px-3 py-2 text-xs font-extrabold text-indigo-950"
+          />
+        </div>
+
+        <nav className="flex-1 space-y-1 p-3 overflow-y-auto">
+          {desktopNavItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => navigateToTab(item.id)}
+                className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-xs font-bold transition ${
+                  active
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  {item.icon}
+                  <span>{item.label}</span>
+                </span>
+                {item.id === 'attendance' && isManager && pendingAttendanceCount > 0 && (
+                  <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-950">
+                    {pendingAttendanceCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-slate-100 p-3.5 space-y-2.5">
+          {isSupabaseConfigured && isManager && (
+            <button
+              onClick={() => setCloudModalOpen(true)}
+              className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold ${
+                cloudUser
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-indigo-200 bg-indigo-50/60 text-indigo-800'
+              }`}
+            >
+              <span className="flex items-center gap-2 truncate">
+                <Cloud className="h-4 w-4 shrink-0" />
+                <span className="truncate">{cloudUser ? cloudUser.email : 'ភ្ជាប់ Supabase Cloud'}</span>
+              </span>
+              <span
+                className={`h-2 w-2 rounded-full shrink-0 ${
+                  !cloudUser
+                    ? 'bg-amber-400'
+                    : cloudRealtimeStatus === 'live'
+                    ? 'bg-emerald-500 animate-pulse'
+                    : cloudRealtimeStatus === 'error'
+                    ? 'bg-rose-500'
+                    : 'bg-amber-400'
+                }`}
+                title={
+                  cloudRealtimeStatus === 'live'
+                    ? 'Realtime Live'
+                    : cloudRealtimeStatus === 'error'
+                    ? 'Realtime Error'
+                    : 'Connecting'
+                }
+              />
+            </button>
+          )}
+          <div className="flex items-center justify-between px-1 text-[11px] text-slate-500">
+            <span>
+              {cloudUser && cloudRealtimeStatus === 'live' ? 'Real-time Live៖' : 'ទិន្នន័យ៖'}
+            </span>
+            {saveStatus === 'saving' || cloudSyncing ? (
+              <span className="inline-flex items-center gap-1 text-amber-600 font-bold">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> កំពុងរក្សាទុក...
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
+                <CheckCircle2 className="h-3.5 w-3.5" /> រក្សាទុកស្វ័យប្រវត្តិ
+              </span>
+            )}
+          </div>
+          {cloudUser ? (
+            <button
+              type="button"
+              onClick={async () => {
+                await signOut();
+                onNavigatePath('/login');
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+            >
+              <LogOut className="h-3.5 w-3.5" /> ចាកចេញ (Sign Out)
+            </button>
+          ) : isOfflineDemo && isSupabaseConfigured ? (
+            <button
+              type="button"
+              onClick={() => {
+                exitOfflineDemo();
+                onNavigatePath('/login');
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
+            >
+              <Cloud className="h-3.5 w-3.5" /> ចូលគណនី Supabase Auth
+            </button>
+          ) : null}
+        </div>
+      </aside>
+
+      {/* ==================== MOBILE SLIDE-OVER DRAWER ==================== */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-[60] flex lg:hidden no-print">
+          <div
+            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <div className="relative z-10 flex w-72 max-w-[82vw] flex-col bg-white p-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-xl bg-indigo-900 p-2 text-amber-300">
+                  <GraduationCap className="h-5 w-5" />
+                </div>
+                <div>
+                  <span className="text-sm font-extrabold text-indigo-950">Krou.Smart</span>
+                  <p className="text-[10px] text-slate-500 truncate">{db.settings.schoolName}</p>
+                </div>
+              </div>
+              <button onClick={() => setMobileMenuOpen(false)} className="rounded-lg p-1.5 text-slate-500">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <button
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setRoleModalOpen(true);
+              }}
+              className={`my-3 flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-bold ${roleBadgeInfo.cls}`}
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                {roleBadgeInfo.icon}
+                <span className="truncate">{session.displayName}</span>
+              </span>
+              <span className="text-[10px] underline shrink-0">ប្ដូរគណនី</span>
+            </button>
+
+            <nav className="flex-1 space-y-1 overflow-y-auto">
+              {desktopNavItems.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    navigateToTab(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-xs font-bold ${
+                    activeTab === item.id
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </nav>
+
+            <div className="border-t border-slate-100 pt-3 mt-3 space-y-2">
+              {cloudUser ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setMobileMenuOpen(false);
+                    await signOut();
+                    onNavigatePath('/login');
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-bold text-rose-700"
+                >
+                  <LogOut className="h-4 w-4" /> ចាកចេញ ({cloudUser.email})
+                </button>
+              ) : isOfflineDemo && isSupabaseConfigured ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    exitOfflineDemo();
+                    onNavigatePath('/login');
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-xs font-bold text-indigo-800"
+                >
+                  <Cloud className="h-4 w-4" /> ចូលគណនី Supabase Auth
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MAIN AREA ==================== */}
+      <div className="flex flex-1 flex-col min-w-0">
+        {/* Unified Sticky Top Stack: Admin/Teacher Impersonation Banner + Mobile Top Bar */}
+        <div className="sticky top-0 z-30 no-print">
+          {(session.impersonatingFromAdmin || session.impersonatedBy) && (
+            <div
+              className={`flex items-center justify-between gap-2 px-3.5 py-2 text-white shadow-sm ${
+                session.role === 'class_leader' ? 'bg-amber-700' : 'bg-purple-800'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs min-w-0">
+                {session.role === 'class_leader' ? (
+                  <UserCheck className="h-4 w-4 text-amber-200 shrink-0" />
+                ) : (
+                  <Crown className="h-4 w-4 text-amber-300 shrink-0" />
+                )}
+                <span className="truncate">
+                  {session.impersonatedBy?.role === 'teacher' ? 'គ្រូកំពុងដើរតួជា៖' : 'Admin កំពុងដើរតួជា៖'}{' '}
+                  <strong>{session.displayName}</strong>
+                  {session.leaderPosition ? ` (${session.leaderPosition})` : ''} • {activeClass.name}
+                </span>
+              </div>
+              <button
+                onClick={handleReturnFromImpersonation}
+                className="inline-flex items-center gap-1 rounded-xl bg-amber-300 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 shrink-0 active:scale-95"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />{' '}
+                {session.impersonatedBy?.role === 'teacher' ? 'ត្រឡប់គ្រូ' : 'ត្រឡប់ Admin'}
+              </button>
+            </div>
+          )}
+
+          {/* Mobile Top App Bar */}
+          <header className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur-md lg:hidden">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                onClick={() => setMobileMenuOpen(true)}
+                className="rounded-xl border border-slate-200 bg-slate-50 p-2 text-slate-700 shrink-0"
+                aria-label="ម៉ឺនុយ"
+              >
+                <Menu className="h-5 w-5" />
+              </button>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-sm font-extrabold text-indigo-950 tracking-tight truncate">Krou.Smart</span>
+                  <span className={`rounded-md border px-1.5 text-[9px] font-extrabold shrink-0 ${roleBadgeInfo.cls}`}>
+                    {roleBadgeInfo.label}
+                  </span>
+                </div>
+                <p className="text-[10px] text-slate-500 truncate">{db.settings.schoolName}</p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0 min-w-0">
+              <AppSelect
+                value={activeClass.id}
+                onChange={(val) => setDb({ ...db, activeClassId: val })}
+                title="ជ្រើសថ្នាក់រៀន"
+                options={accessibleClasses.map((c) => {
+                  const isHr = session.role === 'teacher' && c.id === homeroomClassIdForTeacher;
+                  const isTeach = session.role === 'teacher' && c.id !== homeroomClassIdForTeacher;
+                  return {
+                    value: c.id,
+                    label: isHr ? `⭐ ${c.name}` : isTeach ? `📘 ${c.name}` : c.name,
+                    subLabel: isHr
+                      ? `${c.classCode} • ថ្នាក់ទទួលបន្ទុក (ចេញលិខិតរដ្ឋបាល)`
+                      : isTeach
+                      ? `${c.classCode} • ថ្នាក់បង្រៀនបន្ថែម`
+                      : c.classCode,
+                    group:
+                      session.role === 'teacher'
+                        ? isHr
+                          ? '⭐ ថ្នាក់ទទួលបន្ទុក (ចេញលិខិតរដ្ឋបាល)'
+                          : '📘 ថ្នាក់បង្រៀនបន្ថែម'
+                        : undefined,
+                  };
+                })}
+                className="max-w-[132px] rounded-xl border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-xs font-extrabold text-indigo-950"
+              />
+              <button
+                onClick={() => setRoleModalOpen(true)}
+                className={`rounded-xl border p-2 shrink-0 ${roleBadgeInfo.cls}`}
+                title="ប្ដូរគណនី / តួនាទី"
+              >
+                {roleBadgeInfo.icon}
+              </button>
+            </div>
+          </header>
+        </div>
+
+        <main className="flex-1 p-3.5 sm:p-5 lg:p-7 pb-24 lg:pb-8 max-w-[1380px] w-full mx-auto">
+          {activeTab === 'dashboard' && (
+            <DashboardView
+              db={db}
+              activeClass={activeClass}
+              session={session}
+              onNavigate={navigateToTab}
+              onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+              onOpenReport={handleOpenReport}
+              onActAsTeacher={handleActAsTeacher}
+              onActAsClassLeader={handleActAsClassLeader}
+            />
+          )}
+
+          {activeTab === 'attendance' && (
+            <AttendanceView
+              db={db}
+              activeClass={activeClass}
+              session={session}
+              onSaveAttendanceRecord={handleSaveAttendanceRecord}
+              onDeleteAttendanceRecord={handleDeleteAttendanceRecord}
+              onSaveClassDailyLog={handleSaveClassDailyLog}
+              onDeleteClassDailyLog={handleDeleteClassDailyLog}
+            />
+          )}
+
+          {activeTab === 'students' && (
+            <StudentsView
+              db={db}
+              activeClass={activeClass}
+              session={session}
+              onSaveStudent={handleSaveStudent}
+              onBulkAddStudents={handleBulkAddStudents}
+              onDeleteStudent={handleDeleteStudent}
+              onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
+              onSaveBehaviorLog={handleSaveBehaviorLog}
+              onDeleteBehaviorLog={handleDeleteBehaviorLog}
+            />
+          )}
+
+          {activeTab === 'teaching' && (
+            <TeachingAndAttendanceView
+              db={db}
+              activeClass={activeClass}
+              session={session}
+              onSaveTeachingLog={handleSaveTeachingLog}
+              onDeleteTeachingLog={handleDeleteTeachingLog}
+              onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
+            />
+          )}
+
+          {activeTab === 'gradebook' && (
+            <RoleRoute
+              currentRole={session.role}
+              allowedRoles={['admin', 'teacher']}
+              onFallback={() => navigateToTab('dashboard')}
+            >
+              <GradebookAndReportsView
+                db={db}
+                activeClass={activeClass}
+                session={session}
+                onImportPeriodScores={handleImportPeriodScores}
+                onImportMultiClassPeriodScores={handleImportMultiClassPeriodScores}
+                onPullLatestFromDatabase={handlePullLatestFromDatabase}
+                onUpdatePeriodConfig={handleUpdatePeriodConfig}
+                onUpdateStudentComment={handleUpdateStudentComment}
+                onOpenReport={handleOpenReport}
+              />
+            </RoleRoute>
+          )}
+
+          {activeTab === 'reports' && (
+            <RoleRoute
+              currentRole={session.role}
+              allowedRoles={['admin', 'teacher']}
+              onFallback={() => navigateToTab('dashboard')}
+            >
+              <ReportsHubView
+                key={`${activeClass.id}_${initialReportKey}`}
+                db={db}
+                activeClass={activeClass}
+                session={session}
+                initialReport={initialReportKey}
+                onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                onOpenSettings={() => navigateToTab('settings')}
+                onSavePriorTranscript={handleSavePriorTranscript}
+                onDeletePriorTranscript={handleDeletePriorTranscript}
+                onSaveHomeroomReport={handleSaveHomeroomReport}
+              />
+            </RoleRoute>
+          )}
+
+          {activeTab === 'settings' && (
+            <RoleRoute
+              currentRole={session.role}
+              allowedRoles={['admin', 'teacher']}
+              onFallback={() => navigateToTab('dashboard')}
+            >
+              <SettingsView
+                db={db}
+                activeClass={activeClass}
+                session={session}
+                cloudUserEmail={cloudUser?.email}
+                onUpdateSettings={handleUpdateSettings}
+                onSaveClassroom={handleSaveClassroom}
+                onDeleteClassroom={handleDeleteClassroom}
+                onSelectActiveClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                onAppointClassLeader={handleAppointClassLeader}
+                onSaveAccessAccount={handleSaveAccessAccount}
+                onSaveTeacherAccount={handleSaveTeacherAccount}
+                onDeleteTeacherAccount={handleDeleteTeacherAccount}
+                onSetTeacherClassRole={handleSetTeacherClassRole}
+                onActAsTeacher={handleActAsTeacher}
+                onActAsClassLeader={handleActAsClassLeader}
+                onOpenRoleModal={() => setRoleModalOpen(true)}
+                onOpenCloudModal={() => setCloudModalOpen(true)}
+                onOpenReports={() => navigateToTab('reports')}
+                onImportFullBackup={(backup) => setDb(normalizeDatabase(backup))}
+                onResetToSampleData={() => setDb(createInitialSeedDatabase())}
+              />
+            </RoleRoute>
+          )}
+        </main>
+
+        {/* ==================== MOBILE FIXED BOTTOM NAVIGATION BAR ==================== */}
+        <nav className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-md lg:hidden no-print safe-bottom shadow-[0_-4px_20px_rgba(15,23,42,0.06)]">
+          <div
+            className="grid mx-auto max-w-lg"
+            style={{ gridTemplateColumns: `repeat(${mobileNavItems.length}, minmax(0, 1fr))` }}
+          >
+            {mobileNavItems.map((item) => {
+              const active = activeTab === item.id;
+              const showBadge =
+                item.id === 'attendance' && isManager && pendingAttendanceCount > 0;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => navigateToTab(item.id)}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 py-2 px-1 transition active:scale-95 ${
+                    active ? 'text-indigo-700' : 'text-slate-400 hover:text-slate-600'
+                  }`}
+                >
+                  {active && (
+                    <span className="absolute top-0 h-0.5 w-8 rounded-full bg-indigo-600" />
+                  )}
+                  <div className="relative">
+                    {item.icon}
+                    {showBadge && (
+                      <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-extrabold text-white">
+                        {pendingAttendanceCount}
+                      </span>
+                    )}
+                  </div>
+                  <span className={`text-[9.5px] sm:text-[10px] leading-tight whitespace-nowrap truncate max-w-full px-0.5 ${active ? 'font-extrabold' : 'font-semibold'}`}>
+                    {item.shortLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      </div>
+
+      {/* 3-Role Switcher / Login Portal Modal */}
+      {roleModalOpen && (
+        <RoleLoginPortal
+          db={db}
+          currentSession={session}
+          cloudUserEmail={cloudUser?.email}
+          isModal
+          onClose={() => setRoleModalOpen(false)}
+          onSelectSession={handleSelectSession}
+          onActAsTeacher={handleActAsTeacher}
+          onActAsClassLeader={handleActAsClassLeader}
+          onOpenCloudModal={() => setCloudModalOpen(true)}
+        />
+      )}
+
+      {realtimeToastMsg && (
+        <div className="ks-toast flex items-center gap-2 rounded-2xl bg-emerald-900 px-4 py-2.5 text-xs font-bold text-white shadow-xl no-print">
+          <Cloud className="h-4 w-4 text-emerald-300 shrink-0" />
+          <span className="min-w-0 leading-snug">{realtimeToastMsg}</span>
+        </div>
+      )}
+
+      {/* Supabase Cloud Sync Modal */}
+      <SupabaseCloudModal
+        open={cloudModalOpen}
+        onClose={() => setCloudModalOpen(false)}
+        user={cloudUser}
+        cloudSyncing={cloudSyncing}
+        realtimeStatus={cloudRealtimeStatus}
+        lastRealtimeSyncAt={lastRealtimeSyncAt}
+        onManualSyncNow={handleManualCloudSync}
+        onManualPullNow={handleManualCloudPull}
+        onSignedOut={async () => {
+          await signOut();
+          setCloudRealtimeStatus('disconnected');
+          setCloudModalOpen(false);
+          onNavigatePath('/login');
+        }}
+      />
+    </div>
+  );
+};

@@ -1,0 +1,969 @@
+import * as XLSX from 'xlsx';
+import { Classroom, Student, StudentExamMeta } from '../types';
+import {
+  composeKhmerLocation,
+  generateAvatarSvgDataUrl,
+  parseFlexibleDobToIso,
+  SCHOOL_CANONICAL_SUBJECTS,
+  SCORE_PERIODS,
+} from './constants';
+import {
+  AgeDistributionRow,
+  AnnualStudentRow,
+  ClassStatistics,
+  EnrollmentStats,
+  round2,
+  SemesterStudentRow,
+  StudentAttendanceSummary,
+  StudentPeriodResult,
+  SubjectAnalysisRow,
+} from './grading';
+
+function parseExcelDobValue(raw: unknown): string {
+  if (typeof raw === 'number' && raw > 20000 && raw < 80000) {
+    // Excel serial date -> ISO YYYY-MM-DD
+    const utcMs = Math.round((raw - 25569) * 86400 * 1000);
+    const d = new Date(utcMs);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+  const str = String(raw || '').trim();
+  return parseFlexibleDobToIso(str) || str;
+}
+
+/**
+ * 1. Download Student List Excel Template (Complete HSSP Student Intake Fields)
+ */
+export function downloadStudentExcelTemplate(className = 'ថ្នាក់ទី ១២A') {
+  const sampleRows = [
+    {
+      'អត្តលេខ': '12A-001',
+      'គោត្តនាម និងនាម': 'សុខ ចាន់ធីតា',
+      'ភេទ': 'ស្រី',
+      'ថ្ងៃខែឆ្នាំកំណើត': '14/05/2009',
+      'មកពី': 'ឡើងថ្នាក់',
+      'ថ្នាក់ទី': '១១A',
+      'មកពីសាលា': 'វិទ្យាល័យហ៊ុនសែនសំពៅពូន',
+      'ភូមិកំណើត': 'ព្រែកសំរោង',
+      'ឃុំ/សង្កាត់កំណើត': 'សំពៅពូន',
+      'ស្រុក/ក្រុង/ខណ្ឌកំណើត': 'សំពៅពូន',
+      'ខេត្ត/រាជធានីកំណើត': 'កណ្ដាល',
+      'ភូមិបច្ចុប្បន្ន': 'ព្រែកសំរោង',
+      'ឃុំ/សង្កាត់បច្ចុប្បន្ន': 'សំពៅពូន',
+      'ស្រុក/ក្រុង/ខណ្ឌបច្ចុប្បន្ន': 'សំពៅពូន',
+      'ខេត្ត/រាជធានីបច្ចុប្បន្ន': 'កណ្ដាល',
+      'លេខទូរស័ព្ទសិស្ស': '097 410 150',
+      'ឈ្មោះឪពុក': 'សុខ វណ្ណា',
+      'មុខរបរឪពុក': 'កសិករ',
+      'លេខទូរស័ព្ទឪពុក': '012 345 678',
+      'ឈ្មោះម្ដាយ': 'ចាន់ សុភា',
+      'មុខរបរម្ដាយ': 'លក់ដូរ',
+      'លេខទូរស័ព្ទម្ដាយ': '088 220 200',
+      'ឈ្មោះអាណាព្យាបាល': '',
+      'ភេទអាណាព្យាបាល': '',
+      'មុខរបរអាណាព្យាបាល': '',
+      'លេខទូរស័ព្ទអាណាព្យាបាល': '012 345 678',
+      'ផ្សេងៗ': '',
+      'តួនាទីក្នុងថ្នាក់': 'ប្រធានថ្នាក់',
+    },
+    {
+      'អត្តលេខ': '12A-002',
+      'គោត្តនាម និងនាម': 'លី ឧត្តម',
+      'ភេទ': 'ប្រុស',
+      'ថ្ងៃខែឆ្នាំកំណើត': '21/09/2009',
+      'មកពី': 'ផ្ទេរចូល',
+      'ថ្នាក់ទី': '១១B',
+      'មកពីសាលា': 'វិទ្យាល័យក្អមសំណ',
+      'ភូមិកំណើត': 'ព្រែកជ្រៃ',
+      'ឃុំ/សង្កាត់កំណើត': 'ព្រែកជ្រៃ',
+      'ស្រុក/ក្រុង/ខណ្ឌកំណើត': 'សំពៅពូន',
+      'ខេត្ត/រាជធានីកំណើត': 'កណ្ដាល',
+      'ភូមិបច្ចុប្បន្ន': 'ព្រែកជ្រៃ',
+      'ឃុំ/សង្កាត់បច្ចុប្បន្ន': 'ព្រែកជ្រៃ',
+      'ស្រុក/ក្រុង/ខណ្ឌបច្ចុប្បន្ន': 'សំពៅពូន',
+      'ខេត្ត/រាជធានីបច្ចុប្បន្ន': 'កណ្ដាល',
+      'លេខទូរស័ព្ទសិស្ស': '096 812 345',
+      'ឈ្មោះឪពុក': 'លី សំណាង',
+      'មុខរបរឪពុក': 'អាជីវករ',
+      'លេខទូរស័ព្ទឪពុក': '098 765 432',
+      'ឈ្មោះម្ដាយ': 'កែវ ម៉ាលី',
+      'មុខរបរម្ដាយ': 'កសិករ',
+      'លេខទូរស័ព្ទម្ដាយ': '097 111 222',
+      'ឈ្មោះអាណាព្យាបាល': 'កែវ សុខា',
+      'ភេទអាណាព្យាបាល': 'ប្រុស',
+      'មុខរបរអាណាព្យាបាល': 'មន្ត្រីរាជការ',
+      'លេខទូរស័ព្ទអាណាព្យាបាល': '092 555 666',
+      'ផ្សេងៗ': 'ស្នាក់នៅជាមួយអ៊ំ',
+      'តួនាទីក្នុងថ្នាក់': 'អនុប្រធានទី១',
+    },
+  ];
+
+  const ws = XLSX.utils.json_to_sheet(sampleRows);
+  ws['!cols'] = Array.from({ length: 26 }, (_, i) => ({
+    wch: i === 1 || i === 6 ? 24 : i >= 7 && i <= 12 ? 18 : 15,
+  }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'បញ្ជីឈ្មោះសិស្ស');
+  XLSX.writeFile(wb, `KrouSmart_គំរូបញ្ជីសិស្ស_${className}.xlsx`);
+}
+
+export async function parseStudentsFromExcel(
+  file: File,
+  classId: string,
+  startingCount: number
+): Promise<Student[]> {
+  const buffer = await file.arrayBuffer();
+  const wb = XLSX.read(buffer, { type: 'array' });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
+
+  const imported: Student[] = [];
+
+  rows.forEach((row, idx) => {
+    const nameKh = String(
+      row['គោត្តនាម និងនាម'] ||
+        row['គោត្តនាមនិងនាម'] ||
+        row['នាមត្រកូល និងនាមខ្លួន'] ||
+        row['គោត្តនាម-នាម'] ||
+        row['ឈ្មោះសិស្ស'] ||
+        row['ឈ្មោះ'] ||
+        row['Full Name'] ||
+        row['Name'] ||
+        ''
+    ).trim();
+    if (!nameKh) return;
+
+    const rawGender = String(row['ភេទ'] || row['Gender'] || '').trim().toLowerCase();
+    const gender: 'ប្រុស' | 'ស្រី' =
+      rawGender.includes('ប្រុស') || rawGender === 'm' || rawGender === 'male'
+        ? 'ប្រុស'
+        : 'ស្រី';
+
+    const code =
+      String(row['អត្តលេខ'] || row['Code'] || row['ID'] || '').trim() ||
+      `ST-${String(startingCount + idx + 1).padStart(3, '0')}`;
+
+    const roleRaw = String(row['តួនាទីក្នុងថ្នាក់'] || row['តួនាទី'] || 'សិស្សធម្មតា').trim();
+    const validRoles: Student['role'][] = [
+      'សិស្សធម្មតា',
+      'ប្រធានថ្នាក់',
+      'អនុប្រធានទី១',
+      'អនុប្រធានទី២',
+      'ប្រធានក្រុម',
+      'ហិរញ្ញិកថ្នាក់',
+    ];
+    const role = (validRoles.includes(roleRaw as Student['role'])
+      ? roleRaw
+      : 'សិស្សធម្មតា') as Student['role'];
+
+    const pobProvince = String(row['ខេត្ត/រាជធានីកំណើត'] || row['ខេត្តកំណើត'] || '').trim();
+    const pobVillage = String(row['ភូមិកំណើត'] || '').trim();
+    const pobCommune = String(row['ឃុំ/សង្កាត់កំណើត'] || '').trim();
+    const pobDistrict = String(row['ស្រុក/ក្រុង/ខណ្ឌកំណើត'] || '').trim();
+    const rawPob = String(row['ទីកន្លែងកំណើត'] || row['POB'] || '').trim();
+    const pob = composeKhmerLocation(
+      pobVillage,
+      pobCommune,
+      pobDistrict,
+      rawPob || 'ខេត្តកណ្ដាល',
+      pobProvince
+    );
+
+    const addrProvince = String(row['ខេត្ត/រាជធានីបច្ចុប្បន្ន'] || row['ខេត្តបច្ចុប្បន្ន'] || '').trim();
+    const addrVillage = String(row['ភូមិបច្ចុប្បន្ន'] || '').trim();
+    const addrCommune = String(row['ឃុំ/សង្កាត់បច្ចុប្បន្ន'] || '').trim();
+    const addrDistrict = String(row['ស្រុក/ក្រុង/ខណ្ឌបច្ចុប្បន្ន'] || '').trim();
+    const rawAddr = String(row['ទីលំនៅបច្ចុប្បន្ន'] || row['អាសយដ្ឋាន'] || row['Address'] || '').trim();
+    const address = composeKhmerLocation(
+      addrVillage,
+      addrCommune,
+      addrDistrict,
+      rawAddr,
+      addrProvince
+    );
+
+    const fatherPhone = String(row['លេខទូរស័ព្ទឪពុក'] || row['លេខទូសព្ទឪពុក'] || '').trim();
+    const motherPhone = String(row['លេខទូរស័ព្ទម្ដាយ'] || row['លេខទូសព្ទម្ដាយ'] || '').trim();
+    const guardianName = String(row['ឈ្មោះអាណាព្យាបាល'] || row['អាណាព្យាបាល'] || '').trim();
+    const gGenderRaw = String(row['ភេទអាណាព្យាបាល'] || '').trim().toLowerCase();
+    const guardianGender: 'ប្រុស' | 'ស្រី' =
+      gGenderRaw.includes('ប្រុស') || gGenderRaw === 'm' || gGenderRaw === 'male' ? 'ប្រុស' : 'ស្រី';
+    const guardianJob = String(row['មុខរបរអាណាព្យាបាល'] || '').trim();
+    const guardianPhone = String(
+      row['លេខទូរស័ព្ទអាណាព្យាបាល'] || row['លេខទូសព្ទអាណាព្យាបាល'] || row['Phone'] || ''
+    ).trim();
+
+    imported.push({
+      id: `stu_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+      classId,
+      studentCode: code,
+      bemisCode: String(row['អត្តលេខ BEMIS'] || row['BEMIS'] || '').trim(),
+      fullNameKh: nameKh,
+      fullNameEn: String(row['ឈ្មោះឡាតាំង'] || row['Latin Name'] || '').trim(),
+      gender,
+      dob: parseExcelDobValue(row['ថ្ងៃខែឆ្នាំកំណើត'] || row['DOB']),
+      pob,
+      pobProvince,
+      pobVillage,
+      pobCommune,
+      pobDistrict,
+      address,
+      addrProvince,
+      addrVillage,
+      addrCommune,
+      addrDistrict,
+      studentPhone: String(row['លេខទូរស័ព្ទសិស្ស'] || row['លេខទូសព្ទសិស្ស'] || '').trim(),
+      nationality: 'ខ្មែរ',
+      ethnicity: 'ខ្មែរ',
+      photoUrl: generateAvatarSvgDataUrl(nameKh, gender, startingCount + idx),
+      role,
+      fatherName: String(row['ឈ្មោះឪពុក'] || row['Father'] || '').trim(),
+      fatherJob: String(row['មុខរបរឪពុក'] || '').trim(),
+      fatherPhone,
+      motherName: String(row['ឈ្មោះម្ដាយ'] || row['Mother'] || '').trim(),
+      motherJob: String(row['មុខរបរម្ដាយ'] || '').trim(),
+      motherPhone,
+      hasGuardian: Boolean(guardianName || guardianJob),
+      guardianName,
+      guardianGender,
+      guardianJob,
+      guardianPhone: guardianPhone || fatherPhone || motherPhone,
+      telegram: '',
+      socialStatus:
+        (String(row['ស្ថានភាពសង្គម'] || 'ធម្មតា').trim() as Student['socialStatus']) || 'ធម្មតា',
+      enrollmentType:
+        (String(row['មកពី'] || row['ប្រភពសិស្ស'] || 'ឡើងថ្នាក់').trim() as Student['enrollmentType']) ||
+        'ឡើងថ្នាក់',
+      previousGrade: String(row['ថ្នាក់ទី'] || row['មកពីថ្នាក់ទី'] || '').trim(),
+      previousSchool: String(row['មកពីសាលា'] || row['សាលាដើម'] || '').trim(),
+      otherNotes: String(row['ផ្សេងៗ'] || row['កំណត់សម្គាល់'] || '').trim(),
+      conductGrade: 'ល្អណាស់',
+      healthNotes: '',
+      behaviorNotes: '',
+      status: 'កំពុងសិក្សា',
+    });
+  });
+
+  return imported;
+}
+
+/**
+ * 2. Exact School Standard Monthly Score Excel Template (វិទ្យាល័យហ៊ុនសែនសំពៅពូន)
+ * Columns match the user's exact specification:
+ * ថ្នាក់ទី, អត្តលេខ, នាមត្រកូល និងនាមខ្លួន, ភេទ, លេខតុ, លេខបន្ទប់,
+ * សរសេរតាមអាន, តែងសេចក្ដី, ល្បឿនអំណាន, ភាសាខ្មែរ, គណិតវិទ្យា, រូបវិទ្យា, គីមីវិទ្យា, ជីវវិទ្យា,
+ * ប្រវត្តិវិទ្យា, ព័ត៌មានវិទ្យា, សីល-ពលរដ្ឋ, ផែនដីវិទ្យា, ភូមិវិទ្យា, គេហ, អប់រំកាយ, បំណិន, សេដ្ឋកិច្ច, សិល្បៈ, កសិកម្ម, ភាសាបរទេស
+ */
+export function downloadMonthlyScoreExcelTemplate(
+  classroom: Classroom,
+  students: Student[],
+  periodLabel: string,
+  existingScores?: Record<string, Record<string, number | null>>,
+  existingMeta?: Record<string, StudentExamMeta>,
+  includeAll20Columns = true
+) {
+  const activeStudents = students.filter((s) => s.status === 'កំពុងសិក្សា');
+  const subjectList = includeAll20Columns
+    ? classroom.subjects
+    : classroom.subjects.filter((s) => s.maxScore > 0);
+
+  const rows = activeStudents.map((stu, idx) => {
+    const meta = existingMeta?.[stu.id];
+    const row: Record<string, string | number> = {
+      'ថ្នាក់ទី': classroom.name,
+      'អត្តលេខ': stu.studentCode,
+      'នាមត្រកូល និងនាមខ្លួន': stu.fullNameKh,
+      'ភេទ': stu.gender,
+      'លេខតុ': meta?.seatNumber || String(idx + 1).padStart(2, '0'),
+      'លេខបន្ទប់': meta?.examRoom || classroom.roomNumber || '',
+    };
+    subjectList.forEach((sub) => {
+      const val = existingScores?.[stu.id]?.[sub.id];
+      row[sub.name] = typeof val === 'number' ? val : '';
+    });
+    return row;
+  });
+
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = [
+    { wch: 12 },
+    { wch: 11 },
+    { wch: 24 },
+    { wch: 6 },
+    { wch: 8 },
+    { wch: 14 },
+    ...subjectList.map(() => ({ wch: 13 })),
+  ];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'តារាងពិន្ទុ');
+  XLSX.writeFile(wb, `គំរូពិន្ទុ_${classroom.name}_${periodLabel}.xlsx`);
+}
+
+export interface ParsedMonthlyScoreResult {
+  matchedStudentsCount: number;
+  unmatchedRowNames: string[];
+  matchedSubjectIds: string[];
+  matchedSubjectNames: string[];
+  scores: Record<string, Record<string, number | null>>;
+  comments: Record<string, string>;
+  examMeta: Record<string, StudentExamMeta>;
+}
+
+export interface ParsedClassMasterSlice {
+  classroom: Classroom;
+  matchedStudentsCount: number;
+  totalActiveStudents: number;
+  matchedSubjectIds: string[];
+  matchedSubjectNames: string[];
+  scores: Record<string, Record<string, number | null>>;
+  comments: Record<string, string>;
+  examMeta: Record<string, StudentExamMeta>;
+}
+
+export interface ParsedSchoolMasterResult {
+  classesMatched: ParsedClassMasterSlice[];
+  totalMatchedStudents: number;
+  unmatchedRowNames: string[];
+  sheetCount: number;
+}
+
+const KH_TO_LATIN_DIGITS: Record<string, string> = {
+  '០': '0',
+  '១': '1',
+  '២': '2',
+  '៣': '3',
+  '៤': '4',
+  '៥': '5',
+  '៦': '6',
+  '៧': '7',
+  '៨': '8',
+  '៩': '9',
+};
+
+function toAsciiDigits(str: string): string {
+  return str.replace(/[០-៩]/g, (ch) => KH_TO_LATIN_DIGITS[ch] ?? ch);
+}
+
+function normKey(s: string): string {
+  return toAsciiDigits(s)
+    .replace(/\s+/g, '')
+    .replace(/[()[\]៖:.\-_]/g, '')
+    .toLowerCase();
+}
+
+function normClassToken(s: string): string {
+  return normKey(s)
+    .replace(/^ថ្នាក់ទី/, '')
+    .replace(/^ថ្នាក់/, '')
+    .replace(/^grade/, '')
+    .replace(/^hssp/, '');
+}
+
+function isComputedScoreHeader(hNorm: string): boolean {
+  return (
+    hNorm.includes('eng25') ||
+    hNorm.includes('eng2') ||
+    hNorm.includes('ដកអង់គ្លេស') ||
+    hNorm.includes('ពិន្ទុសរុប') ||
+    hNorm.includes('មធ្យម') ||
+    hNorm.includes('និទ្ទេស') ||
+    hNorm.includes('ចំណាត់ថ្នាក់') ||
+    hNorm.includes('ចំថ្នាក់')
+  );
+}
+
+function matchHeadersToCanonical(headers: string[]) {
+  const headerToCanon = new Map<string, (typeof SCHOOL_CANONICAL_SUBJECTS)[number]>();
+  for (const header of headers) {
+    const hNorm = normKey(header);
+    if (!hNorm || isComputedScoreHeader(hNorm)) continue;
+    const matched = SCHOOL_CANONICAL_SUBJECTS.find((canon) => {
+      const candidates = [canon.name, canon.shortName, ...canon.aliases].map(normKey);
+      return candidates.some(
+        (cand) => cand && (hNorm === cand || hNorm.startsWith(cand) || (cand.length >= 4 && hNorm.includes(cand)))
+      );
+    });
+    if (matched) headerToCanon.set(header, matched);
+  }
+  return headerToCanon;
+}
+
+function extractRowScoresAndMeta(
+  row: Record<string, unknown>,
+  headerToCanon: Map<string, (typeof SCHOOL_CANONICAL_SUBJECTS)[number]>,
+  classroom: Classroom,
+  subjectsActuallyScored: Set<string>
+): {
+  stuScoreObj: Record<string, number | null>;
+  hasAnyVal: boolean;
+  meta?: StudentExamMeta;
+  comment: string;
+} {
+  const seatNumber = String(row['លេខតុ'] || row['Seat'] || '').trim();
+  const examRoom = String(row['លេខបន្ទប់'] || row['Room'] || '').trim();
+  const meta = seatNumber || examRoom ? { seatNumber, examRoom } : undefined;
+
+  const subjectById = new Map(classroom.subjects.map((s) => [s.id, s]));
+  const stuScoreObj: Record<string, number | null> = {};
+  let hasAnyVal = false;
+
+  headerToCanon.forEach((canon, headerKey) => {
+    const rawCell = row[headerKey];
+    if (rawCell === '' || rawCell === null || rawCell === undefined) return;
+    const num = Number(String(rawCell).replace(',', '.').trim());
+    if (!Number.isNaN(num)) {
+      const subCfg = subjectById.get(canon.id);
+      const cap = subCfg && subCfg.maxScore > 0 ? subCfg.maxScore : 200;
+      stuScoreObj[canon.id] = Math.min(cap, Math.max(0, num));
+      subjectsActuallyScored.add(canon.id);
+      hasAnyVal = true;
+    }
+  });
+
+  if (
+    stuScoreObj['sub_kh'] === undefined &&
+    (typeof stuScoreObj['sub_dictation'] === 'number' || typeof stuScoreObj['sub_essay'] === 'number')
+  ) {
+    stuScoreObj['sub_kh'] = round2(
+      (stuScoreObj['sub_dictation'] || 0) + (stuScoreObj['sub_essay'] || 0)
+    );
+    subjectsActuallyScored.add('sub_kh');
+  }
+
+  const comment = String(row['មតិយោបល់គ្រូ'] || row['មតិយោបល់'] || row['Comment'] || '').trim();
+  return { stuScoreObj, hasAnyVal, meta, comment };
+}
+
+/**
+ * Download ONE School-Wide Master Excel Template covering ALL classes (Grades 7-12)
+ */
+export function downloadSchoolMasterScoreTemplate(
+  classes: Classroom[],
+  students: Student[],
+  periodLabel: string,
+  scoreSheets: Array<{
+    classId: string;
+    periodId: string;
+    scores: Record<string, Record<string, number | null>>;
+    examMeta?: Record<string, StudentExamMeta>;
+  }>,
+  periodId: string
+) {
+  const sheetByClassId = new Map(
+    scoreSheets.filter((s) => s.periodId === periodId).map((s) => [s.classId, s])
+  );
+
+  const rows: Array<Record<string, string | number>> = [];
+  classes.forEach((cls) => {
+    const activeStudents = students.filter((s) => s.classId === cls.id && s.status === 'កំពុងសិក្សា');
+    const existing = sheetByClassId.get(cls.id);
+    activeStudents.forEach((stu, idx) => {
+      const meta = existing?.examMeta?.[stu.id];
+      const row: Record<string, string | number> = {
+        'ថ្នាក់ទី': cls.name,
+        'អត្តលេខ': stu.studentCode,
+        'នាមត្រកូល និងនាមខ្លួន': stu.fullNameKh,
+        'ភេទ': stu.gender,
+        'លេខតុ': meta?.seatNumber || String(idx + 1).padStart(2, '0'),
+        'លេខបន្ទប់': meta?.examRoom || cls.roomNumber || '',
+      };
+      SCHOOL_CANONICAL_SUBJECTS.forEach((canon) => {
+        const val = existing?.scores?.[stu.id]?.[canon.id];
+        row[canon.name] = typeof val === 'number' ? val : '';
+      });
+      rows.push(row);
+    });
+  });
+
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = [
+    { wch: 14 },
+    { wch: 12 },
+    { wch: 24 },
+    { wch: 6 },
+    { wch: 8 },
+    { wch: 14 },
+    ...SCHOOL_CANONICAL_SUBJECTS.map(() => ({ wch: 13 })),
+  ];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'គ្រប់ថ្នាក់_៧-១២');
+  XLSX.writeFile(wb, `គំរូពិន្ទុរួម_គ្រប់ថ្នាក់_៧-១២_${periodLabel}.xlsx`);
+}
+
+/**
+ * School-Wide Multi-Class Excel Importer (Admin Uploads Grades 7-12 Together)
+ * Supports BOTH:
+ *  - Single sheet containing all Grades 7-12 rows with `ថ្នាក់ទី` column
+ *  - Multiple sheets (e.g. 1 tab per class or grade) inside one Excel file
+ */
+export async function parseSchoolMasterScoresFromExcel(
+  file: File,
+  classes: Classroom[],
+  students: Student[]
+): Promise<ParsedSchoolMasterResult> {
+  const buffer = await file.arrayBuffer();
+  const wb = XLSX.read(buffer, { type: 'array' });
+
+  const activeStudents = students.filter((s) => s.status === 'កំពុងសិក្សា');
+  const classById = new Map(classes.map((c) => [c.id, c]));
+
+  // Class lookup by normalized name, short token (e.g. 12a), and classCode
+  const classByToken = new Map<string, Classroom>();
+  classes.forEach((c) => {
+    classByToken.set(normKey(c.name), c);
+    classByToken.set(normClassToken(c.name), c);
+    if (c.classCode) {
+      classByToken.set(normKey(c.classCode), c);
+      classByToken.set(normClassToken(c.classCode), c);
+    }
+  });
+
+  // Per-class student lookups + global unique studentCode lookup fallback
+  const studentsByClassCode = new Map<string, Student>();
+  const studentsByClassName = new Map<string, Student>();
+  const globalByCode = new Map<string, Student | 'ambiguous'>();
+  const globalByBemis = new Map<string, Student>();
+
+  activeStudents.forEach((s) => {
+    const codeKey = normKey(s.studentCode);
+    const nameKey = normKey(s.fullNameKh);
+    studentsByClassCode.set(`${s.classId}::${codeKey}`, s);
+    studentsByClassName.set(`${s.classId}::${nameKey}`, s);
+    if (codeKey) {
+      globalByCode.set(codeKey, globalByCode.has(codeKey) ? 'ambiguous' : s);
+    }
+    if (s.bemisCode) {
+      globalByBemis.set(normKey(s.bemisCode), s);
+    }
+  });
+
+  const accumulators = new Map<
+    string,
+    {
+      classroom: Classroom;
+      scores: Record<string, Record<string, number | null>>;
+      comments: Record<string, string>;
+      examMeta: Record<string, StudentExamMeta>;
+      subjectsScored: Set<string>;
+      matchedStudentIds: Set<string>;
+    }
+  >();
+
+  const getAcc = (cls: Classroom) => {
+    let acc = accumulators.get(cls.id);
+    if (!acc) {
+      acc = {
+        classroom: cls,
+        scores: {},
+        comments: {},
+        examMeta: {},
+        subjectsScored: new Set<string>(),
+        matchedStudentIds: new Set<string>(),
+      };
+      accumulators.set(cls.id, acc);
+    }
+    return acc;
+  };
+
+  const unmatchedRowNames: string[] = [];
+
+  for (const sheetName of wb.SheetNames) {
+    const ws = wb.Sheets[sheetName];
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
+    if (rows.length === 0) continue;
+
+    const headerToCanon = matchHeadersToCanonical(Object.keys(rows[0]));
+    if (headerToCanon.size === 0) continue;
+
+    const sheetClassHint =
+      classByToken.get(normKey(sheetName)) || classByToken.get(normClassToken(sheetName));
+
+    for (const row of rows) {
+      const rawClass = String(
+        row['ថ្នាក់ទី'] || row['ថ្នាក់'] || row['Class'] || row['Grade'] || ''
+      ).trim();
+      const rawCode = String(row['អត្តលេខ'] || row['Code'] || row['ID'] || '').trim();
+      const rawBemis = String(row['អត្តលេខ BEMIS'] || row['BEMIS'] || '').trim();
+      const rawName = String(
+        row['នាមត្រកូល និងនាមខ្លួន'] ||
+          row['គោត្តនាម-នាម'] ||
+          row['ឈ្មោះសិស្ស'] ||
+          row['ឈ្មោះ'] ||
+          row['Full Name'] ||
+          row['Name'] ||
+          ''
+      ).trim();
+
+      if (!rawCode && !rawName) continue;
+      if (rawName.startsWith('សង្ខេប') || rawName.startsWith('សរុប')) continue;
+
+      let targetClass: Classroom | undefined =
+        (rawClass ? classByToken.get(normKey(rawClass)) || classByToken.get(normClassToken(rawClass)) : undefined) ||
+        sheetClassHint;
+
+      let student: Student | undefined;
+      if (targetClass) {
+        student =
+          (rawCode ? studentsByClassCode.get(`${targetClass.id}::${normKey(rawCode)}`) : undefined) ||
+          (rawName ? studentsByClassName.get(`${targetClass.id}::${normKey(rawName)}`) : undefined);
+      }
+
+      // Fallback: unique code or BEMIS across entire school
+      if (!student && rawBemis) {
+        const byBemis = globalByBemis.get(normKey(rawBemis));
+        if (byBemis) {
+          student = byBemis;
+          targetClass = classById.get(byBemis.classId);
+        }
+      }
+      if (!student && rawCode) {
+        const byCode = globalByCode.get(normKey(rawCode));
+        if (byCode && byCode !== 'ambiguous') {
+          student = byCode;
+          targetClass = classById.get(byCode.classId);
+        }
+      }
+
+      if (!student || !targetClass) {
+        if (rawName || rawCode) {
+          unmatchedRowNames.push(rawClass ? `${rawClass}: ${rawName || rawCode}` : rawName || rawCode);
+        }
+        continue;
+      }
+
+      const acc = getAcc(targetClass);
+      const { stuScoreObj, hasAnyVal, meta, comment } = extractRowScoresAndMeta(
+        row,
+        headerToCanon,
+        targetClass,
+        acc.subjectsScored
+      );
+
+      if (meta) acc.examMeta[student.id] = meta;
+      if (comment) acc.comments[student.id] = comment;
+      if (hasAnyVal) {
+        acc.scores[student.id] = { ...(acc.scores[student.id] || {}), ...stuScoreObj };
+        acc.matchedStudentIds.add(student.id);
+      }
+    }
+  }
+
+  const classesMatched: ParsedClassMasterSlice[] = classes
+    .filter((c) => accumulators.has(c.id))
+    .map((c) => {
+      const acc = accumulators.get(c.id)!;
+      const totalActiveStudents = activeStudents.filter((s) => s.classId === c.id).length;
+      const matchedSubjectIds = Array.from(acc.subjectsScored);
+      const matchedSubjectNames = c.subjects
+        .filter((s) => acc.subjectsScored.has(s.id))
+        .map((s) => s.name);
+      return {
+        classroom: c,
+        matchedStudentsCount: acc.matchedStudentIds.size,
+        totalActiveStudents,
+        matchedSubjectIds,
+        matchedSubjectNames,
+        scores: acc.scores,
+        comments: acc.comments,
+        examMeta: acc.examMeta,
+      };
+    });
+
+  const totalMatchedStudents = classesMatched.reduce((sum, item) => sum + item.matchedStudentsCount, 0);
+
+  return {
+    classesMatched,
+    totalMatchedStudents,
+    unmatchedRowNames,
+    sheetCount: wb.SheetNames.length,
+  };
+}
+
+/**
+ * Smart Monthly Excel Importer matching វិទ្យាល័យហ៊ុនសែនសំពៅពូន's EXACT columns & Khmer spelling variants:
+ * - Matches student by អត្តលេខ OR នាមត្រកូល និងនាមខ្លួន (or គោត្តនាម-នាម)
+ * - Matches all 20 canonical subjects including typos like សរសរតាមអាន, ប្រវិត្តវិទ្យា, គេហ, បំណិន, សីល-ពលរដ្ឋ
+ * - Imports លេខតុ & លេខបន្ទប់
+ * - Auto-derives ភាសាខ្មែរ = សរសេរតាមអាន + តែងសេចក្ដី if ភាសាខ្មែរ column is blank
+ */
+export async function parseMonthlyScoresFromExcel(
+  file: File,
+  classroom: Classroom,
+  students: Student[]
+): Promise<ParsedMonthlyScoreResult> {
+  const buffer = await file.arrayBuffer();
+  const wb = XLSX.read(buffer, { type: 'array' });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
+
+  const activeStudents = students.filter((s) => s.status === 'កំពុងសិក្សា');
+  const studentByCode = new Map(activeStudents.map((s) => [normKey(s.studentCode), s]));
+  const studentByName = new Map(activeStudents.map((s) => [normKey(s.fullNameKh), s]));
+
+  const allHeaders = rows.length > 0 ? Object.keys(rows[0]) : [];
+  const headerToCanon = matchHeadersToCanonical(allHeaders);
+
+  const scores: Record<string, Record<string, number | null>> = {};
+  const comments: Record<string, string> = {};
+  const examMeta: Record<string, StudentExamMeta> = {};
+  const unmatchedRowNames: string[] = [];
+  const subjectsActuallyScored = new Set<string>();
+  let matchedStudentsCount = 0;
+
+  for (const row of rows) {
+    const rawCode = String(row['អត្តលេខ'] || row['Code'] || row['ID'] || '').trim();
+    const rawName = String(
+      row['នាមត្រកូល និងនាមខ្លួន'] ||
+        row['គោត្តនាម-នាម'] ||
+        row['ឈ្មោះសិស្ស'] ||
+        row['ឈ្មោះ'] ||
+        row['Full Name'] ||
+        row['Name'] ||
+        ''
+    ).trim();
+
+    if (!rawCode && !rawName) continue;
+    if (rawName.startsWith('សង្ខេប') || rawName.startsWith('សរុប')) continue;
+
+    const student =
+      (rawCode ? studentByCode.get(normKey(rawCode)) : undefined) ||
+      (rawName ? studentByName.get(normKey(rawName)) : undefined);
+
+    if (!student) {
+      if (rawName) unmatchedRowNames.push(rawName);
+      continue;
+    }
+
+    const { stuScoreObj, hasAnyVal, meta, comment } = extractRowScoresAndMeta(
+      row,
+      headerToCanon,
+      classroom,
+      subjectsActuallyScored
+    );
+
+    if (meta) examMeta[student.id] = meta;
+    if (comment) comments[student.id] = comment;
+
+    if (hasAnyVal) {
+      scores[student.id] = stuScoreObj;
+      matchedStudentsCount += 1;
+    }
+  }
+
+  const matchedSubjectIds = Array.from(subjectsActuallyScored);
+  const matchedSubjectNames = classroom.subjects
+    .filter((s) => subjectsActuallyScored.has(s.id))
+    .map((s) => s.name);
+
+  return {
+    matchedStudentsCount,
+    unmatchedRowNames,
+    matchedSubjectIds,
+    matchedSubjectNames,
+    scores,
+    comments,
+    examMeta,
+  };
+}
+
+/**
+ * 3. Export Period / Semester Exam Results matching the EXACT School Columns
+ */
+export function exportPeriodScoreSheetToExcel(
+  classroom: Classroom,
+  periodLabel: string,
+  results: StudentPeriodResult[],
+  stats: ClassStatistics,
+  visibleSubjectIds?: string[],
+  semesterRowsMap?: Map<string, SemesterStudentRow>
+) {
+  const subjectsToExport = visibleSubjectIds
+    ? classroom.subjects.filter((s) => visibleSubjectIds.includes(s.id))
+    : classroom.subjects.filter((s) => s.maxScore > 0 || stats.activeSubjectIds.includes(s.id));
+
+  const rows = results.map((r) => {
+    const row: Record<string, string | number> = {
+      'ថ្នាក់ទី': classroom.name,
+      'អត្តលេខ': r.student.studentCode,
+      'នាមត្រកូល និងនាមខ្លួន': r.student.fullNameKh,
+      'ភេទ': r.student.gender,
+      'លេខតុ': r.seatNumber || '',
+      'លេខបន្ទប់': r.examRoom || '',
+    };
+
+    subjectsToExport.forEach((sub) => {
+      const val = r.scoresBySubject[sub.id];
+      row[sub.name] = val !== null && val !== undefined ? val : '';
+    });
+
+    if (stats.englishDeductionUsed > 0) {
+      row['ENG - 25'] = r.hasAnyScore ? r.englishBonus : '';
+    }
+    row['ពិន្ទុសរុប(គណនា)'] = r.hasAnyScore ? r.totalScore : '';
+    row['ពិន្ទុសរុប(ជាក់ស្តែង)'] = r.hasAnyScore ? r.actualTotalScore : '';
+    row['មធ្យមភាគ'] = r.hasAnyScore ? r.average : '';
+    row['និទ្ទេស'] = r.hasAnyScore ? r.grade.letter : '';
+    row['ចំ.ថ្នាក់'] = r.rank ?? '';
+
+    if (semesterRowsMap) {
+      const semRow = semesterRowsMap.get(r.student.id);
+      row['មធ្យមខែឆមាស'] = semRow?.monthsAverage ?? '';
+      row['ម.ប្រចាំឆមាស'] = semRow?.semesterAverage ?? '';
+      row['និទ្ទេស (ឆមាស)'] = semRow?.hasData ? semRow.grade.letter : '';
+      row['ចំណាត់ថ្នាក់ (ឆមាស)'] = semRow?.rank ?? '';
+    }
+
+    return row;
+  });
+
+  rows.push({
+    'ថ្នាក់ទី': '',
+    'អត្តលេខ': '',
+    'នាមត្រកូល និងនាមខ្លួន': `សង្ខេប៖ សរុប ${stats.totalStudents} (ស្រី ${stats.femaleStudents}) • មេគុណ ${stats.totalCoefficient} (សរុប ${stats.totalMaxForDivisor}) • ជាប់ ${stats.passedTotal} (${stats.passRate}%)`,
+    'ភេទ': '',
+  });
+
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'តារាងលទ្ធផល');
+  XLSX.writeFile(wb, `KrouSmart_លទ្ធផល_${classroom.name}_${periodLabel}.xlsx`);
+}
+
+export function exportSemesterSummaryToExcel(
+  classroom: Classroom,
+  semester: 1 | 2,
+  activeMonthIds: string[],
+  rowsData: SemesterStudentRow[]
+) {
+  const rows = rowsData.map((r, idx) => {
+    const row: Record<string, string | number> = {
+      'ល.រ': idx + 1,
+      'អត្តលេខ': r.student.studentCode,
+      'នាមត្រកូល និងនាមខ្លួន': r.student.fullNameKh,
+      'ភេទ': r.student.gender,
+    };
+    activeMonthIds.forEach((mId) => {
+      const pDef = SCORE_PERIODS.find((p) => p.id === mId);
+      const val = r.monthlyAverages[mId];
+      row[pDef?.shortLabel || mId] = val !== null && val !== undefined ? val : '';
+    });
+    row['មធ្យមខែឆមាស'] = r.monthsAverage ?? '';
+    row[`ប្រឡងឆមាស ${semester}`] = r.examAverage ?? '';
+    row['ម.ប្រចាំឆមាស'] = r.semesterAverage ?? '';
+    row['និទ្ទេស'] = r.hasData ? r.grade.letter : '';
+    row['ចំណាត់ថ្នាក់'] = r.rank ?? '';
+    return row;
+  });
+
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, `ឆមាសទី${semester}`);
+  XLSX.writeFile(wb, `KrouSmart_លទ្ធផលឆមាសទី${semester}_${classroom.name}.xlsx`);
+}
+
+export function exportAnnualSummaryToExcel(
+  classroom: Classroom,
+  rowsData: AnnualStudentRow[],
+  subjectAnalysis?: SubjectAnalysisRow[]
+) {
+  const rows = rowsData.map((r, idx) => ({
+    'ល.រ': idx + 1,
+    'អត្តលេខ': r.student.studentCode,
+    'នាមត្រកូល និងនាមខ្លួន': r.student.fullNameKh,
+    'ភេទ': r.student.gender,
+    'ម.ប្រចាំឆមាសទី១': r.sem1Average ?? '',
+    'ម.ប្រចាំឆមាសទី២': r.sem2Average ?? '',
+    'មធ្យមភាគប្រចាំឆ្នាំ': r.annualAverage ?? '',
+    'ចំណាត់ថ្នាក់': r.rank ?? '',
+    'និទ្ទេស': r.hasData ? r.grade.letter : '',
+    'លទ្ធផលដំណាច់ឆ្នាំ': r.outcome,
+  }));
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'លទ្ធផលប្រចាំឆ្នាំ');
+
+  if (subjectAnalysis && subjectAnalysis.length > 0) {
+    const subRows = subjectAnalysis.map((s, idx) => ({
+      'ល.រ': idx + 1,
+      'មុខវិជ្ជា': s.subjectName,
+      'ពិន្ទុអតិបរមា': s.maxScore,
+      'ចំនួនសិស្សមានពិន្ទុ': s.gradedCount,
+      'ជាប់ (សរុប)': s.passedTotal,
+      'ជាប់ (ស្រី)': s.passedFemale,
+      'ធ្លាក់ (សរុប)': s.failedTotal,
+      'ធ្លាក់ (ស្រី)': s.failedFemale,
+      'ភាគរយជាប់ (%)': s.passRate,
+      'មធ្យមភាគពិន្ទុ': s.avgScore,
+    }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(subRows), 'វិភាគតាមមុខវិជ្ជា');
+  }
+
+  XLSX.writeFile(wb, `KrouSmart_លទ្ធផលដំណាច់ឆ្នាំ_${classroom.name}.xlsx`);
+}
+
+export function exportEnrollmentAndAttendanceToExcel(
+  classroom: Classroom,
+  enrollment: EnrollmentStats,
+  attRows: StudentAttendanceSummary[],
+  monthLabel: string
+) {
+  const wb = XLSX.utils.book_new();
+  const summaryRows = [
+    { 'បរិយាយស្ថានភាពសិស្ស': 'សិស្សដើមឆ្នាំ / សរុបក្នុងបញ្ជី', 'សរុប': enrollment.initialTotal, 'ស្រី': enrollment.initialFemale },
+    { 'បរិយាយស្ថានភាពសិស្ស': 'សិស្សឡើងថ្នាក់', 'សរុប': enrollment.promotedInTotal, 'ស្រី': enrollment.promotedInFemale },
+    { 'បរិយាយស្ថានភាពសិស្ស': 'សិស្សត្រួតថ្នាក់', 'សរុប': enrollment.repeatersTotal, 'ស្រី': enrollment.repeatersFemale },
+    { 'បរិយាយស្ថានភាពសិស្ស': 'សិស្សផ្ទេរចូល', 'សរុប': enrollment.transferInTotal, 'ស្រី': enrollment.transferInFemale },
+    { 'បរិយាយស្ថានភាពសិស្ស': 'សិស្សផ្ទេរចេញ', 'សរុប': enrollment.transferOutTotal, 'ស្រី': enrollment.transferOutFemale },
+    { 'បរិយាយស្ថានភាពសិស្ស': 'សិស្សបោះបង់ការសិក្សា', 'សរុប': enrollment.dropoutTotal, 'ស្រី': enrollment.dropoutFemale },
+    { 'បរិយាយស្ថានភាពសិស្ស': 'សិស្សកំពុងសិក្សាបច្ចុប្បន្ន', 'សរុប': enrollment.currentTotal, 'ស្រី': enrollment.currentFemale },
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'ស្ថានភាពចូលរៀន');
+
+  const attExport = attRows.map((r, idx) => ({
+    'ល.រ': idx + 1,
+    'អត្តលេខ': r.student.studentCode,
+    'នាមត្រកូល និងនាមខ្លួន': r.student.fullNameKh,
+    'ភេទ': r.student.gender,
+    'មករៀន': r.present,
+    'ច្បាប់ (P)': r.permission,
+    'អត់ច្បាប់ (A)': r.absent,
+    'មកយឺត (L)': r.late,
+    'អត្រាវត្តមាន (%)': r.attendanceRate,
+  }));
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(attExport), 'សង្ខេបវត្តមាន');
+
+  XLSX.writeFile(wb, `KrouSmart_ស្ថានភាពចូលរៀន_${classroom.name}_${monthLabel}.xlsx`);
+}
+
+export function exportAgeAndSocialStatsToExcel(
+  classroom: Classroom,
+  ageRows: AgeDistributionRow[],
+  students: Student[]
+) {
+  const wb = XLSX.utils.book_new();
+  const ageExport = ageRows.map((r) => ({
+    'កម្រិតអាយុ': r.ageLabel,
+    'សរុប': r.total,
+    'ប្រុស': r.male,
+    'ស្រី': r.female,
+  }));
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(ageExport), 'ស្ថិតិតាមអាយុ');
+
+  const socialExport = students
+    .filter((s) => s.status === 'កំពុងសិក្សា')
+    .map((s, idx) => ({
+      'ល.រ': idx + 1,
+      'អត្តលេខ': s.studentCode,
+      'អត្តលេខ BEMIS': s.bemisCode || '',
+      'នាមត្រកូល និងនាមខ្លួន': s.fullNameKh,
+      'ភេទ': s.gender,
+      'ថ្ងៃខែឆ្នាំកំណើត': s.dob,
+      'ស្ថានភាពសង្គម': s.socialStatus || 'ធម្មតា',
+      'ប្រភពសិស្ស': s.enrollmentType || 'ឡើងថ្នាក់',
+      'ទូរស័ព្ទអាណាព្យាបាល': s.guardianPhone,
+    }));
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(socialExport), 'បញ្ជីស្ថានភាពសង្គម');
+
+  XLSX.writeFile(wb, `KrouSmart_ស្ថិតិអាយុ_សង្គម_${classroom.name}.xlsx`);
+}

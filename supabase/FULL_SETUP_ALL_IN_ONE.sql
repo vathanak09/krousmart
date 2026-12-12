@@ -1,0 +1,522 @@
+﻿-- Krou.Smart Full Idempotent Database + RLS + Realtime + Storage Setup (001-007)
+
+-- ==================== 001_init_homeroom_schema.sql ====================
+-- Supabase Schema Migration for Homeroom Teacher App (abmeskghlybntoioxtez)
+-- Mirrors the migration applied via Supabase MCP (init_homeroom_schema)
+
+create table if not exists public.teacher_profiles (
+  teacher_id uuid primary key references auth.users(id) on delete cascade,
+  school_name text not null default '',
+  department_name text not null default '',
+  teacher_name text not null default '',
+  teacher_phone text not null default '',
+  principal_name text not null default '',
+  academic_year text not null default '',
+  province_or_city text not null default '',
+  active_class_id text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.classrooms (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  name text not null,
+  grade_level text not null default '',
+  academic_year text not null default '',
+  room_number text not null default '',
+  homeroom_teacher text not null default '',
+  grading_scale text not null default 'scale_50' check (grading_scale in ('scale_50', 'scale_10', 'scale_100')),
+  subjects jsonb not null default '[]'::jsonb,
+  seating_cols integer not null default 4,
+  seating_rows integer not null default 4,
+  seating_map jsonb not null default '{}'::jsonb,
+  schedule_summary text not null default '',
+  notes text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (teacher_id, id)
+);
+
+create table if not exists public.students (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  class_id text not null,
+  student_code text not null default '',
+  full_name_kh text not null,
+  full_name_en text not null default '',
+  gender text not null default 'ážŸáŸ’ážšáž¸' check (gender in ('áž”áŸ’ážšáž»ážŸ', 'ážŸáŸ’ážšáž¸')),
+  dob text not null default '',
+  pob text not null default '',
+  address text not null default '',
+  photo_url text not null default '',
+  role text not null default 'ážŸáž·ážŸáŸ’ážŸáž’áž˜áŸ’áž˜ážáž¶',
+  father_name text not null default '',
+  father_job text not null default '',
+  mother_name text not null default '',
+  mother_job text not null default '',
+  guardian_phone text not null default '',
+  telegram text not null default '',
+  health_notes text not null default '',
+  behavior_notes text not null default '',
+  status text not null default 'áž€áŸ†áž–áž»áž„ážŸáž·áž€áŸ’ážŸáž¶' check (status in ('áž€áŸ†áž–áž»áž„ážŸáž·áž€áŸ’ážŸáž¶', 'áž•áŸ’áž‘áŸážšáž…áŸáž‰', 'ážˆáž”áŸ‹ážšáŸ€áž“')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (teacher_id, id),
+  foreign key (teacher_id, class_id) references public.classrooms(teacher_id, id) on delete cascade
+);
+
+create index if not exists students_teacher_class_idx on public.students (teacher_id, class_id);
+
+create table if not exists public.teaching_logs (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  class_id text not null,
+  subject_id text not null default '',
+  taught_date text not null,
+  time_slot text not null default '',
+  chapter text not null default '',
+  lesson_title text not null,
+  activities text not null default '',
+  homework_given text not null default '',
+  next_lesson_plan text not null default '',
+  issues_notes text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (teacher_id, id),
+  foreign key (teacher_id, class_id) references public.classrooms(teacher_id, id) on delete cascade
+);
+
+create index if not exists teaching_logs_teacher_class_idx on public.teaching_logs (teacher_id, class_id);
+
+create table if not exists public.attendance_records (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  class_id text not null,
+  att_date text not null,
+  session text not null default 'áž–áŸ’ážšáž¹áž€',
+  entries jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (teacher_id, id),
+  foreign key (teacher_id, class_id) references public.classrooms(teacher_id, id) on delete cascade
+);
+
+create index if not exists attendance_records_teacher_class_idx on public.attendance_records (teacher_id, class_id);
+
+create table if not exists public.assignments (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  class_id text not null,
+  subject_id text not null default '',
+  period_id text not null default 'm_nov',
+  title text not null,
+  category text not null default 'homework' check (category in ('homework', 'classwork', 'quiz', 'project')),
+  description text not null default '',
+  max_score numeric(8,2) not null default 20,
+  assigned_date text not null default '',
+  due_date text not null default '',
+  attachment_url text,
+  attachment_name text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (teacher_id, id),
+  foreign key (teacher_id, class_id) references public.classrooms(teacher_id, id) on delete cascade
+);
+
+create index if not exists assignments_teacher_class_idx on public.assignments (teacher_id, class_id);
+
+create table if not exists public.assignment_submissions (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  assignment_id text not null,
+  student_id text not null,
+  status text not null default 'missing' check (status in ('submitted', 'late', 'missing', 'excused')),
+  score numeric(8,2),
+  feedback text not null default '',
+  updated_at timestamptz not null default now(),
+  primary key (teacher_id, id),
+  foreign key (teacher_id, assignment_id) references public.assignments(teacher_id, id) on delete cascade,
+  foreign key (teacher_id, student_id) references public.students(teacher_id, id) on delete cascade
+);
+
+create index if not exists submissions_teacher_assignment_idx on public.assignment_submissions (teacher_id, assignment_id);
+create index if not exists submissions_teacher_student_idx on public.assignment_submissions (teacher_id, student_id);
+
+create table if not exists public.class_score_sheets (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  class_id text not null,
+  period_id text not null,
+  scores jsonb not null default '{}'::jsonb,
+  comments jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now(),
+  primary key (teacher_id, id),
+  foreign key (teacher_id, class_id) references public.classrooms(teacher_id, id) on delete cascade
+);
+
+create index if not exists score_sheets_teacher_class_idx on public.class_score_sheets (teacher_id, class_id);
+
+
+-- ==================== 002_krou_smart_multi_role.sql ====================
+-- Krou.Smart v3 Schema Migration for ážœáž·áž‘áŸ’áž™áž¶áž›áŸáž™áž áŸŠáž»áž“ážŸáŸ‚áž“ážŸáŸ†áž–áŸ…áž–áž¼áž“ (Grades 7-12, 3 Roles)
+-- Roles: admin, teacher (homeroom teacher), class_leader (max 3 per class: áž”áŸ’ážšáž’áž¶áž“ážáŸ’áž“áž¶áž€áŸ‹, áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¡, áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¢)
+-- Follows Supabase Postgres Best Practices (RLS enabled, (select auth.uid()), TO authenticated, USING + WITH CHECK, FK indexes)
+
+alter table public.classrooms
+  add column if not exists track text not null default 'science',
+  add column if not exists class_code text not null default '',
+  add column if not exists attendance_mode text not null default 'both',
+  add column if not exists locked_period_ids jsonb not null default '[]'::jsonb,
+  add column if not exists timetable jsonb not null default '[]'::jsonb;
+
+alter table public.students
+  add column if not exists bemis_code text not null default '',
+  add column if not exists nationality text not null default 'ážáŸ’áž˜áŸ‚ážš',
+  add column if not exists ethnicity text not null default 'ážáŸ’áž˜áŸ‚ážš',
+  add column if not exists social_status text not null default 'áž’áž˜áŸ’áž˜ážáž¶',
+  add column if not exists enrollment_type text not null default 'áž¡áž¾áž„ážáŸ’áž“áž¶áž€áŸ‹',
+  add column if not exists previous_school text not null default '',
+  add column if not exists status_date text not null default '',
+  add column if not exists status_reason text not null default '',
+  add column if not exists conduct_grade text not null default 'áž›áŸ’áž¢ážŽáž¶ážŸáŸ‹';
+
+alter table public.attendance_records
+  add column if not exists period_slot text not null default 'session',
+  add column if not exists subject_id text not null default '',
+  add column if not exists recorded_by_role text not null default 'teacher',
+  add column if not exists recorded_by_name text not null default '',
+  add column if not exists recorded_at timestamptz not null default now(),
+  add column if not exists approval_status text not null default 'approved'
+    check (approval_status in ('draft', 'submitted', 'approved')),
+  add column if not exists approved_by text not null default '',
+  add column if not exists approved_at timestamptz,
+  add column if not exists class_note text not null default '';
+
+alter table public.teaching_logs
+  add column if not exists progress_pct integer not null default 0,
+  add column if not exists teacher_name text not null default '',
+  add column if not exists recorded_by_role text not null default 'class_leader',
+  add column if not exists recorded_by_name text not null default '';
+
+alter table public.class_score_sheets
+  add column if not exists subject_meta jsonb not null default '{}'::jsonb,
+  add column if not exists imported_file_name text not null default '',
+  add column if not exists imported_by_name text not null default '';
+
+-- Homeroom Teacher Accounts (managed by School Admin)
+create table if not exists public.school_teacher_accounts (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  full_name text not null,
+  phone text not null default '',
+  email text not null default '',
+  access_code text not null,
+  pin_code text not null,
+  assigned_class_ids jsonb not null default '[]'::jsonb,
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (teacher_id, id)
+);
+
+create index if not exists school_teacher_accounts_owner_idx
+  on public.school_teacher_accounts (teacher_id);
+
+-- Class Leader Accounts (max 3 per class: áž”áŸ’ážšáž’áž¶áž“ážáŸ’áž“áž¶áž€áŸ‹, áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¡, áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¢)
+create table if not exists public.class_access_accounts (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  class_id text not null,
+  role text not null default 'class_leader' check (role in ('class_leader')),
+  leader_position text not null check (leader_position in ('áž”áŸ’ážšáž’áž¶áž“ážáŸ’áž“áž¶áž€áŸ‹', 'áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¡', 'áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¢')),
+  display_name text not null,
+  phone text not null default '',
+  student_id text not null default '',
+  access_code text not null,
+  pin_code text not null,
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (teacher_id, id),
+  unique (teacher_id, class_id, leader_position),
+  foreign key (teacher_id, class_id) references public.classrooms(teacher_id, id) on delete cascade
+);
+
+create index if not exists class_access_accounts_owner_class_idx
+  on public.class_access_accounts (teacher_id, class_id);
+
+create table if not exists public.behavior_logs (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  class_id text not null,
+  student_id text not null,
+  log_date text not null,
+  log_type text not null check (log_type in ('praise', 'warning', 'parent_meeting', 'counseling')),
+  title text not null,
+  description text not null default '',
+  recorded_by text not null default '',
+  created_at timestamptz not null default now(),
+  primary key (teacher_id, id),
+  foreign key (teacher_id, class_id) references public.classrooms(teacher_id, id) on delete cascade,
+  foreign key (teacher_id, student_id) references public.students(teacher_id, id) on delete cascade
+);
+
+create index if not exists behavior_logs_owner_student_idx
+  on public.behavior_logs (teacher_id, student_id);
+
+create table if not exists public.class_daily_logs (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  class_id text not null,
+  log_date text not null,
+  session text not null default 'áž–áŸ’ážšáž¹áž€',
+  cleanliness text not null default 'áž›áŸ’áž¢',
+  duty_group text not null default '',
+  teacher_presence_note text not null default '',
+  discipline_note text not null default '',
+  recorded_by_role text not null default 'class_leader',
+  recorded_by_name text not null default '',
+  created_at timestamptz not null default now(),
+  primary key (teacher_id, id),
+  foreign key (teacher_id, class_id) references public.classrooms(teacher_id, id) on delete cascade
+);
+
+create index if not exists class_daily_logs_owner_class_idx
+  on public.class_daily_logs (teacher_id, class_id);
+
+create table if not exists public.student_prior_transcripts (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  student_id text not null,
+  academic_year text not null,
+  grade_level text not null,
+  school_name text not null default '',
+  track_label text not null default '',
+  sem1_average numeric(6,2),
+  sem2_average numeric(6,2),
+  annual_average numeric(6,2),
+  rank integer,
+  grade_letter text not null default '',
+  absent_permission integer not null default 0,
+  absent_unexcused integer not null default 0,
+  conduct text not null default 'áž›áŸ’áž¢ážŽáž¶ážŸáŸ‹',
+  outcome text not null default 'áž¡áž¾áž„ážáŸ’áž“áž¶áž€áŸ‹',
+  teacher_note text not null default '',
+  updated_at timestamptz not null default now(),
+  primary key (teacher_id, id),
+  foreign key (teacher_id, student_id) references public.students(teacher_id, id) on delete cascade
+);
+
+create index if not exists prior_transcripts_owner_student_idx
+  on public.student_prior_transcripts (teacher_id, student_id);
+
+create table if not exists public.homeroom_narrative_reports (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
+  class_id text not null,
+  period_label text not null,
+  general_situation text not null default '',
+  discipline_summary text not null default '',
+  parent_meetings_count integer not null default 0,
+  parent_meetings_note text not null default '',
+  support_for_weak_students text not null default '',
+  challenges text not null default '',
+  recommendations text not null default '',
+  updated_at timestamptz not null default now(),
+  primary key (teacher_id, id),
+  foreign key (teacher_id, class_id) references public.classrooms(teacher_id, id) on delete cascade
+);
+
+create index if not exists homeroom_reports_owner_class_idx
+  on public.homeroom_narrative_reports (teacher_id, class_id);
+
+-- Row Level Security on every new table
+alter table public.school_teacher_accounts enable row level security;
+alter table public.class_access_accounts enable row level security;
+alter table public.behavior_logs enable row level security;
+alter table public.class_daily_logs enable row level security;
+alter table public.student_prior_transcripts enable row level security;
+alter table public.homeroom_narrative_reports enable row level security;
+
+drop policy if exists "owner_all_school_teachers" on public.school_teacher_accounts;
+create policy "owner_all_school_teachers" on public.school_teacher_accounts
+  for all to authenticated
+  using ((select auth.uid()) = teacher_id)
+  with check ((select auth.uid()) = teacher_id);
+
+drop policy if exists "owner_all_class_leaders" on public.class_access_accounts;
+create policy "owner_all_class_leaders" on public.class_access_accounts
+  for all to authenticated
+  using ((select auth.uid()) = teacher_id)
+  with check ((select auth.uid()) = teacher_id);
+
+drop policy if exists "owner_all_behavior_logs" on public.behavior_logs;
+create policy "owner_all_behavior_logs" on public.behavior_logs
+  for all to authenticated
+  using ((select auth.uid()) = teacher_id)
+  with check ((select auth.uid()) = teacher_id);
+
+drop policy if exists "owner_all_class_daily_logs" on public.class_daily_logs;
+create policy "owner_all_class_daily_logs" on public.class_daily_logs
+  for all to authenticated
+  using ((select auth.uid()) = teacher_id)
+  with check ((select auth.uid()) = teacher_id);
+
+drop policy if exists "owner_all_prior_transcripts" on public.student_prior_transcripts;
+create policy "owner_all_prior_transcripts" on public.student_prior_transcripts
+  for all to authenticated
+  using ((select auth.uid()) = teacher_id)
+  with check ((select auth.uid()) = teacher_id);
+
+drop policy if exists "owner_all_homeroom_reports" on public.homeroom_narrative_reports;
+create policy "owner_all_homeroom_reports" on public.homeroom_narrative_reports
+  for all to authenticated
+  using ((select auth.uid()) = teacher_id)
+  with check ((select auth.uid()) = teacher_id);
+
+
+-- ==================== 003_school_master_scores_config.sql ====================
+-- Krou.Smart v4 Score Sheet Master Metadata & Per-Month Coefficient Config
+alter table public.classrooms
+  add column if not exists english_deduction integer not null default 0;
+
+alter table public.class_score_sheets
+  add column if not exists exam_meta jsonb not null default '{}'::jsonb,
+  add column if not exists period_config jsonb,
+  add column if not exists imported_at text;
+
+
+-- ==================== 004_student_extended_fields.sql ====================
+-- Krou.Smart v5 Extended Student Intake Fields (POB Village/Commune/District, Current Address Village/Commune/District, Student/Father/Mother/Guardian details)
+alter table public.students
+  add column if not exists pob_province text not null default '',
+  add column if not exists pob_village text not null default '',
+  add column if not exists pob_commune text not null default '',
+  add column if not exists pob_district text not null default '',
+  add column if not exists addr_province text not null default '',
+  add column if not exists addr_village text not null default '',
+  add column if not exists addr_commune text not null default '',
+  add column if not exists addr_district text not null default '',
+  add column if not exists student_phone text not null default '',
+  add column if not exists father_phone text not null default '',
+  add column if not exists mother_phone text not null default '',
+  add column if not exists has_guardian boolean not null default false,
+  add column if not exists guardian_name text not null default '',
+  add column if not exists guardian_gender text not null default 'ážŸáŸ’ážšáž¸',
+  add column if not exists guardian_job text not null default '',
+  add column if not exists previous_grade text not null default '',
+  add column if not exists other_notes text not null default '';
+
+
+-- ==================== 005_teacher_multi_class.sql ====================
+-- Migration 005: Multi-class management for Teachers (1 Homeroom class + multiple Teaching classes)
+alter table public.school_teacher_accounts
+  add column if not exists homeroom_class_id text not null default '',
+  add column if not exists teaching_class_ids jsonb not null default '[]'::jsonb,
+  add column if not exists teaching_subjects text not null default '';
+
+alter table public.classrooms
+  add column if not exists homeroom_teacher_id text not null default '',
+  add column if not exists created_by_teacher_id text not null default '';
+
+
+-- ==================== 006_enable_supabase_realtime.sql ====================
+-- Migration 006: Enable Supabase Realtime (postgres_changes) & verify RLS for all Krou.Smart tables
+-- Note: Uses only public schema policies and supabase_realtime publication (no edits to internal realtime.* schema).
+
+do $$
+declare
+  tbl text;
+  all_tables text[] := array[
+    'teacher_profiles',
+    'classrooms',
+    'students',
+    'teaching_logs',
+    'attendance_records',
+    'assignments',
+    'assignment_submissions',
+    'class_score_sheets',
+    'school_teacher_accounts',
+    'class_access_accounts',
+    'behavior_logs',
+    'class_daily_logs',
+    'student_prior_transcripts',
+    'homeroom_narrative_reports'
+  ];
+begin
+  foreach tbl in array all_tables
+  loop
+    -- 1. Ensure RLS is enabled on every public table
+    execute format('alter table public.%I enable row level security', tbl);
+
+    -- 2. Ensure at least an owner policy exists for authenticated users so Realtime SELECT checks pass
+    if not exists (
+      select 1
+      from pg_policies
+      where schemaname = 'public'
+        and tablename = tbl
+    ) then
+      execute format(
+        'create policy %I on public.%I for all to authenticated using ((select auth.uid()) = teacher_id) with check ((select auth.uid()) = teacher_id)',
+        'owner_all_' || tbl,
+        tbl
+      );
+    end if;
+
+    -- 3. Set REPLICA IDENTITY FULL for complete Realtime INSERT/UPDATE/DELETE payloads
+    execute format('alter table public.%I replica identity full', tbl);
+
+    -- 4. Add table to supabase_realtime publication idempotently
+    if not exists (
+      select 1
+      from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = tbl
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I', tbl);
+    end if;
+  end loop;
+end $$;
+
+
+-- ==================== 007_storage_student_media.sql ====================
+-- Migration 007: Create public student-media storage bucket & owner-scoped upload/upsert policies
+insert into storage.buckets (id, name, public)
+values ('student-media', 'student-media', true)
+on conflict (id) do update set public = true;
+
+drop policy if exists "student_media_public_read" on storage.objects;
+create policy "student_media_public_read" on storage.objects
+  for select to anon, authenticated
+  using (bucket_id = 'student-media');
+
+drop policy if exists "student_media_owner_insert" on storage.objects;
+create policy "student_media_owner_insert" on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'student-media'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  );
+
+drop policy if exists "student_media_owner_update" on storage.objects;
+create policy "student_media_owner_update" on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'student-media'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  )
+  with check (
+    bucket_id = 'student-media'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  );
+
+drop policy if exists "student_media_owner_delete" on storage.objects;
+create policy "student_media_owner_delete" on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'student-media'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  );
+

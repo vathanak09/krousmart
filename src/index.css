@@ -1,0 +1,182 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body {
+    overflow-x: clip;
+  }
+
+  html {
+    font-family: "Kantumruy Pro", "Khmer OS Siemreap", "Battambang", system-ui, sans-serif;
+    line-height: 1.65;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  input, select, textarea, button {
+    font-family: inherit;
+    max-width: 100%;
+  }
+
+  select {
+    min-width: 0;
+  }
+}
+
+.font-moul {
+  font-family: "Moul", "Khmer OS Muol Light", serif;
+  line-height: 1.85;
+}
+
+.font-battambang {
+  font-family: "Battambang", "Khmer OS Battambang", sans-serif;
+}
+
+/* Safe area padding for iOS/Android mobile bottom bar */
+.safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* ============================================================================
+ * Mobile-Safe Overlay Layering Contract (Krou.Smart):
+ *   z-30 : Sticky top stack (Admin/Teacher Impersonation Banner + Mobile Header) & floating action bar
+ *   z-40 : Mobile fixed Bottom Navigation Bar
+ *   z-60 : Primary Modals & Drawers (.ks-modal-backdrop)
+ *   z-65 : Nested System Dropdown Pickers & Khmer Calendar Modals (.ks-picker-backdrop)
+ *   z-70 : Toasts (.ks-toast)
+ * Never use unguarded right-0/left-0 absolute popovers or z-50 modals on mobile.
+ * ============================================================================ */
+.ks-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background-color: rgba(15, 23, 42, 0.6);
+  backdrop-filter: blur(3px);
+  padding: 0.75rem 0.5rem 0;
+  overflow: hidden;
+}
+
+.ks-picker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background-color: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(2px);
+  padding: 0.75rem 0.5rem 0;
+  overflow: hidden;
+}
+
+@media (min-width: 640px) {
+  .ks-modal-backdrop,
+  .ks-picker-backdrop {
+    align-items: center;
+    padding: 1rem;
+  }
+}
+
+.ks-modal-sheet {
+  width: 100%;
+  max-width: 100%;
+  max-height: 88dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+}
+
+.ks-modal-card {
+  width: 100%;
+  max-width: 100%;
+  max-height: 88dvh;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.ks-toast {
+  position: fixed;
+  top: max(0.75rem, env(safe-area-inset-top));
+  left: 0.75rem;
+  right: 0.75rem;
+  z-index: 70;
+  margin-left: auto;
+  margin-right: auto;
+  max-width: 28rem;
+}
+
+/* Hide horizontal scrollbar on mobile pill tabs while keeping smooth swipe */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Custom subtle scrollbars on desktop */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Hide number input arrows for clean spreadsheet & mobile numpad */
+input[type="number"].no-spinner::-webkit-inner-spin-button,
+input[type="number"].no-spinner::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"].no-spinner {
+  -moz-appearance: textfield;
+}
+
+/* Print optimization for Cambodian MoEYS A4/A5 official school reports */
+@media print {
+  body {
+    background: white !important;
+    color: black !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-area {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+  }
+
+  .page-break {
+    page-break-after: always;
+    break-after: page;
+  }
+
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+}

@@ -1,0 +1,892 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CalendarCheck,
+  CheckCheck,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  Copy,
+  MessageSquare,
+  Phone,
+  Plus,
+  Search,
+  Send,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import { AppDatePicker, AppSelect } from './ui/SystemControls';
+import {
+  ActiveSession,
+  AppDatabase,
+  AttendanceEntry,
+  AttendanceRecord,
+  AttendanceStatus,
+  ClassDailyLog,
+  Classroom,
+} from '../types';
+import {
+  APPROVAL_STATUS_MAP,
+  ATTENDANCE_STATUS_MAP,
+  getStudentPrimaryContactPhone,
+  PERIOD_SLOTS,
+} from '../utils/constants';
+import { calculateAttendanceSummaries } from '../utils/grading';
+
+interface AttendanceViewProps {
+  db: AppDatabase;
+  activeClass: Classroom;
+  session: ActiveSession;
+  onSaveAttendanceRecord: (record: AttendanceRecord) => void;
+  onDeleteAttendanceRecord: (recordId: string) => void;
+  onSaveClassDailyLog: (log: ClassDailyLog) => void;
+  onDeleteClassDailyLog: (logId: string) => void;
+}
+
+export const AttendanceView: React.FC<AttendanceViewProps> = ({
+  db,
+  activeClass,
+  session,
+  onSaveAttendanceRecord,
+  onDeleteAttendanceRecord,
+  onSaveClassDailyLog,
+  onDeleteClassDailyLog,
+}) => {
+  const isManager = session.role === 'admin' || session.role === 'teacher';
+
+  const [subTab, setSubTab] = useState<'take' | 'history' | 'journal'>('take');
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [attDate, setAttDate] = useState<string>(todayIso);
+  const [attSession, setAttSession] = useState<'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ'>('ព្រឹក');
+  const [periodSlot, setPeriodSlot] = useState<string>('session');
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>(
+    activeClass.subjects[0]?.id || ''
+  );
+  const [classNote, setClassNote] = useState<string>('');
+  const [expandedNoteStudentId, setExpandedNoteStudentId] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string>('');
+  const [monthFilter, setMonthFilter] = useState<string>('');
+
+  // Fast 45-60 student filters
+  const [studentSearch, setStudentSearch] = useState<string>('');
+  const [statusViewFilter, setStatusViewFilter] = useState<'all' | 'marked' | 'present'>('all');
+
+  // Daily journal form
+  const [journalForm, setJournalForm] = useState<{
+    date: string;
+    session: 'ព្រឹក' | 'រសៀល';
+    cleanliness: ClassDailyLog['cleanliness'];
+    dutyGroup: string;
+    teacherPresenceNote: string;
+    disciplineNote: string;
+  }>({
+    date: todayIso,
+    session: 'ព្រឹក',
+    cleanliness: 'ល្អ',
+    dutyGroup: 'ក្រុមទី ១',
+    teacherPresenceNote: 'គ្រូមកបង្រៀនគ្រប់ម៉ោង',
+    disciplineNote: '',
+  });
+
+  const classStudents = useMemo(
+    () =>
+      db.students.filter(
+        (s) => s.classId === activeClass.id && s.status === 'កំពុងសិក្សា'
+      ),
+    [db.students, activeClass.id]
+  );
+
+  const classRecords = useMemo(
+    () =>
+      db.attendanceRecords
+        .filter((r) => r.classId === activeClass.id)
+        .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)),
+    [db.attendanceRecords, activeClass.id]
+  );
+
+  const pendingRecords = useMemo(
+    () => classRecords.filter((r) => r.approvalStatus === 'submitted'),
+    [classRecords]
+  );
+
+  const recordId = `${activeClass.id}_${attDate}_${attSession}_${periodSlot}`;
+  const existingRecord = useMemo(
+    () =>
+      db.attendanceRecords.find(
+        (r) =>
+          r.classId === activeClass.id &&
+          r.date === attDate &&
+          r.session === attSession &&
+          (r.periodSlot || 'session') === periodSlot
+      ),
+    [db.attendanceRecords, activeClass.id, attDate, attSession, periodSlot]
+  );
+
+  const [draftEntries, setDraftEntries] = useState<Record<string, AttendanceEntry>>({});
+  const [draftContextKey, setDraftContextKey] = useState<string>(recordId);
+
+  if (draftContextKey !== recordId) {
+    setDraftContextKey(recordId);
+    setDraftEntries(existingRecord?.entries ? { ...existingRecord.entries } : {});
+    setClassNote(existingRecord?.classNote || '');
+  }
+
+  const resolvedEntries = useMemo(() => {
+    const map: Record<string, AttendanceEntry> = {};
+    classStudents.forEach((stu) => {
+      map[stu.id] =
+        draftEntries[stu.id] ||
+        existingRecord?.entries?.[stu.id] || { status: 'present', note: '' };
+    });
+    return map;
+  }, [classStudents, draftEntries, existingRecord]);
+
+  const liveCounts = useMemo(() => {
+    const c = { present: 0, permission: 0, absent: 0, late: 0 };
+    classStudents.forEach((s) => {
+      c[resolvedEntries[s.id]?.status || 'present'] += 1;
+    });
+    return c;
+  }, [classStudents, resolvedEntries]);
+
+  // Indexed & filtered student list for ultra-fast scanning across 45-60 students
+  const visibleStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    return classStudents
+      .map((stu, idx) => ({ stu, rollNo: idx + 1 }))
+      .filter(({ stu, rollNo }) => {
+        const st = resolvedEntries[stu.id]?.status || 'present';
+        if (statusViewFilter === 'marked' && st === 'present') return false;
+        if (statusViewFilter === 'present' && st !== 'present') return false;
+        if (!q) return true;
+        return (
+          String(rollNo) === q ||
+          stu.fullNameKh.toLowerCase().includes(q) ||
+          stu.studentCode.toLowerCase().includes(q)
+        );
+      });
+  }, [classStudents, resolvedEntries, studentSearch, statusViewFilter]);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(''), 2400);
+  };
+
+  const setStudentStatus = (studentId: string, status: AttendanceStatus) => {
+    setDraftEntries((prev) => ({
+      ...prev,
+      [studentId]: {
+        status,
+        note: prev[studentId]?.note ?? existingRecord?.entries?.[studentId]?.note ?? '',
+      },
+    }));
+    if (status !== 'present') {
+      setExpandedNoteStudentId(studentId);
+    }
+  };
+
+  const setStudentNote = (studentId: string, note: string) => {
+    setDraftEntries((prev) => ({
+      ...prev,
+      [studentId]: {
+        status: prev[studentId]?.status || existingRecord?.entries?.[studentId]?.status || 'present',
+        note,
+      },
+    }));
+  };
+
+  const markAllPresent = () => {
+    const next: Record<string, AttendanceEntry> = {};
+    classStudents.forEach((s) => {
+      next[s.id] = { status: 'present', note: '' };
+    });
+    setDraftEntries(next);
+    showToast(`បានកំណត់ «មករៀនទាំងអស់» (${classStudents.length} នាក់)`);
+  };
+
+  const handleSaveAttendance = (approvalStatus: 'submitted' | 'approved') => {
+    const nowIso = new Date().toISOString();
+    const record: AttendanceRecord = {
+      id: existingRecord?.id || recordId,
+      classId: activeClass.id,
+      date: attDate,
+      session: attSession,
+      periodSlot,
+      subjectId: periodSlot !== 'session' ? selectedSubjectId : undefined,
+      entries: resolvedEntries,
+      recordedByRole: session.role,
+      recordedByName: session.displayName,
+      recordedAt: nowIso,
+      approvalStatus,
+      approvedBy: approvalStatus === 'approved' ? session.displayName : existingRecord?.approvedBy,
+      approvedAt: approvalStatus === 'approved' ? nowIso : existingRecord?.approvedAt,
+      classNote: classNote.trim(),
+    };
+    onSaveAttendanceRecord(record);
+    showToast(
+      approvalStatus === 'approved'
+        ? 'បានរក្សាទុក និងអនុម័តវត្តមានរួចរាល់!'
+        : 'បានផ្ញើវត្តមានជូនគ្រូបន្ទុកថ្នាក់ពិនិត្យរួចរាល់!'
+    );
+  };
+
+  const handleApproveRecord = (rec: AttendanceRecord) => {
+    onSaveAttendanceRecord({
+      ...rec,
+      approvalStatus: 'approved',
+      approvedBy: session.displayName,
+      approvedAt: new Date().toISOString(),
+    });
+    showToast('បានអនុម័តវត្តមានរួចរាល់!');
+  };
+
+  const loadRecordIntoEditor = (rec: AttendanceRecord) => {
+    setAttDate(rec.date);
+    setAttSession(rec.session);
+    setPeriodSlot(rec.periodSlot || 'session');
+    if (rec.subjectId) setSelectedSubjectId(rec.subjectId);
+    setDraftContextKey(`${rec.classId}_${rec.date}_${rec.session}_${rec.periodSlot || 'session'}`);
+    setDraftEntries({ ...rec.entries });
+    setClassNote(rec.classNote || '');
+    setSubTab('take');
+  };
+
+  const copyGuardianAlert = (studentName: string, status: AttendanceStatus) => {
+    const label = ATTENDANCE_STATUS_MAP[status].label;
+    const msg = `ជម្រាបសួរអាណាព្យាបាល! សូមជម្រាបជូនថា សិស្សឈ្មោះ ${studentName} (${activeClass.name} • ${db.settings.schoolName}) ថ្ងៃទី ${attDate} ពេល${attSession}${
+      periodSlot !== 'session' ? ` (${periodSlot})` : ''
+    } មានស្ថានភាព៖ ${label}។ សូមអរគុណ! — ${activeClass.homeroomTeacher}`;
+    navigator.clipboard?.writeText(msg).catch(() => {});
+    showToast(`បានចម្លងសារផ្ញើអាណាព្យាបាលរបស់ ${studentName}`);
+  };
+
+  const attSummaries = useMemo(
+    () => calculateAttendanceSummaries(classStudents, classRecords, monthFilter),
+    [classStudents, classRecords, monthFilter]
+  );
+
+  const dailyLogs = useMemo(
+    () =>
+      db.classDailyLogs
+        .filter((l) => l.classId === activeClass.id)
+        .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)),
+    [db.classDailyLogs, activeClass.id]
+  );
+
+  const handleAddDailyLog = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSaveClassDailyLog({
+      id: `cdl_${Date.now()}`,
+      classId: activeClass.id,
+      date: journalForm.date,
+      session: journalForm.session,
+      cleanliness: journalForm.cleanliness,
+      dutyGroup: journalForm.dutyGroup.trim() || 'ក្រុមវេន',
+      teacherPresenceNote: journalForm.teacherPresenceNote.trim(),
+      disciplineNote: journalForm.disciplineNote.trim(),
+      recordedByRole: session.role,
+      recordedByName: session.displayName,
+      createdAt: new Date().toISOString(),
+    });
+    setJournalForm((prev) => ({ ...prev, disciplineNote: '' }));
+    showToast('បានរក្សាទុកកំណត់ហេតុថ្នាក់រួចរាល់!');
+  };
+
+  const subjectMap = useMemo(
+    () => new Map(activeClass.subjects.map((s) => [s.id, s.shortName])),
+    [activeClass.subjects]
+  );
+
+  const markedCount = liveCounts.permission + liveCounts.absent + liveCounts.late;
+
+  return (
+    <div className="space-y-4">
+      {toastMsg && (
+        <div className="ks-toast flex items-center gap-2 rounded-2xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white shadow-xl">
+          <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+          <span className="min-w-0 leading-snug">{toastMsg}</span>
+        </div>
+      )}
+
+      {/* Sub-navigation Pills */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+        <button
+          onClick={() => setSubTab('take')}
+          className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold whitespace-nowrap transition ${
+            subTab === 'take'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'bg-white border border-slate-200 text-slate-600'
+          }`}
+        >
+          <CalendarCheck className="h-4 w-4" />
+          ចុះវត្តមាន ({classStudents.length})
+        </button>
+
+        <button
+          onClick={() => setSubTab('history')}
+          className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold whitespace-nowrap transition ${
+            subTab === 'history'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'bg-white border border-slate-200 text-slate-600'
+          }`}
+        >
+          <Clock className="h-4 w-4" />
+          ប្រវត្តិ & អនុម័ត
+          {pendingRecords.length > 0 && isManager && (
+            <span className="ml-1 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-950">
+              {pendingRecords.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          onClick={() => setSubTab('journal')}
+          className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold whitespace-nowrap transition ${
+            subTab === 'journal'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'bg-white border border-slate-200 text-slate-600'
+          }`}
+        >
+          <ClipboardList className="h-4 w-4" />
+          កំណត់ហេតុថ្នាក់
+        </button>
+      </div>
+
+      {/* ==================== TAB 1: FAST 45-60 STUDENT ONE-TAP ATTENDANCE ==================== */}
+      {subTab === 'take' && (
+        <div className="space-y-3 pb-36 lg:pb-24">
+          {/* Date / Session / Hourly Controls */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs space-y-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-1">កាលបរិច្ឆេទ</label>
+                <AppDatePicker
+                  value={attDate}
+                  onChange={setAttDate}
+                  title="កាលបរិច្ឆេទស្រង់វត្តមាន"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-1">វេនសិក្សា</label>
+                <AppSelect
+                  value={attSession}
+                  onChange={(v) => setAttSession(v as 'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ')}
+                  title="វេនសិក្សា"
+                  options={[
+                    { value: 'ព្រឹក', label: 'ព្រឹក' },
+                    { value: 'រសៀល', label: 'រសៀល' },
+                    { value: 'ពេញមួយថ្ងៃ', label: 'ពេញមួយថ្ងៃ' },
+                  ]}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-1">ពេល / ម៉ោងទី</label>
+                <AppSelect
+                  value={periodSlot}
+                  onChange={setPeriodSlot}
+                  title="ពេល / ម៉ោងទី"
+                  options={PERIOD_SLOTS.map((p) => ({
+                    value: p.id,
+                    label: p.short,
+                  }))}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
+                />
+              </div>
+
+              {periodSlot !== 'session' && (
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">មុខវិជ្ជា</label>
+                  <AppSelect
+                    value={selectedSubjectId}
+                    onChange={setSelectedSubjectId}
+                    title="មុខវិជ្ជា"
+                    searchable={activeClass.subjects.length > 6}
+                    options={activeClass.subjects.map((sub) => ({
+                      value: sub.id,
+                      label: sub.name,
+                    }))}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Fast Search + Quick Filter Chips for 45-60 Students */}
+            <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-100">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  placeholder="ស្វែងរកលេខរៀង (ឧ. 25) ឬឈ្មោះសិស្ស..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs font-semibold focus:border-indigo-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                <button
+                  type="button"
+                  onClick={() => setStatusViewFilter('all')}
+                  className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold whitespace-nowrap ${
+                    statusViewFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  ទាំងអស់ ({classStudents.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusViewFilter('marked')}
+                  className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold whitespace-nowrap ${
+                    statusViewFilter === 'marked' ? 'bg-rose-600 text-white' : 'bg-rose-50 text-rose-700'
+                  }`}
+                >
+                  អវត្តមាន/យឺត ({markedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={markAllPresent}
+                  className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-700 whitespace-nowrap"
+                >
+                  <CheckCheck className="h-3.5 w-3.5" /> មកទាំងអស់
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Compact High-Density One-Tap Rows (Optimized for 45–60 Students!) */}
+          <div className="space-y-1.5">
+            {visibleStudents.map(({ stu, rollNo }) => {
+              const entry = resolvedEntries[stu.id] || { status: 'present', note: '' };
+              const showNoteBox = expandedNoteStudentId === stu.id || Boolean(entry.note);
+              return (
+                <div
+                  key={stu.id}
+                  className={`rounded-2xl border bg-white px-3 py-2 shadow-2xs transition ${
+                    entry.status === 'absent'
+                      ? 'border-rose-300 bg-rose-50/40'
+                      : entry.status === 'permission'
+                      ? 'border-amber-300 bg-amber-50/40'
+                      : entry.status === 'late'
+                      ? 'border-indigo-300 bg-indigo-50/40'
+                      : 'border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-slate-100 text-[11px] font-extrabold text-slate-600 shrink-0">
+                        {rollNo}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                          {stu.fullNameKh}
+                        </p>
+                        <p className="text-[10px] text-slate-400">
+                          {stu.gender} • {stu.studentCode}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* 4 Large Thumb Toggle Buttons */}
+                    <div className="flex items-center gap-1 shrink-0">
+                      {(['present', 'permission', 'absent', 'late'] as AttendanceStatus[]).map(
+                        (st) => {
+                          const active = entry.status === st;
+                          const cfg = ATTENDANCE_STATUS_MAP[st];
+                          return (
+                            <button
+                              key={st}
+                              type="button"
+                              onClick={() => setStudentStatus(stu.id, st)}
+                              title={cfg.label}
+                              className={`flex h-9 w-9 items-center justify-center rounded-xl text-xs font-extrabold transition active:scale-90 ${
+                                active
+                                  ? `${cfg.color} shadow-sm`
+                                  : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                              }`}
+                            >
+                              {cfg.code}
+                            </button>
+                          );
+                        }
+                      )}
+                    </div>
+                  </div>
+
+                  {showNoteBox && entry.status !== 'present' && (
+                    <div className="mt-2 flex items-center gap-1.5 pl-8">
+                      <input
+                        type="text"
+                        value={entry.note || ''}
+                        onChange={(e) => setStudentNote(stu.id, e.target.value)}
+                        placeholder="មូលហេតុសុំច្បាប់ ឬសម្គាល់..."
+                        className="flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                      />
+                      {isManager && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => copyGuardianAlert(stu.fullNameKh, entry.status)}
+                            className="rounded-xl bg-sky-50 border border-sky-200 p-1.5 text-sky-700"
+                            title="ចម្លងសារ Telegram"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                          {getStudentPrimaryContactPhone(stu) && (
+                            <a
+                              href={`tel:${getStudentPrimaryContactPhone(stu).replace(/\s+/g, '')}`}
+                              className="rounded-xl bg-emerald-50 border border-emerald-200 p-1.5 text-emerald-700"
+                              title={getStudentPrimaryContactPhone(stu)}
+                            >
+                              <Phone className="h-3.5 w-3.5" />
+                            </a>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Optional Note Card */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 mb-1">
+              <MessageSquare className="h-3.5 w-3.5 text-indigo-600" />
+              កំណត់សម្គាល់បន្ថែមក្នុងពេលស្រង់វត្តមាន
+            </label>
+            <input
+              type="text"
+              value={classNote}
+              onChange={(e) => setClassNote(e.target.value)}
+              placeholder="ឧ. អនាម័យថ្នាក់ស្អាត, សិស្សសុំចេញទៅបន្ទប់ពេទ្យ..."
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+          </div>
+
+          {/* Floating Sticky Action Bar (Always above mobile bottom nav & never clips on 360px screens) */}
+          <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] lg:bottom-4 inset-x-2.5 sm:inset-x-3 lg:left-[304px] lg:right-6 z-30 mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white/95 px-2.5 py-2 shadow-xl backdrop-blur-md flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1 text-[11px] font-extrabold min-w-0">
+              <span className="rounded-lg bg-emerald-50 px-1.5 sm:px-2 py-1 text-emerald-700">
+                ✓ {liveCounts.present}
+              </span>
+              <span className="rounded-lg bg-amber-50 px-1.5 sm:px-2 py-1 text-amber-700">
+                P {liveCounts.permission}
+              </span>
+              <span className="rounded-lg bg-rose-50 px-1.5 sm:px-2 py-1 text-rose-700">
+                A {liveCounts.absent}
+              </span>
+              <span className="rounded-lg bg-indigo-50 px-1.5 sm:px-2 py-1 text-indigo-700">
+                L {liveCounts.late}
+              </span>
+            </div>
+
+            {isManager ? (
+              <button
+                type="button"
+                onClick={() => handleSaveAttendance('approved')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 sm:px-4 py-2 text-xs font-extrabold text-white shadow-sm active:scale-95 transition whitespace-nowrap shrink-0"
+              >
+                <ShieldCheck className="h-4 w-4 shrink-0" /> រក្សាទុក & អនុម័ត
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleSaveAttendance('submitted')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 sm:px-4 py-2 text-xs font-extrabold text-white shadow-sm active:scale-95 transition whitespace-nowrap shrink-0"
+              >
+                <Send className="h-4 w-4 shrink-0" /> ផ្ញើជូនគ្រូពិនិត្យ
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 2: HISTORY & APPROVAL ==================== */}
+      {subTab === 'history' && (
+        <div className="space-y-4">
+          {isManager && pendingRecords.length > 0 && (
+            <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 space-y-3">
+              <h3 className="text-sm font-extrabold text-amber-950 flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-amber-600" />
+                វត្តមានរង់ចាំអនុម័ត ({pendingRecords.length})
+              </h3>
+              <div className="space-y-2.5">
+                {pendingRecords.map((rec) => {
+                  const absentCnt = Object.values(rec.entries).filter((e) => e.status === 'absent').length;
+                  const permCnt = Object.values(rec.entries).filter((e) => e.status === 'permission').length;
+                  const lateCnt = Object.values(rec.entries).filter((e) => e.status === 'late').length;
+                  return (
+                    <div
+                      key={rec.id}
+                      className="rounded-2xl border border-amber-200 bg-white p-3.5 shadow-xs space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-extrabold text-slate-900">
+                            {rec.date} • ពេល{rec.session}
+                            {rec.periodSlot && rec.periodSlot !== 'session' ? ` • ${rec.periodSlot}` : ''}
+                            {rec.subjectId ? ` (${subjectMap.get(rec.subjectId) || ''})` : ''}
+                          </p>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            ផ្ញើដោយ៖ <strong>{rec.recordedByName}</strong>
+                          </p>
+                        </div>
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                          រង់ចាំអនុម័ត
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px] font-bold">
+                        <span className="text-amber-700">ច្បាប់៖ {permCnt}</span>
+                        <span className="text-rose-700">អត់ច្បាប់៖ {absentCnt}</span>
+                        <span className="text-indigo-700">យឺត៖ {lateCnt}</span>
+                      </div>
+                      {rec.classNote && (
+                        <p className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600">
+                          សម្គាល់៖ {rec.classNote}
+                        </p>
+                      )}
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          onClick={() => handleApproveRecord(rec)}
+                          className="flex-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white"
+                        >
+                          អនុម័តភ្លាម ✓
+                        </button>
+                        <button
+                          onClick={() => loadRecordIntoEditor(rec)}
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700"
+                        >
+                          ពិនិត្យ / កែ
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  សង្ខេបវត្តមានសិស្ស ({attSummaries.totalRecords} ដងស្រង់)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  អត្រាវត្តមានរួម៖ <strong className="text-emerald-700">{attSummaries.overallAttendanceRate}%</strong>
+                </p>
+              </div>
+              <input
+                type="month"
+                value={monthFilter}
+                onChange={(e) => setMonthFilter(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold"
+              />
+            </div>
+
+            <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-slate-50">
+                  <tr className="border-b border-slate-200 text-slate-600">
+                    <th className="py-2 px-2 text-left">ល.រ • សិស្ស</th>
+                    <th className="py-2 px-1.5 text-center">មក</th>
+                    <th className="py-2 px-1.5 text-center">P</th>
+                    <th className="py-2 px-1.5 text-center">A</th>
+                    <th className="py-2 px-1.5 text-center">L</th>
+                    <th className="py-2 px-2 text-right">អត្រា</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {attSummaries.rows.map((r, i) => (
+                    <tr key={r.student.id} className={r.isAtRisk ? 'bg-rose-50/50' : ''}>
+                      <td className="py-1.5 px-2 font-semibold text-slate-800">
+                        {i + 1}. {r.student.fullNameKh}
+                        {r.isAtRisk && (
+                          <span className="ml-1 rounded bg-rose-100 px-1 py-0.5 text-[9px] font-bold text-rose-700">
+                            ព្រមាន
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-1.5 px-1.5 text-center text-emerald-700 font-bold">{r.present}</td>
+                      <td className="py-1.5 px-1.5 text-center text-amber-700 font-bold">{r.permission}</td>
+                      <td className="py-1.5 px-1.5 text-center text-rose-700 font-bold">{r.absent}</td>
+                      <td className="py-1.5 px-1.5 text-center text-indigo-700 font-bold">{r.late}</td>
+                      <td className="py-1.5 px-2 text-right font-extrabold">{r.attendanceRate}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
+            <h3 className="text-sm font-bold text-slate-900">ប្រវត្តិការស្រង់វត្តមានទាំងអស់</h3>
+            <div className="space-y-2">
+              {classRecords.slice(0, 20).map((rec) => {
+                const pCnt = Object.values(rec.entries).filter((e) => e.status === 'permission').length;
+                const aCnt = Object.values(rec.entries).filter((e) => e.status === 'absent').length;
+                const stBadge = APPROVAL_STATUS_MAP[rec.approvalStatus || 'approved'];
+                return (
+                  <div
+                    key={rec.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 p-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-bold text-slate-800">
+                          {rec.date} • {rec.session}
+                          {rec.periodSlot && rec.periodSlot !== 'session' ? ` (${rec.periodSlot})` : ''}
+                        </span>
+                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${stBadge.badge}`}>
+                          {stBadge.label}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        ច្បាប់ {pCnt} • អត់ {aCnt} • ដោយ {rec.recordedByName}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => loadRecordIntoEditor(rec)}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-indigo-700"
+                      >
+                        បើក
+                      </button>
+                      {isManager && (
+                        <button
+                          onClick={() => onDeleteAttendanceRecord(rec.id)}
+                          className="rounded-lg p-1.5 text-rose-500"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 3: DAILY CLASS JOURNAL ==================== */}
+      {subTab === 'journal' && (
+        <div className="space-y-4">
+          <form
+            onSubmit={handleAddDailyLog}
+            className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
+          >
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Plus className="h-4 w-4 text-indigo-600" />
+              កំណត់ហេតុប្រចាំថ្ងៃថ្នាក់ ({activeClass.name})
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-500 mb-1">កាលបរិច្ឆេទ</label>
+                <AppDatePicker
+                  value={journalForm.date}
+                  onChange={(v) => setJournalForm({ ...journalForm, date: v })}
+                  title="កាលបរិច្ឆេទកំណត់ហេតុ"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-500 mb-1">វេន</label>
+                <AppSelect
+                  value={journalForm.session}
+                  onChange={(v) =>
+                    setJournalForm({ ...journalForm, session: v as 'ព្រឹក' | 'រសៀល' })
+                  }
+                  title="វេន"
+                  options={[
+                    { value: 'ព្រឹក', label: 'ព្រឹក' },
+                    { value: 'រសៀល', label: 'រសៀល' },
+                  ]}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-500 mb-1">អនាម័យថ្នាក់</label>
+                <AppSelect
+                  value={journalForm.cleanliness}
+                  onChange={(v) =>
+                    setJournalForm({
+                      ...journalForm,
+                      cleanliness: v as ClassDailyLog['cleanliness'],
+                    })
+                  }
+                  title="អនាម័យថ្នាក់"
+                  options={[
+                    { value: 'ល្អ', label: 'ល្អ' },
+                    { value: 'មធ្យម', label: 'មធ្យម' },
+                    { value: 'ត្រូវកែលម្អ', label: 'ត្រូវកែលម្អ' },
+                  ]}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-500 mb-1">ក្រុមវេនសម្អាត</label>
+                <input
+                  type="text"
+                  value={journalForm.dutyGroup}
+                  onChange={(e) => setJournalForm({ ...journalForm, dutyGroup: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            <input
+              type="text"
+              value={journalForm.teacherPresenceNote}
+              onChange={(e) => setJournalForm({ ...journalForm, teacherPresenceNote: e.target.value })}
+              placeholder="វត្តមានគ្រូតាមម៉ោង (ឧ. គ្រូមកបង្រៀនគ្រប់ម៉ោង)..."
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+            <textarea
+              rows={2}
+              value={journalForm.disciplineNote}
+              onChange={(e) => setJournalForm({ ...journalForm, disciplineNote: e.target.value })}
+              placeholder="ស្ថានភាពវិន័យ និងសម្គាល់ផ្សេងៗ..."
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+            <button
+              type="submit"
+              className="w-full sm:w-auto rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white"
+            >
+              រក្សាទុកកំណត់ហេតុថ្នាក់
+            </button>
+          </form>
+
+          <div className="space-y-2">
+            {dailyLogs.map((log) => (
+              <div
+                key={log.id}
+                className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs space-y-1 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-extrabold text-slate-900">
+                    {log.date} • {log.session} • អនាម័យ៖ {log.cleanliness} ({log.dutyGroup})
+                  </span>
+                  {isManager && (
+                    <button onClick={() => onDeleteClassDailyLog(log.id)} className="text-rose-500 p-1">
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                {log.teacherPresenceNote && <p className="text-slate-700">{log.teacherPresenceNote}</p>}
+                {log.disciplineNote && <p className="text-slate-600">{log.disciplineNote}</p>}
+                <p className="text-[10px] text-slate-400">កត់ត្រាដោយ៖ {log.recordedByName}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,18 @@
+{
+  "name": "Krou.Smart — គ្រូទទួលបន្ទុកថ្នាក់វិទ្យាល័យ",
+  "short_name": "Krou.Smart",
+  "description": "កម្មវិធីគ្រប់គ្រងបន្ទុកថ្នាក់ វត្តមាន ពិន្ទុ សៀវភៅតាមដាន សិក្ខាគារិក និងរបាយការណ៍វិទ្យាល័យកម្ពុជា",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1e3a8a",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/krou-smart-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

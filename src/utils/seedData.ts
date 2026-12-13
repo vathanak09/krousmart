@@ -209,7 +209,7 @@ export function normalizeDatabase(raw: Partial<AppDatabase> | null | undefined):
     normalizeTeacherAccount(t, validClassIdSet, activeAcademicYearId)
   );
 
-  const accessAccounts: ClassAccessAccount[] = (Array.isArray(raw.accessAccounts) ? raw.accessAccounts : [])
+  const rawAccessAccounts: ClassAccessAccount[] = (Array.isArray(raw.accessAccounts) ? raw.accessAccounts : [])
     .filter((a) => a && (a.role === 'class_leader' || (a as { role: string }).role === 'class_president'))
     .map((a, idx) => ({
       id: a.id,
@@ -224,6 +224,11 @@ export function normalizeDatabase(raw: Partial<AppDatabase> | null | undefined):
       active: a.active !== false,
       createdAt: a.createdAt || new Date().toISOString(),
     }));
+  const accessBySlot = new Map<string, ClassAccessAccount>();
+  rawAccessAccounts.forEach((a) => {
+    accessBySlot.set(`${a.classId}::${a.leaderPosition}`, a);
+  });
+  const accessAccounts: ClassAccessAccount[] = Array.from(accessBySlot.values());
 
   const students: Student[] = (Array.isArray(raw.students) ? raw.students : []).map((s) => ({
     ...s,

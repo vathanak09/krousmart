@@ -1344,12 +1344,20 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     if (!guardEditableYear()) return;
     setDb((prev) => {
       if (!prev) return prev;
-      const exists = prev.accessAccounts.some((a) => a.id === account.id);
+      const withoutConflictingSlot = prev.accessAccounts.filter(
+        (a) =>
+          a.id === account.id ||
+          !(
+            a.classId === account.classId &&
+            a.leaderPosition === account.leaderPosition
+          )
+      );
+      const exists = withoutConflictingSlot.some((a) => a.id === account.id);
       return {
         ...prev,
         accessAccounts: exists
-          ? prev.accessAccounts.map((a) => (a.id === account.id ? account : a))
-          : [...prev.accessAccounts, account],
+          ? withoutConflictingSlot.map((a) => (a.id === account.id ? account : a))
+          : [...withoutConflictingSlot, account],
       };
     });
   };

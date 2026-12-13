@@ -954,7 +954,12 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
   const validLogs = db.teachingLogs.filter((l) => classIds.has(l.classId));
   const validAtt = db.attendanceRecords.filter((r) => classIds.has(r.classId));
   const validSheets = db.scoreSheets.filter((sh) => classIds.has(sh.classId));
-  const validAccounts = db.accessAccounts.filter((a) => classIds.has(a.classId));
+  const rawValidAccounts = db.accessAccounts.filter((a) => classIds.has(a.classId));
+  const dedupedAccountMap = new Map<string, ClassAccessAccount>();
+  rawValidAccounts.forEach((a) => {
+    dedupedAccountMap.set(`${a.classId}::${a.leaderPosition}`, a);
+  });
+  const validAccounts = Array.from(dedupedAccountMap.values());
   const validBehavior = db.behaviorLogs.filter((b) => classIds.has(b.classId) && studentIds.has(b.studentId));
   const validDaily = db.classDailyLogs.filter((d) => classIds.has(d.classId));
   const validPrior = db.priorTranscripts.filter((p) => studentIds.has(p.studentId));
@@ -1189,24 +1194,62 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
         })()
       : Promise.resolve(),
     validAccounts.length > 0
-      ? upsertYearRows(
-          'class_access_accounts',
-          validAccounts.map((a) => ({
-            teacher_id: userId,
-            id: a.id,
-            class_id: a.classId,
-            role: 'class_leader',
-            leader_position: a.leaderPosition,
-            display_name: a.displayName,
-            phone: a.phone || '',
-            student_id: a.studentId || '',
-            access_code: a.accessCode,
-            pin_code: a.pin,
-            active: a.active,
-            updated_at: nowIso,
-          })),
-          yearId
-        ).then((error) => assertNoSupabaseError(error, 'class_access_accounts'))
+      ? (async () => {
+          // Prevent 23505 duplicate key error on unique(teacher_id, class_id, leader_position)
+          const { data: existingRows, error: fetchAccErr } = await supabase!
+            .from('class_access_accounts')
+            .select('id, class_id, leader_position')
+            .eq('teacher_id', userId);
+          if (!fetchAccErr && Array.isArray(existingRows) && existingRows.length > 0) {
+            const targetBySlot = new Map(
+              validAccounts.map((a) => [`${a.classId}::${a.leaderPosition}`, a.id])
+            );
+            const targetById = new Map(
+              validAccounts.map((a) => [a.id, `${a.classId}::${a.leaderPosition}`])
+            );
+            const conflictIds = existingRows
+              .filter((r) => {
+                const rowId = String(r.id);
+                const slotKey = `${String(r.class_id)}::${String(r.leader_position)}`;
+                const expectedIdForSlot = targetBySlot.get(slotKey);
+                const expectedSlotForId = targetById.get(rowId);
+                return (
+                  (expectedIdForSlot && expectedIdForSlot !== rowId) ||
+                  (expectedSlotForId && expectedSlotForId !== slotKey)
+                );
+              })
+              .map((r) => String(r.id));
+
+            if (conflictIds.length > 0) {
+              const { error: delConflictErr } = await supabase!
+                .from('class_access_accounts')
+                .delete()
+                .eq('teacher_id', userId)
+                .in('id', conflictIds);
+              assertNoSupabaseError(delConflictErr, 'class_access_accounts conflict cleanup');
+            }
+          }
+
+          const accErr = await upsertYearRows(
+            'class_access_accounts',
+            validAccounts.map((a) => ({
+              teacher_id: userId,
+              id: a.id,
+              class_id: a.classId,
+              role: 'class_leader',
+              leader_position: a.leaderPosition,
+              display_name: a.displayName,
+              phone: a.phone || '',
+              student_id: a.studentId || '',
+              access_code: a.accessCode,
+              pin_code: a.pin,
+              active: a.active,
+              updated_at: nowIso,
+            })),
+            yearId
+          );
+          assertNoSupabaseError(accErr, 'class_access_accounts');
+        })()
       : Promise.resolve(),
     validBehavior.length > 0
       ? upsertYearRows(

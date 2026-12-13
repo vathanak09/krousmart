@@ -1,4 +1,4 @@
-﻿-- Krou.Smart Full Idempotent Database + RLS + Realtime + Storage Setup (001-007)
+-- Krou.Smart Full Idempotent Database + RLS + Realtime + Storage Setup (001-011)
 
 -- ==================== 001_init_homeroom_schema.sql ====================
 -- Supabase Schema Migration for Homeroom Teacher App (abmeskghlybntoioxtez)
@@ -45,12 +45,12 @@ create table if not exists public.students (
   student_code text not null default '',
   full_name_kh text not null,
   full_name_en text not null default '',
-  gender text not null default 'ážŸáŸ’ážšáž¸' check (gender in ('áž”áŸ’ážšáž»ážŸ', 'ážŸáŸ’ážšáž¸')),
+  gender text not null default 'ស្រី' check (gender in ('ប្រុស', 'ស្រី')),
   dob text not null default '',
   pob text not null default '',
   address text not null default '',
   photo_url text not null default '',
-  role text not null default 'ážŸáž·ážŸáŸ’ážŸáž’áž˜áŸ’áž˜ážáž¶',
+  role text not null default 'សិស្សធម្មតា',
   father_name text not null default '',
   father_job text not null default '',
   mother_name text not null default '',
@@ -59,7 +59,7 @@ create table if not exists public.students (
   telegram text not null default '',
   health_notes text not null default '',
   behavior_notes text not null default '',
-  status text not null default 'áž€áŸ†áž–áž»áž„ážŸáž·áž€áŸ’ážŸáž¶' check (status in ('áž€áŸ†áž–áž»áž„ážŸáž·áž€áŸ’ážŸáž¶', 'áž•áŸ’áž‘áŸážšáž…áŸáž‰', 'ážˆáž”áŸ‹ážšáŸ€áž“')),
+  status text not null default 'កំពុងសិក្សា' check (status in ('កំពុងសិក្សា', 'ផ្ទេរចេញ', 'ឈប់រៀន')),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   primary key (teacher_id, id),
@@ -94,7 +94,7 @@ create table if not exists public.attendance_records (
   id text not null,
   class_id text not null,
   att_date text not null,
-  session text not null default 'áž–áŸ’ážšáž¹áž€',
+  session text not null default 'ព្រឹក',
   entries jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -159,8 +159,8 @@ create index if not exists score_sheets_teacher_class_idx on public.class_score_
 
 
 -- ==================== 002_krou_smart_multi_role.sql ====================
--- Krou.Smart v3 Schema Migration for ážœáž·áž‘áŸ’áž™áž¶áž›áŸáž™áž áŸŠáž»áž“ážŸáŸ‚áž“ážŸáŸ†áž–áŸ…áž–áž¼áž“ (Grades 7-12, 3 Roles)
--- Roles: admin, teacher (homeroom teacher), class_leader (max 3 per class: áž”áŸ’ážšáž’áž¶áž“ážáŸ’áž“áž¶áž€áŸ‹, áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¡, áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¢)
+-- Krou.Smart v3 Schema Migration for វិទ្យាល័យហ៊ុនសែនសំពៅពូន (Grades 7-12, 3 Roles)
+-- Roles: admin, teacher (homeroom teacher), class_leader (max 3 per class: ប្រធានថ្នាក់, អនុប្រធានទី១, អនុប្រធានទី២)
 -- Follows Supabase Postgres Best Practices (RLS enabled, (select auth.uid()), TO authenticated, USING + WITH CHECK, FK indexes)
 
 alter table public.classrooms
@@ -172,14 +172,14 @@ alter table public.classrooms
 
 alter table public.students
   add column if not exists bemis_code text not null default '',
-  add column if not exists nationality text not null default 'ážáŸ’áž˜áŸ‚ážš',
-  add column if not exists ethnicity text not null default 'ážáŸ’áž˜áŸ‚ážš',
-  add column if not exists social_status text not null default 'áž’áž˜áŸ’áž˜ážáž¶',
-  add column if not exists enrollment_type text not null default 'áž¡áž¾áž„ážáŸ’áž“áž¶áž€áŸ‹',
+  add column if not exists nationality text not null default 'ខ្មែរ',
+  add column if not exists ethnicity text not null default 'ខ្មែរ',
+  add column if not exists social_status text not null default 'ធម្មតា',
+  add column if not exists enrollment_type text not null default 'ឡើងថ្នាក់',
   add column if not exists previous_school text not null default '',
   add column if not exists status_date text not null default '',
   add column if not exists status_reason text not null default '',
-  add column if not exists conduct_grade text not null default 'áž›áŸ’áž¢ážŽáž¶ážŸáŸ‹';
+  add column if not exists conduct_grade text not null default 'ល្អណាស់';
 
 alter table public.attendance_records
   add column if not exists period_slot text not null default 'session',
@@ -223,13 +223,13 @@ create table if not exists public.school_teacher_accounts (
 create index if not exists school_teacher_accounts_owner_idx
   on public.school_teacher_accounts (teacher_id);
 
--- Class Leader Accounts (max 3 per class: áž”áŸ’ážšáž’áž¶áž“ážáŸ’áž“áž¶áž€áŸ‹, áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¡, áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¢)
+-- Class Leader Accounts (max 3 per class: ប្រធានថ្នាក់, អនុប្រធានទី១, អនុប្រធានទី២)
 create table if not exists public.class_access_accounts (
   teacher_id uuid not null references auth.users(id) on delete cascade,
   id text not null,
   class_id text not null,
   role text not null default 'class_leader' check (role in ('class_leader')),
-  leader_position text not null check (leader_position in ('áž”áŸ’ážšáž’áž¶áž“ážáŸ’áž“áž¶áž€áŸ‹', 'áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¡', 'áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¢')),
+  leader_position text not null check (leader_position in ('ប្រធានថ្នាក់', 'អនុប្រធានទី១', 'អនុប្រធានទី២')),
   display_name text not null,
   phone text not null default '',
   student_id text not null default '',
@@ -270,8 +270,8 @@ create table if not exists public.class_daily_logs (
   id text not null,
   class_id text not null,
   log_date text not null,
-  session text not null default 'áž–áŸ’ážšáž¹áž€',
-  cleanliness text not null default 'áž›áŸ’áž¢',
+  session text not null default 'ព្រឹក',
+  cleanliness text not null default 'ល្អ',
   duty_group text not null default '',
   teacher_presence_note text not null default '',
   discipline_note text not null default '',
@@ -300,8 +300,8 @@ create table if not exists public.student_prior_transcripts (
   grade_letter text not null default '',
   absent_permission integer not null default 0,
   absent_unexcused integer not null default 0,
-  conduct text not null default 'áž›áŸ’áž¢ážŽáž¶ážŸáŸ‹',
-  outcome text not null default 'áž¡áž¾áž„ážáŸ’áž“áž¶áž€áŸ‹',
+  conduct text not null default 'ល្អណាស់',
+  outcome text not null default 'ឡើងថ្នាក់',
   teacher_note text not null default '',
   updated_at timestamptz not null default now(),
   primary key (teacher_id, id),
@@ -403,7 +403,7 @@ alter table public.students
   add column if not exists mother_phone text not null default '',
   add column if not exists has_guardian boolean not null default false,
   add column if not exists guardian_name text not null default '',
-  add column if not exists guardian_gender text not null default 'ážŸáŸ’ážšáž¸',
+  add column if not exists guardian_gender text not null default 'ស្រី',
   add column if not exists guardian_job text not null default '',
   add column if not exists previous_grade text not null default '',
   add column if not exists other_notes text not null default '';
@@ -512,7 +512,7 @@ create policy "student_media_owner_update" on storage.objects
     and (storage.foldername(name))[1] = (select auth.uid())::text
   );
 
-  drop policy if exists "student_media_owner_delete" on storage.objects;
+drop policy if exists "student_media_owner_delete" on storage.objects;
 create policy "student_media_owner_delete" on storage.objects
   for delete to authenticated
   using (
@@ -576,4 +576,63 @@ alter table public.school_teacher_accounts
   add column if not exists photo_url text not null default '';
 
 
+-- ==================== 011_fix_khmer_check_constraints_and_defaults.sql ====================
+-- Migration 011: Repair Khmer UTF-8 literals in CHECK constraints and column DEFAULTs
+-- (Fixes mojibake constraints created from legacy SQL setup scripts, e.g. students_gender_check 23514)
 
+update public.students
+set
+  gender = case
+    when lower(trim(gender)) in ('ប្រុស', 'ប', 'm', 'male', 'boy', 'áž”áŸ’ážšáž»ážŸ') then 'ប្រុស'
+    else 'ស្រី'
+  end,
+  status = case
+    when trim(status) in ('ផ្ទេរចេញ', 'áž•áŸ’áž‘áŸ ážšáž…áŸ áž‰') then 'ផ្ទេរចេញ'
+    when trim(status) in ('ឈប់រៀន', 'ážˆáž”áŸ‹ážšáŸ€áž“') then 'ឈប់រៀន'
+    else 'កំពុងសិក្សា'
+  end
+where gender not in ('ប្រុស', 'ស្រី')
+   or status not in ('កំពុងសិក្សា', 'ផ្ទេរចេញ', 'ឈប់រៀន');
+
+update public.class_access_accounts
+set leader_position = case
+  when trim(leader_position) in ('អនុប្រធានទី១', 'áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¡') then 'អនុប្រធានទី១'
+  when trim(leader_position) in ('អនុប្រធានទី២', 'áž¢áž“áž»áž”áŸ’ážšáž’áž¶áž“áž‘áž¸áŸ¢') then 'អនុប្រធានទី២'
+  else 'ប្រធានថ្នាក់'
+end
+where leader_position not in ('ប្រធានថ្នាក់', 'អនុប្រធានទី១', 'អនុប្រធានទី២');
+
+alter table public.students drop constraint if exists students_gender_check;
+alter table public.students
+  add constraint students_gender_check check (gender in ('ប្រុស', 'ស្រី'));
+
+alter table public.students drop constraint if exists students_status_check;
+alter table public.students
+  add constraint students_status_check check (status in ('កំពុងសិក្សា', 'ផ្ទេរចេញ', 'ឈប់រៀន'));
+
+alter table public.class_access_accounts drop constraint if exists class_access_accounts_leader_position_check;
+alter table public.class_access_accounts
+  add constraint class_access_accounts_leader_position_check
+  check (leader_position in ('ប្រធានថ្នាក់', 'អនុប្រធានទី១', 'អនុប្រធានទី២'));
+
+alter table public.attendance_records
+  alter column session set default 'ព្រឹក';
+
+alter table public.class_daily_logs
+  alter column session set default 'ព្រឹក',
+  alter column cleanliness set default 'ល្អ';
+
+alter table public.student_prior_transcripts
+  alter column conduct set default 'ល្អណាស់',
+  alter column outcome set default 'ឡើងថ្នាក់';
+
+alter table public.students
+  alter column gender set default 'ស្រី',
+  alter column guardian_gender set default 'ស្រី',
+  alter column role set default 'សិស្សធម្មតា',
+  alter column status set default 'កំពុងសិក្សា',
+  alter column nationality set default 'ខ្មែរ',
+  alter column ethnicity set default 'ខ្មែរ',
+  alter column social_status set default 'ធម្មតា',
+  alter column enrollment_type set default 'ឡើងថ្នាក់',
+  alter column conduct_grade set default 'ល្អណាស់';

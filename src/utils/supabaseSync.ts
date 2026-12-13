@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase';
+import { normalizeStudentGender, normalizeStudentStatus } from './seedData';
 import {
   AppDatabase,
   Assignment,
@@ -622,7 +623,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
         bemis_code: s.bemisCode || '',
         full_name_kh: s.fullNameKh,
         full_name_en: s.fullNameEn,
-        gender: s.gender,
+        gender: normalizeStudentGender(s.gender),
         dob: s.dob,
         pob: s.pob,
         pob_province: s.pobProvince || '',
@@ -647,7 +648,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
         mother_phone: s.motherPhone || '',
         has_guardian: Boolean(s.hasGuardian),
         guardian_name: s.guardianName || '',
-        guardian_gender: s.guardianGender || 'ស្រី',
+        guardian_gender: normalizeStudentGender(s.guardianGender),
         guardian_job: s.guardianJob || '',
         guardian_phone: s.guardianPhone,
         telegram: s.telegram,
@@ -661,7 +662,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
         conduct_grade: s.conductGrade || 'ល្អណាស់',
         health_notes: s.healthNotes,
         behavior_notes: s.behaviorNotes,
-        status: s.status,
+        status: normalizeStudentStatus(s.status),
         updated_at: nowIso,
       })),
       { onConflict: 'teacher_id,id' }
@@ -675,7 +676,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
           student_code: s.studentCode,
           full_name_kh: s.fullNameKh,
           full_name_en: s.fullNameEn,
-          gender: s.gender,
+          gender: normalizeStudentGender(s.gender),
           dob: s.dob,
           pob: s.pob,
           address: s.address,
@@ -689,7 +690,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
           telegram: s.telegram,
           health_notes: s.healthNotes,
           behavior_notes: s.behaviorNotes,
-          status: s.status,
+          status: normalizeStudentStatus(s.status),
           updated_at: nowIso,
         })),
         { onConflict: 'teacher_id,id' }

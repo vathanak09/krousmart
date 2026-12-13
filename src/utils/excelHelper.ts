@@ -9,6 +9,7 @@ import {
   SCORE_PERIODS,
   SUBJECT_PRESETS,
 } from './constants';
+import { normalizeStudentGender } from './seedData';
 import {
   AgeDistributionRow,
   AnnualStudentRow,
@@ -337,9 +338,7 @@ export async function parseSchoolStudentsAndClassesFromExcel(
         return;
       }
 
-      const rawGender = readRowCell(row, ['ភេទ', 'Gender']).toLowerCase();
-      const gender: 'ប្រុស' | 'ស្រី' =
-        rawGender.includes('ប្រុស') || rawGender === 'm' || rawGender === 'male' ? 'ប្រុស' : 'ស្រី';
+      const gender = normalizeStudentGender(readRowCell(row, ['ភេទ', 'Gender']));
 
       const globalIdx = existingStudentCount + studentsToAdd.length;
       const code =
@@ -387,11 +386,7 @@ export async function parseSchoolStudentsAndClassesFromExcel(
         'លេខទូសព្ទម្តាយ',
       ]);
       const guardianName = readRowCell(row, ['ឈ្មោះអាណាព្យាបាល', 'អាណាព្យាបាល']);
-      const gGenderRaw = readRowCell(row, ['ភេទអាណាព្យាបាល']).toLowerCase();
-      const guardianGender: 'ប្រុស' | 'ស្រី' =
-        gGenderRaw.includes('ប្រុស') || gGenderRaw === 'm' || gGenderRaw === 'male'
-          ? 'ប្រុស'
-          : 'ស្រី';
+      const guardianGender = normalizeStudentGender(readRowCell(row, ['ភេទអាណាព្យាបាល']));
       const guardianJob = readRowCell(row, ['មុខរបរអាណាព្យាបាល']);
       const guardianPhone = readRowCell(row, [
         'លេខទូរស័ព្ទអាណាព្យាបាល',

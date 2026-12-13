@@ -3,8 +3,36 @@ import {
   ClassAccessAccount,
   Classroom,
   Student,
+  StudentGender,
+  StudentStatus,
   TeacherAccount,
 } from '../types';
+
+export function normalizeStudentGender(raw: unknown): StudentGender {
+  const clean = String(raw ?? '')
+    .replace(/[\s\u200B-\u200D\uFEFF]/g, '')
+    .toLowerCase();
+  if (
+    clean === 'ប្រុស' ||
+    clean.includes('ប្រុស') ||
+    clean === 'ប' ||
+    clean === 'm' ||
+    clean === 'male' ||
+    clean === 'boy'
+  ) {
+    return 'ប្រុស';
+  }
+  return 'ស្រី';
+}
+
+export function normalizeStudentStatus(raw: unknown): StudentStatus {
+  const clean = String(raw ?? '')
+    .replace(/[\s\u200B-\u200D\uFEFF]/g, '')
+    .toLowerCase();
+  if (clean.includes('ផ្ទេរ')) return 'ផ្ទេរចេញ';
+  if (clean.includes('ឈប់') || clean.includes('បោះបង់')) return 'ឈប់រៀន';
+  return 'កំពុងសិក្សា';
+}
 
 /**
  * Creates a clean, empty database ready for real school, classroom, teacher,
@@ -140,6 +168,8 @@ export function normalizeDatabase(raw: Partial<AppDatabase> | null | undefined):
 
   const students: Student[] = (Array.isArray(raw.students) ? raw.students : []).map((s) => ({
     ...s,
+    gender: normalizeStudentGender(s.gender),
+    status: normalizeStudentStatus(s.status),
     bemisCode: s.bemisCode || '',
     pobProvince: s.pobProvince || '',
     pobVillage: s.pobVillage || '',
@@ -154,7 +184,7 @@ export function normalizeDatabase(raw: Partial<AppDatabase> | null | undefined):
     motherPhone: s.motherPhone || '',
     hasGuardian: Boolean(s.hasGuardian || s.guardianName),
     guardianName: s.guardianName || '',
-    guardianGender: s.guardianGender || 'ស្រី',
+    guardianGender: normalizeStudentGender(s.guardianGender),
     guardianJob: s.guardianJob || '',
     previousGrade: s.previousGrade || '',
     otherNotes: s.otherNotes || '',

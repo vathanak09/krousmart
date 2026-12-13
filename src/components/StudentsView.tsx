@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -108,7 +108,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [displayMode, setDisplayMode] = useState<'cards' | 'table'>(() =>
     typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'table' : 'cards'
   );
-  const [selectedScopeClassId, setSelectedScopeClassId] = useState<string>('all');
+  const [selectedScopeClassId, setSelectedScopeClassId] = useState<string>('');
   const [pendingImport, setPendingImport] = useState<AnalyzedStudentImport | null>(null);
   const [importFeedback, setImportFeedback] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -144,36 +144,73 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     [db.classes]
   );
 
+  const currentTeacher = useMemo(
+    () => (isTeacher ? db.teachers.find((t) => t.id === session.accountId) : undefined),
+    [isTeacher, db.teachers, session.accountId]
+  );
+
   const allowedClasses = useMemo(() => {
     if (isAdmin) return db.classes;
     if (isPresident) {
       const targetId = session.assignedClassIds[0] || activeClass?.id;
       return db.classes.filter((c) => c.id === targetId);
     }
-    const currentTch = db.teachers.find((t) => t.id === session.accountId);
     const allowedIds = new Set<string>([
       ...session.assignedClassIds,
-      ...(currentTch?.homeroomClassId ? [currentTch.homeroomClassId] : []),
-      ...(currentTch?.teachingClassIds || []),
-      ...(currentTch?.assignedClassIds || []),
+      ...(currentTeacher?.homeroomClassId ? [currentTeacher.homeroomClassId] : []),
+      ...(currentTeacher?.teachingClassIds || []),
+      ...(currentTeacher?.assignedClassIds || []),
     ]);
     const list = db.classes.filter(
       (c) => allowedIds.has(c.id) || c.homeroomTeacherId === session.accountId
     );
     if (list.length === 0 && activeClass) return [activeClass];
-    return list;
-  }, [isAdmin, isPresident, db.classes, db.teachers, session, activeClass]);
+    const hrId = currentTeacher?.homeroomClassId;
+    if (!hrId) return list;
+    return [...list].sort((a, b) => (a.id === hrId ? -1 : b.id === hrId ? 1 : 0));
+  }, [isAdmin, isPresident, db.classes, currentTeacher, session, activeClass]);
+
+  const defaultScopeClassId = useMemo(() => {
+    if (isPresident) return allowedClasses[0]?.id || activeClass?.id || '';
+    if (
+      isTeacher &&
+      currentTeacher?.homeroomClassId &&
+      allowedClasses.some((c) => c.id === currentTeacher.homeroomClassId)
+    ) {
+      return currentTeacher.homeroomClassId;
+    }
+    if (activeClass?.id && allowedClasses.some((c) => c.id === activeClass.id)) {
+      return activeClass.id;
+    }
+    return allowedClasses[0]?.id || 'all';
+  }, [isPresident, isTeacher, currentTeacher?.homeroomClassId, allowedClasses, activeClass?.id]);
+
+  const prevAccountScopeRef = useRef(`${session.role}:${session.accountId}:${db.activeAcademicYearId}`);
+  const prevActiveClassIdRef = useRef(activeClass?.id || '');
+
+  useEffect(() => {
+    const scopeKey = `${session.role}:${session.accountId}:${db.activeAcademicYearId}`;
+    if (prevAccountScopeRef.current !== scopeKey) {
+      prevAccountScopeRef.current = scopeKey;
+      prevActiveClassIdRef.current = activeClass?.id || '';
+      setSelectedScopeClassId('');
+      return;
+    }
+    const nextActiveId = activeClass?.id || '';
+    if (nextActiveId && prevActiveClassIdRef.current !== nextActiveId) {
+      prevActiveClassIdRef.current = nextActiveId;
+      setSelectedScopeClassId(nextActiveId);
+    }
+  }, [session.role, session.accountId, db.activeAcademicYearId, activeClass?.id]);
 
   const effectiveScopeClassId = useMemo(() => {
     if (isPresident) return allowedClasses[0]?.id || activeClass?.id || '';
-    if (
-      selectedScopeClassId !== 'all' &&
-      allowedClasses.some((c) => c.id === selectedScopeClassId)
-    ) {
+    if (selectedScopeClassId === 'all') return 'all';
+    if (selectedScopeClassId && allowedClasses.some((c) => c.id === selectedScopeClassId)) {
       return selectedScopeClassId;
     }
-    return 'all';
-  }, [isPresident, allowedClasses, activeClass?.id, selectedScopeClassId]);
+    return defaultScopeClassId;
+  }, [isPresident, allowedClasses, activeClass?.id, selectedScopeClassId, defaultScopeClassId]);
 
   const scopedClassIdsSet = useMemo(
     () => new Set(allowedClasses.map((c) => c.id)),
@@ -672,23 +709,13 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         </div>
       </div>
 
-      {/* Role-Based Class Filter Pills (Admin = All Classes / Per Class; Teacher = Own Classes; Class Leader = Hidden/Locked) */}
+      {/* Role-Based Class Filter Pills (Default = Teacher Homeroom / Active Class; Never All by default) */}
       {!isPresident && allowedClasses.length > 0 && (
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 no-print">
-          <button
-            type="button"
-            onClick={() => setSelectedScopeClassId('all')}
-            className={`rounded-xl px-3 py-1.5 text-xs font-extrabold whitespace-nowrap transition shrink-0 ${
-              effectiveScopeClassId === 'all'
-                ? 'bg-indigo-700 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            {isAdmin ? 'គ្រប់ថ្នាក់ទាំងអស់' : 'គ្រប់ថ្នាក់របស់ខ្ញុំ'} ({scopedAllStudents.length})
-          </button>
           {allowedClasses.map((cls) => {
             const cnt = scopedAllStudents.filter((s) => s.classId === cls.id).length;
             const active = effectiveScopeClassId === cls.id;
+            const isHrClass = isTeacher && currentTeacher?.homeroomClassId === cls.id;
             return (
               <button
                 key={cls.id}
@@ -700,10 +727,23 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     : 'bg-white border border-slate-200 text-slate-700 hover:bg-indigo-50'
                 }`}
               >
-                {cls.name} <span className="opacity-75">({cnt})</span>
+                {isHrClass ? `⭐ ${cls.name}` : cls.name} <span className="opacity-75">({cnt})</span>
               </button>
             );
           })}
+          {allowedClasses.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setSelectedScopeClassId('all')}
+              className={`rounded-xl px-3 py-1.5 text-xs font-extrabold whitespace-nowrap transition shrink-0 ${
+                effectiveScopeClassId === 'all'
+                  ? 'bg-indigo-700 text-white shadow-xs'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {isAdmin ? 'គ្រប់ថ្នាក់ទាំងអស់' : 'គ្រប់ថ្នាក់របស់ខ្ញុំ'} ({scopedAllStudents.length})
+            </button>
+          )}
         </div>
       )}
 

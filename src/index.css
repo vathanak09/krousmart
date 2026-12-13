@@ -2,13 +2,52 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --ks-mobile-h1-font: "Moul";
+  --ks-mobile-h1-size: 17px;
+  --ks-mobile-h2-font: "Kantumruy Pro";
+  --ks-mobile-h2-size: 14px;
+  --ks-mobile-normal-font: "Kantumruy Pro";
+  --ks-mobile-normal-size: 13px;
+  --ks-mobile-normal-scale: 1;
+
+  --ks-pc-h1-font: "Moul";
+  --ks-pc-h1-size: 20px;
+  --ks-pc-h2-font: "Kantumruy Pro";
+  --ks-pc-h2-size: 15px;
+  --ks-pc-normal-font: "Kantumruy Pro";
+  --ks-pc-normal-size: 14px;
+  --ks-pc-normal-scale: 1;
+
+  --ks-active-h1-font: var(--ks-mobile-h1-font);
+  --ks-active-h1-size: var(--ks-mobile-h1-size);
+  --ks-active-h2-font: var(--ks-mobile-h2-font);
+  --ks-active-h2-size: var(--ks-mobile-h2-size);
+  --ks-active-normal-font: var(--ks-mobile-normal-font);
+  --ks-active-normal-size: var(--ks-mobile-normal-size);
+  --ks-normal-scale: var(--ks-mobile-normal-scale);
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --ks-active-h1-font: var(--ks-pc-h1-font);
+    --ks-active-h1-size: var(--ks-pc-h1-size);
+    --ks-active-h2-font: var(--ks-pc-h2-font);
+    --ks-active-h2-size: var(--ks-pc-h2-size);
+    --ks-active-normal-font: var(--ks-pc-normal-font);
+    --ks-active-normal-size: var(--ks-pc-normal-size);
+    --ks-normal-scale: var(--ks-pc-normal-scale);
+  }
+}
+
 @layer base {
   html, body {
     overflow-x: clip;
   }
 
   html {
-    font-family: "Kantumruy Pro", "Khmer OS Siemreap", "Battambang", system-ui, sans-serif;
+    font-family: var(--ks-active-normal-font, "Kantumruy Pro"), "Khmer OS Siemreap", "Battambang", system-ui, sans-serif;
+    font-size: calc(16px * var(--ks-normal-scale, 1));
     line-height: 1.65;
     -webkit-tap-highlight-color: transparent;
   }
@@ -24,12 +63,24 @@
 }
 
 .font-moul {
-  font-family: "Moul", "Khmer OS Muol Light", serif;
+  font-family: var(--ks-active-h1-font, "Moul"), "Khmer OS Muol Light", serif;
   line-height: 1.85;
 }
 
 .font-battambang {
   font-family: "Battambang", "Khmer OS Battambang", sans-serif;
+}
+
+main h1:not([data-typo-preview="true"]) {
+  font-family: var(--ks-active-h1-font, "Moul"), "Khmer OS Muol Light", serif !important;
+  font-size: var(--ks-active-h1-size, 20px) !important;
+  line-height: 1.75;
+}
+
+main h2:not([data-typo-preview="true"]) {
+  font-family: var(--ks-active-h2-font, "Kantumruy Pro"), "Battambang", sans-serif !important;
+  font-size: var(--ks-active-h2-size, 15px) !important;
+  line-height: 1.6;
 }
 
 /* Safe area padding for iOS/Android mobile bottom bar */
@@ -46,69 +97,71 @@
  *   z-70 : Toasts (.ks-toast)
  * Never use unguarded right-0/left-0 absolute popovers or z-50 modals on mobile.
  * ============================================================================ */
-.ks-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  margin: 0 !important;
-  z-index: 60;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  background-color: rgba(15, 23, 42, 0.6);
-  backdrop-filter: blur(3px);
-  padding: 0.75rem 0.5rem 0;
-  overflow: hidden;
-}
-
-.ks-picker-backdrop {
-  position: fixed;
-  inset: 0;
-  margin: 0 !important;
-  z-index: 65;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  background-color: rgba(15, 23, 42, 0.55);
-  backdrop-filter: blur(2px);
-  padding: 0.75rem 0.5rem 0;
-  overflow: hidden;
-}
-
-@media (min-width: 640px) {
-  .ks-modal-backdrop,
-  .ks-picker-backdrop {
-    align-items: center;
-    padding: 1rem;
+@layer components {
+  .ks-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    margin: 0 !important;
+    z-index: 60;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    background-color: rgba(15, 23, 42, 0.6);
+    backdrop-filter: blur(3px);
+    padding: 0.75rem 0.5rem 0;
+    overflow: hidden;
   }
-}
 
-.ks-modal-sheet {
-  width: 100%;
-  max-width: 100%;
-  max-height: 88dvh;
-  overflow-y: auto;
-  overflow-x: hidden;
-  overscroll-behavior: contain;
-  padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
-}
+  .ks-picker-backdrop {
+    position: fixed;
+    inset: 0;
+    margin: 0 !important;
+    z-index: 65;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    background-color: rgba(15, 23, 42, 0.55);
+    backdrop-filter: blur(2px);
+    padding: 0.75rem 0.5rem 0;
+    overflow: hidden;
+  }
 
-.ks-modal-card {
-  width: 100%;
-  max-width: 100%;
-  max-height: 88dvh;
-  overflow: hidden;
-  overscroll-behavior: contain;
-}
+  @media (min-width: 640px) {
+    .ks-modal-backdrop,
+    .ks-picker-backdrop {
+      align-items: center;
+      padding: 1rem;
+    }
+  }
 
-.ks-toast {
-  position: fixed;
-  top: max(0.75rem, env(safe-area-inset-top));
-  left: 0.75rem;
-  right: 0.75rem;
-  z-index: 70;
-  margin-left: auto;
-  margin-right: auto;
-  max-width: 28rem;
+  .ks-modal-sheet {
+    width: 100%;
+    max-width: 100%;
+    max-height: 88dvh;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+  }
+
+  .ks-modal-card {
+    width: 100%;
+    max-width: 100%;
+    max-height: 88dvh;
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .ks-toast {
+    position: fixed;
+    top: max(0.75rem, env(safe-area-inset-top));
+    left: 0.75rem;
+    right: 0.75rem;
+    z-index: 70;
+    margin-left: auto;
+    margin-right: auto;
+    max-width: 28rem;
+  }
 }
 
 /* Hide horizontal scrollbar on mobile pill tabs while keeping smooth swipe */
@@ -148,6 +201,10 @@ input[type="number"].no-spinner {
 
 /* Print optimization for Cambodian MoEYS A4/A5 official school reports */
 @media print {
+  html {
+    font-size: 16px !important;
+  }
+
   body {
     background: white !important;
     color: black !important;

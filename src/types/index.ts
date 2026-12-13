@@ -14,6 +14,24 @@ export type HighSchoolTrack = 'lower_sec' | 'general_10' | 'science' | 'social' 
 
 export type AttendanceMode = 'session' | 'hourly' | 'both';
 
+export type FontTargetRole = 'h1' | 'h2' | 'normal';
+
+export interface FontRoleStyle {
+  fontFamily: string;
+  fontSizePx: number;
+}
+
+export interface DeviceTypographyConfig {
+  h1: FontRoleStyle;
+  h2: FontRoleStyle;
+  normal: FontRoleStyle;
+}
+
+export interface AppTypographySettings {
+  pc: DeviceTypographyConfig;
+  mobile: DeviceTypographyConfig;
+}
+
 export interface SchoolSettings {
   schoolName: string;
   departmentName: string;
@@ -22,6 +40,7 @@ export interface SchoolSettings {
   principalName: string;
   academicYear: string;
   provinceOrCity: string;
+  typography?: AppTypographySettings;
 }
 
 export interface SubjectConfig {

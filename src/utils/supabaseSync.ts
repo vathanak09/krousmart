@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase';
+import { normalizeAppTypography } from './khmerFonts';
 import { normalizeStudentGender, normalizeStudentStatus } from './seedData';
 import {
   AppDatabase,
@@ -486,6 +487,9 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
       principalName: String(prof?.principal_name || ''),
       academicYear: String(prof?.academic_year || '២០២៦-២០២៧'),
       provinceOrCity: String(prof?.province_or_city || ''),
+      typography: normalizeAppTypography(
+        prof?.typography_settings as AppDatabase['settings']['typography']
+      ),
     },
     activeClassId,
     teachers,
@@ -527,11 +531,29 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
       academic_year: db.settings.academicYear,
       province_or_city: db.settings.provinceOrCity,
       active_class_id: db.activeClassId,
+      typography_settings: db.settings.typography || null,
       updated_at: nowIso,
     },
     { onConflict: 'teacher_id' }
   );
-  assertNoSupabaseError(profErr, 'teacher_profiles');
+  if (profErr) {
+    const { error: profV1Err } = await supabase.from('teacher_profiles').upsert(
+      {
+        teacher_id: userId,
+        school_name: db.settings.schoolName,
+        department_name: db.settings.departmentName,
+        teacher_name: db.settings.teacherName,
+        teacher_phone: db.settings.teacherPhone,
+        principal_name: db.settings.principalName,
+        academic_year: db.settings.academicYear,
+        province_or_city: db.settings.provinceOrCity,
+        active_class_id: db.activeClassId,
+        updated_at: nowIso,
+      },
+      { onConflict: 'teacher_id' }
+    );
+    assertNoSupabaseError(profV1Err, 'teacher_profiles');
+  }
 
   const classIds = new Set(db.classes.map((c) => c.id));
   if (db.classes.length > 0) {

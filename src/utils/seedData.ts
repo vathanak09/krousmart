@@ -38,6 +38,10 @@ export function normalizeStudentStatus(raw: unknown): StudentStatus {
  * Creates a clean, empty database ready for real school, classroom, teacher,
  * student, attendance, and score data (no dummy or sample records).
  */
+import {
+  DEFAULT_APP_TYPOGRAPHY,
+  normalizeAppTypography,
+} from './khmerFonts';
 export function createEmptyDatabase(): AppDatabase {
   return {
     settings: {
@@ -48,6 +52,7 @@ export function createEmptyDatabase(): AppDatabase {
       principalName: '',
       academicYear: '២០២៦-២០២៧',
       provinceOrCity: '',
+      typography: DEFAULT_APP_TYPOGRAPHY,
     },
     activeClassId: '',
     teachers: [],
@@ -222,6 +227,7 @@ export function normalizeDatabase(raw: Partial<AppDatabase> | null | undefined):
       principalName: raw.settings?.principalName || '',
       academicYear: raw.settings?.academicYear || '២០២៦-២០២៧',
       provinceOrCity: raw.settings?.provinceOrCity || '',
+      typography: normalizeAppTypography(raw.settings?.typography),
     },
     activeClassId,
     teachers,

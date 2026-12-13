@@ -16,14 +16,17 @@ import {
   FolderPlus,
   KeyRound,
   Link2,
+  Monitor,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Settings,
   ShieldCheck,
+  Smartphone,
   Star,
   Trash2,
+  Type,
   Upload,
   UserCheck,
   UserCog,
@@ -34,8 +37,10 @@ import {
 import {
   ActiveSession,
   AppDatabase,
+  AppTypographySettings,
   ClassAccessAccount,
   Classroom,
+  FontTargetRole,
   GradingScaleType,
   HighSchoolTrack,
   LeaderPosition,
@@ -52,6 +57,12 @@ import {
   TRACK_LABEL_MAP,
 } from '../utils/constants';
 import { normalizeDatabase } from '../utils/seedData';
+import {
+  DEFAULT_APP_TYPOGRAPHY,
+  ensureKhmerFontsLoaded,
+  KHMER_GOOGLE_FONTS,
+  normalizeAppTypography,
+} from '../utils/khmerFonts';
 import { processAndUploadImage } from '../utils/imageHelper';
 import {
   AnalyzedStudentImport,
@@ -111,6 +122,7 @@ export type SettingSubTab =
   | 'teachers'
   | 'classes'
   | 'subjects'
+  | 'fonts'
   | 'school';
 
 export interface SettingsSubTabRequest {
@@ -201,6 +213,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [abbrTargetClass?.id, abbrTargetClass?.subjects]);
 
   const [settingsForm, setSettingsForm] = useState<SchoolSettings>(db.settings);
+  const [galleryTarget, setGalleryTarget] = useState<{
+    device: 'pc' | 'mobile';
+    role: FontTargetRole;
+  }>({ device: 'pc', role: 'normal' });
+  const currentTypography: AppTypographySettings = useMemo(
+    () => normalizeAppTypography(db.settings.typography),
+    [db.settings.typography]
+  );
+
+  useEffect(() => {
+    if (subTab === 'fonts') {
+      ensureKhmerFontsLoaded([], true);
+    }
+  }, [subTab]);
+
+  const updateTypographyField = (
+    device: 'pc' | 'mobile',
+    role: FontTargetRole,
+    patch: { fontFamily?: string; fontSizePx?: number }
+  ) => {
+    const base = normalizeAppTypography(db.settings.typography);
+    const nextTypo: AppTypographySettings = {
+      ...base,
+      [device]: {
+        ...base[device],
+        [role]: {
+          ...base[device][role],
+          ...patch,
+        },
+      },
+    };
+    const nextSettings: SchoolSettings = { ...db.settings, typography: nextTypo };
+    setSettingsForm(nextSettings);
+    onUpdateSettings(nextSettings);
+  };
+
+  const resetTypographyDefaults = () => {
+    const nextSettings: SchoolSettings = {
+      ...db.settings,
+      typography: DEFAULT_APP_TYPOGRAPHY,
+    };
+    setSettingsForm(nextSettings);
+    onUpdateSettings(nextSettings);
+    triggerToast('បានស្ដារពុម្ពអក្សរ និងទំហំលំនាំដើមរួចរាល់!');
+  };
   const [teacherProfileForm, setTeacherProfileForm] = useState<TeacherAccount | null>(
     currentTeacher ? { ...currentTeacher } : null
   );
@@ -818,6 +875,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         >
           <BookOpen className="h-4 w-4" />
           អក្សរកាត់មុខវិជ្ជា
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab('fonts')}
+          className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold whitespace-nowrap transition shrink-0 ${
+            subTab === 'fonts'
+              ? 'bg-sky-600 text-white shadow-sm'
+              : 'bg-white border border-slate-200 text-slate-600'
+          }`}
+        >
+          <Type className="h-4 w-4" />
+          ពុម្ពអក្សរ & ទំហំ (PC/Mobile)
         </button>
 
         <button
@@ -1953,6 +2023,271 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
+      {/* ==================== TAB: KHMER GOOGLE FONTS & SIZES (PC & MOBILE SEPARATELY) ==================== */}
+      {subTab === 'fonts' && (
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-2xl bg-gradient-to-br from-sky-900 via-indigo-900 to-slate-900 p-4 sm:p-5 text-white shadow-md">
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-extrabold flex items-center gap-2">
+                <Type className="h-5 w-5 text-amber-300 shrink-0" />
+                កំណត់ពុម្ពអក្សរ និងទំហំ (PC និង Mobile ដាច់ដោយឡែក)
+              </h2>
+              <p className="text-xs text-sky-100 mt-0.5">
+                ជ្រើសពុម្ពអក្សរខ្មែរទាំង ២៧ ពី Google Fonts និងទំហំ (px) ដាច់ដោយឡែកសម្រាប់ H1, H2 និង Normal ទាំងលើកុំព្យូទ័រ (PC) និងទូរស័ព្ទ (Mobile)។
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={resetTypographyDefaults}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/15 border border-white/25 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-white/25 shrink-0"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> ស្ដារលំនាំដើម
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            {(
+              [
+                {
+                  device: 'pc' as const,
+                  title: 'កំណត់សម្រាប់ PC / កុំព្យូទ័រ (>= 1024px)',
+                  badgeCls: 'bg-indigo-100 text-indigo-800 border-indigo-200',
+                  icon: <Monitor className="h-4 w-4 text-indigo-600" />,
+                },
+                {
+                  device: 'mobile' as const,
+                  title: 'កំណត់សម្រាប់ Mobile / ទូរស័ព្ទ (< 1024px)',
+                  badgeCls: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+                  icon: <Smartphone className="h-4 w-4 text-emerald-600" />,
+                },
+              ] as const
+            ).map(({ device, title, badgeCls, icon }) => {
+              const cfg = currentTypography[device];
+              const roles: Array<{
+                role: FontTargetRole;
+                label: string;
+                minPx: number;
+                maxPx: number;
+              }> = [
+                { role: 'h1', label: 'H1 — ក្បាលទំព័រធំ (Heading 1)', minPx: 14, maxPx: 38 },
+                { role: 'h2', label: 'H2 — ក្បាលផ្នែករង (Heading 2)', minPx: 11, maxPx: 28 },
+                { role: 'normal', label: 'Normal — អក្សរធម្មតា (Body / តារាង)', minPx: 10, maxPx: 20 },
+              ];
+              return (
+                <div
+                  key={device}
+                  className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-4"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {icon}
+                      <h3 className="text-sm font-extrabold text-slate-900 truncate">{title}</h3>
+                    </div>
+                    <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-extrabold shrink-0 ${badgeCls}`}>
+                      {device === 'pc' ? 'Desktop' : 'Mobile'}
+                    </span>
+                  </div>
+
+                  <div className="space-y-3">
+                    {roles.map(({ role, label, minPx, maxPx }) => {
+                      const val = cfg[role];
+                      return (
+                        <div
+                          key={role}
+                          className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold text-slate-800">{label}</span>
+                            <span className="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-mono font-extrabold text-indigo-700">
+                              {val.fontSizePx}px
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                            <div className="sm:col-span-7 min-w-0">
+                              <AppSelect
+                                value={val.fontFamily}
+                                onChange={(fam) => {
+                                  updateTypographyField(device, role, { fontFamily: fam });
+                                  triggerToast(`បានប្ដូរ ${device.toUpperCase()} ${role.toUpperCase()} → ${fam}`);
+                                }}
+                                title={`${title} — ${label}`}
+                                searchable
+                                options={KHMER_GOOGLE_FONTS.map((f) => ({
+                                  value: f.family,
+                                  label: f.family,
+                                  subLabel: f.labelKm,
+                                  group: f.category,
+                                }))}
+                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-900"
+                              />
+                            </div>
+                            <div className="sm:col-span-5 flex items-center gap-2 min-w-0">
+                              <input
+                                type="range"
+                                min={minPx}
+                                max={maxPx}
+                                value={val.fontSizePx}
+                                onChange={(e) =>
+                                  updateTypographyField(device, role, {
+                                    fontSizePx: Number(e.target.value),
+                                  })
+                                }
+                                className="flex-1 accent-indigo-600"
+                              />
+                              <input
+                                type="number"
+                                min={minPx}
+                                max={maxPx}
+                                value={val.fontSizePx}
+                                onChange={(e) =>
+                                  updateTypographyField(device, role, {
+                                    fontSizePx: Number(e.target.value) || minPx,
+                                  })
+                                }
+                                className="w-14 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-center text-xs font-bold"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Live Preview Card */}
+                  <div className="rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-50/70 to-white p-3.5 space-y-2">
+                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-700">
+                      មើលគំរូផ្ទាល់ ({device === 'pc' ? 'PC' : 'Mobile'})
+                    </p>
+                    <h1
+                      data-typo-preview="true"
+                      style={{
+                        fontFamily: `"${cfg.h1.fontFamily}", serif`,
+                        fontSize: `${cfg.h1.fontSizePx}px`,
+                        lineHeight: 1.75,
+                      }}
+                      className="text-slate-900"
+                    >
+                      សាលាវិទ្យាល័យ ហ៊ុនសែន សំពៅពូន (H1)
+                    </h1>
+                    <h2
+                      data-typo-preview="true"
+                      style={{
+                        fontFamily: `"${cfg.h2.fontFamily}", sans-serif`,
+                        fontSize: `${cfg.h2.fontSizePx}px`,
+                        fontWeight: 700,
+                        lineHeight: 1.6,
+                      }}
+                      className="text-indigo-900"
+                    >
+                      បញ្ជីឈ្មោះសិស្ស និងកាលវិភាគបង្រៀនប្រចាំសប្ដាហ៍ (H2)
+                    </h2>
+                    <p
+                      data-typo-preview="true"
+                      style={{
+                        fontFamily: `"${cfg.normal.fontFamily}", sans-serif`,
+                        fontSize: `${cfg.normal.fontSizePx}px`,
+                        lineHeight: 1.65,
+                      }}
+                      className="text-slate-700"
+                    >
+                      អក្សរធម្មតា (Normal)៖ ក ខ គ ឃ ង ០១២៣៤៥៦៧៨៩ — សិស្សានុសិស្សថ្នាក់ទី ១០C មានវត្តមានសរុប ៤០ នាក់។
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* All 27 Khmer Google Fonts Live Browser */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  បញ្ជីពុម្ពអក្សរខ្មែរទាំងអស់ពី Google Fonts ({KHMER_GOOGLE_FONTS.length} Fonts)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  ជ្រើសគោលដៅខាងស្ដាំ រួចចុចលើពុម្ពអក្សរណាមួយខាងក្រោមដើម្បីអនុវត្តភ្លាមៗ៖
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { device: 'pc', role: 'h1', label: 'PC H1' },
+                    { device: 'pc', role: 'h2', label: 'PC H2' },
+                    { device: 'pc', role: 'normal', label: 'PC Normal' },
+                    { device: 'mobile', role: 'h1', label: 'Mobile H1' },
+                    { device: 'mobile', role: 'h2', label: 'Mobile H2' },
+                    { device: 'mobile', role: 'normal', label: 'Mobile Normal' },
+                  ] as const
+                ).map((item) => {
+                  const active =
+                    galleryTarget.device === item.device && galleryTarget.role === item.role;
+                  return (
+                    <button
+                      key={`${item.device}_${item.role}`}
+                      type="button"
+                      onClick={() => setGalleryTarget({ device: item.device, role: item.role })}
+                      className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold transition ${
+                        active
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+              {KHMER_GOOGLE_FONTS.map((font) => {
+                const selectedFam =
+                  currentTypography[galleryTarget.device][galleryTarget.role].fontFamily;
+                const isSelected = selectedFam === font.family;
+                return (
+                  <button
+                    key={font.family}
+                    type="button"
+                    onClick={() => {
+                      updateTypographyField(galleryTarget.device, galleryTarget.role, {
+                        fontFamily: font.family,
+                      });
+                      triggerToast(
+                        `បានកំណត់ ${galleryTarget.device.toUpperCase()} ${galleryTarget.role.toUpperCase()} ជា ${font.family}`
+                      );
+                    }}
+                    className={`rounded-xl border p-3 text-left transition space-y-1.5 ${
+                      isSelected
+                        ? 'border-indigo-600 bg-indigo-50/70 ring-2 ring-indigo-200'
+                        : 'border-slate-200 bg-slate-50/50 hover:border-indigo-300 hover:bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-900 truncate">
+                        {font.family}
+                      </span>
+                      <span className="rounded-md bg-white border border-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-500 shrink-0">
+                        {font.category}
+                      </span>
+                    </div>
+                    <p
+                      data-typo-preview="true"
+                      style={{ fontFamily: `"${font.family}", sans-serif` }}
+                      className="text-base text-slate-800 truncate"
+                    >
+                      ព្រះរាជាណាចក្រកម្ពុជា ២០២៦
+                    </p>
+                    <p className="text-[10px] text-slate-500 truncate">{font.labelKm}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ==================== ADMIN TAB: SCHOOL SETTINGS & BACKUP ==================== */}
       {subTab === 'school' && isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -2183,7 +2518,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 );
               }
             }}
-            className="ks-modal-sheet max-w-md rounded-t-3xl sm:rounded-3xl bg-white p-4 sm:p-5 shadow-2xl space-y-3.5"
+            className="ks-modal-sheet max-w-lg rounded-t-3xl sm:rounded-3xl bg-white p-4 sm:p-5 shadow-2xl space-y-3.5"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
               <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2 min-w-0">

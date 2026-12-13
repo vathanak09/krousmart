@@ -61,6 +61,7 @@ import {
   normalizeDatabase,
   normalizeTeacherAccount,
 } from './utils/seedData';
+import { applyTypographyCssVariables } from './utils/khmerFonts';
 import { DashboardView } from './components/DashboardView';
 import { AttendanceSlotTarget, AttendanceView } from './components/AttendanceView';
 import { StudentsView } from './components/StudentsView';
@@ -252,6 +253,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     const normalized = normalizeDatabase(nextDb);
     lastHydratedRef.current = normalized;
     setDb(normalized);
+    applyTypographyCssVariables(normalized.settings.typography);
     try {
       localStorage.setItem(getDbStorageKey(userId), JSON.stringify(normalized));
     } catch {
@@ -259,6 +261,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
     return normalized;
   }, []);
+
+  useEffect(() => {
+    if (db?.settings?.typography) {
+      applyTypographyCssVariables(db.settings.typography);
+    }
+  }, [db?.settings?.typography]);
 
   const pushDbToCloudNow = useCallback(async (userId: string, snapshot: AppDatabase) => {
     isPushingCloudRef.current = true;
@@ -691,6 +699,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   // ==================== DATA MUTATION HANDLERS ====================
   const handleUpdateSettings = (settings: SchoolSettings) => {
+    applyTypographyCssVariables(settings.typography);
     setDb((prev) => (prev ? { ...prev, settings } : prev));
   };
 

@@ -636,3 +636,9 @@ alter table public.students
   alter column social_status set default 'ធម្មតា',
   alter column enrollment_type set default 'ឡើងថ្នាក់',
   alter column conduct_grade set default 'ល្អណាស់';
+
+
+-- ==================== 012_typography_settings.sql ====================
+-- Migration 012: Store PC & Mobile custom Khmer typography settings (H1, H2, Normal) on teacher_profiles
+alter table public.teacher_profiles
+  add column if not exists typography_settings jsonb;

@@ -7,14 +7,14 @@ import { uploadFileToSupabaseStorage } from './supabaseSync';
  */
 export async function processAndUploadImage(
   fileOrDataUrl: File | string,
-  options: { squareCrop?: boolean; maxSize?: number } = { squareCrop: true, maxSize: 380 }
+  options: { squareCrop?: boolean; maxSize?: number } = { squareCrop: true, maxSize: 320 }
 ): Promise<string> {
   const rawDataUrl =
     typeof fileOrDataUrl === 'string' ? fileOrDataUrl : await readFileAsDataUrl(fileOrDataUrl);
 
   const optimizedDataUrl = await resizeImageDataUrl(
     rawDataUrl,
-    options.maxSize ?? 380,
+    options.maxSize ?? 320,
     options.squareCrop ?? true
   );
 
@@ -86,7 +86,7 @@ function resizeImageDataUrl(
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       }
 
-      resolve(canvas.toDataURL('image/jpeg', 0.88));
+      resolve(canvas.toDataURL('image/jpeg', 0.8));
     };
     img.onerror = () => resolve(dataUrl);
     img.src = dataUrl;

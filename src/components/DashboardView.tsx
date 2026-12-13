@@ -32,6 +32,7 @@ import {
 import {
   DAYS_OF_WEEK_KH,
   getStudentPrimaryContactPhone,
+  resolveStudentAvatarUrl,
   SCORE_PERIODS,
   TRACK_LABEL_MAP,
 } from '../utils/constants';
@@ -728,7 +729,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <img
-                      src={item.student.photoUrl}
+                      src={resolveStudentAvatarUrl(item.student.photoUrl, item.student.fullNameKh, item.student.gender)}
                       alt={item.student.fullNameKh}
                       className="h-9 w-9 rounded-xl object-cover shrink-0"
                     />
@@ -794,7 +795,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       {r.rank}
                     </span>
                     <img
-                      src={r.student.photoUrl}
+                      src={resolveStudentAvatarUrl(r.student.photoUrl, r.student.fullNameKh, r.student.gender, r.rank)}
                       alt={r.student.fullNameKh}
                       className="h-8 w-8 rounded-lg object-cover shrink-0"
                     />

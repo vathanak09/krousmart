@@ -465,7 +465,7 @@ begin
     end if;
 
     -- 3. Set REPLICA IDENTITY FULL for complete Realtime INSERT/UPDATE/DELETE payloads
-    execute format('alter table public.%I replica identity full', tbl);
+    execute format('alter table public.%I replica identity default', tbl);
 
     -- 4. Add table to supabase_realtime publication idempotently
     if not exists (
@@ -800,6 +800,49 @@ begin
       tbl
     );
   end loop;
+end $$;
+
+-- ==================== 014_reduce_egress_realtime_and_avatars.sql ====================
+-- Switch Realtime tables to REPLICA IDENTITY DEFAULT & clean bloated inline SVG data URLs from photo_url
+do $$
+declare
+  tbl text;
+  rt_tables text[] := array[
+    'teacher_profiles',
+    'school_academic_years',
+    'classrooms',
+    'students',
+    'teaching_logs',
+    'attendance_records',
+    'assignments',
+    'assignment_submissions',
+    'class_score_sheets',
+    'school_teacher_accounts',
+    'class_access_accounts',
+    'behavior_logs',
+    'class_daily_logs',
+    'student_prior_transcripts',
+    'homeroom_narrative_reports'
+  ];
+begin
+  foreach tbl in array rt_tables
+  loop
+    if to_regclass('public.' || tbl) is not null then
+      execute format('alter table public.%I replica identity default', tbl);
+    end if;
+  end loop;
+
+  if to_regclass('public.students') is not null then
+    update public.students
+       set photo_url = ''
+     where photo_url like 'data:image/svg+xml%';
+  end if;
+
+  if to_regclass('public.school_teacher_accounts') is not null then
+    update public.school_teacher_accounts
+       set photo_url = ''
+     where photo_url like 'data:image/svg+xml%';
+  end if;
 end $$;
 
 notify pgrst, 'reload schema';

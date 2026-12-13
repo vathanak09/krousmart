@@ -20,7 +20,7 @@ import {
   Classroom,
   SubmissionStatus,
 } from '../types';
-import { ASSIGNMENT_CATEGORY_MAP, SCORE_PERIODS } from '../utils/constants';
+import { ASSIGNMENT_CATEGORY_MAP, resolveStudentAvatarUrl, SCORE_PERIODS } from '../utils/constants';
 import { computeAssignmentSubjectScores } from '../utils/grading';
 import { uploadAttachmentFile } from '../utils/imageHelper';
 import { AppDatePicker, AppSelect } from './ui/SystemControls';
@@ -629,7 +629,7 @@ export const AssignmentsView: React.FC<AssignmentsViewProps> = ({
                           <td className="px-4 py-2.5">
                             <div className="flex items-center gap-2.5">
                               <img
-                                src={stu.photoUrl}
+                                src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender)}
                                 alt={stu.fullNameKh}
                                 className="h-8 w-8 rounded-full object-cover"
                               />

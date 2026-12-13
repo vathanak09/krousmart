@@ -763,13 +763,27 @@ const AVATAR_PALETTES = [
   ['#c2410c', '#ffedd5'],
 ];
 
-export function generateAvatarSvgDataUrl(name: string, gender: 'ប្រុស' | 'ស្រី', indexSeed = 0): string {
-  const palette = AVATAR_PALETTES[indexSeed % AVATAR_PALETTES.length];
-  const primary = palette[0];
-  const bg = palette[1];
+const AVATAR_SVG_CACHE = new Map<string, string>();
+
+export function sanitizeStoredPhotoUrl(photoUrl?: string | null): string {
+  if (typeof photoUrl !== 'string') return '';
+  const trimmed = photoUrl.trim();
+  if (!trimmed || trimmed.startsWith('data:image/svg+xml')) return '';
+  return trimmed;
+}
+
+export function generateAvatarSvgDataUrl(name: string, gender: 'ប្រុស' | 'ស្រី', indexSeed: number | null = 0): string {
+  const paletteIdx = Math.abs(indexSeed ?? 0) % AVATAR_PALETTES.length;
   const cleanParts = name.trim().split(/\s+/);
   const lastPart = cleanParts[cleanParts.length - 1] || name || 'ស';
   const firstChar = Array.from(lastPart)[0] || 'ស';
+  const cacheKey = `${firstChar}|${gender}|${paletteIdx}`;
+  const cached = AVATAR_SVG_CACHE.get(cacheKey);
+  if (cached) return cached;
+
+  const palette = AVATAR_PALETTES[paletteIdx];
+  const primary = palette[0];
+  const bg = palette[1];
   const hairPath =
     gender === 'ស្រី'
       ? `<path d="M36 48 C36 26, 84 26, 84 48 C88 64, 86 82, 80 88 C78 72, 78 62, 76 54 C68 46, 52 46, 44 54 C42 62, 42 72, 40 88 C34 82, 32 64, 36 48 Z" fill="#1e293b"/>`
@@ -785,5 +799,20 @@ export function generateAvatarSvgDataUrl(name: string, gender: 'ប្រុស'
     <text x="96" y="29" text-anchor="middle" font-size="13" font-family="sans-serif" font-weight="bold" fill="#ffffff">${firstChar}</text>
   </svg>`;
 
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  const url = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  if (AVATAR_SVG_CACHE.size >= 500) {
+    AVATAR_SVG_CACHE.clear();
+  }
+  AVATAR_SVG_CACHE.set(cacheKey, url);
+  return url;
+}
+
+export function resolveStudentAvatarUrl(
+  photoUrl: string | undefined | null,
+  name: string,
+  gender: 'ប្រុស' | 'ស្រី',
+  indexSeed: number | null = 0
+): string {
+  const real = sanitizeStoredPhotoUrl(photoUrl);
+  return real || generateAvatarSvgDataUrl(name, gender, indexSeed ?? 0);
 }

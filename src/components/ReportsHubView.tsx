@@ -36,6 +36,7 @@ import {
   formatIsoDobToDmy,
   generateSmartTeacherComment,
   getScaleMaxNumber,
+  resolveStudentAvatarUrl,
   SCORE_PERIODS,
   SOCIAL_STATUS_OPTIONS,
   TRACK_LABEL_MAP,
@@ -542,7 +543,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                   {/* Student Info Strip */}
                   <div className="flex items-center gap-4 rounded-2xl border border-indigo-100 bg-indigo-50/40 p-3.5 mb-4">
                     <img
-                      src={res.student.photoUrl}
+                      src={resolveStudentAvatarUrl(res.student.photoUrl, res.student.fullNameKh, res.student.gender, res.rank)}
                       alt={res.student.fullNameKh}
                       className="h-16 w-16 rounded-xl object-cover border-2 border-white shadow-xs shrink-0"
                     />
@@ -824,7 +825,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                   </h3>
                   <div className="flex flex-col sm:flex-row gap-4 items-start">
                     <img
-                      src={stu.photoUrl}
+                      src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender)}
                       alt={stu.fullNameKh}
                       className="h-28 w-24 rounded-xl object-cover border-2 border-slate-200 shrink-0"
                     />
@@ -1679,7 +1680,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                         លេខ {item.rank}
                       </div>
                       <img
-                        src={item.student.photoUrl}
+                        src={resolveStudentAvatarUrl(item.student.photoUrl, item.student.fullNameKh, item.student.gender, item.rank)}
                         alt={item.student.fullNameKh}
                         className="h-12 w-12 rounded-xl object-cover border-2 border-amber-300/60 shrink-0"
                       />
@@ -1739,7 +1740,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
 
                   <div className="flex flex-col items-center gap-2">
                     <img
-                      src={target.student.photoUrl}
+                      src={resolveStudentAvatarUrl(target.student.photoUrl, target.student.fullNameKh, target.student.gender, target.rank)}
                       alt={target.student.fullNameKh}
                       className="h-20 w-20 rounded-2xl object-cover border-4 border-amber-400 shadow-md"
                     />

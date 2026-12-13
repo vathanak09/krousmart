@@ -3,8 +3,8 @@ import { Classroom, SchoolSettings, Student, StudentExamMeta } from '../types';
 import {
   composeKhmerLocation,
   formatIsoDobToDmy,
-  generateAvatarSvgDataUrl,
   parseFlexibleDobToIso,
+  sanitizeStoredPhotoUrl,
   SCHOOL_CANONICAL_SUBJECTS,
   SCORE_PERIODS,
   SUBJECT_PRESETS,
@@ -295,15 +295,14 @@ function computeStudentDiffs(
 }
 
 export function mergeStudentForUpdate(existing: Student, incoming: Student): Student {
-  const keepExistingRealPhoto =
-    Boolean(existing.photoUrl) && !existing.photoUrl.startsWith('data:image/svg+xml');
+  const existingPhoto = sanitizeStoredPhotoUrl(existing.photoUrl);
   return {
     ...existing,
     ...incoming,
     id: existing.id,
     bemisCode: incoming.bemisCode || existing.bemisCode || '',
     fullNameEn: incoming.fullNameEn || existing.fullNameEn || '',
-    photoUrl: keepExistingRealPhoto ? existing.photoUrl : incoming.photoUrl,
+    photoUrl: existingPhoto || sanitizeStoredPhotoUrl(incoming.photoUrl),
     status: existing.status || 'កំពុងសិក្សា',
     conductGrade: existing.conductGrade || incoming.conductGrade || 'ល្អណាស់',
     healthNotes: existing.healthNotes || incoming.healthNotes || '',
@@ -527,7 +526,7 @@ export async function analyzeSchoolStudentExcelImport(
         studentPhone: readRowCell(row, ['លេខទូរស័ព្ទសិស្ស', 'លេខទូសព្ទសិស្ស']),
         nationality: 'ខ្មែរ',
         ethnicity: 'ខ្មែរ',
-        photoUrl: generateAvatarSvgDataUrl(nameKh, gender, globalIdx),
+        photoUrl: '',
         role,
         fatherName: readRowCell(row, ['ឈ្មោះឪពុក', 'Father']),
         fatherJob: readRowCell(row, ['មុខរបរឪពុក']),

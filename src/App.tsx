@@ -51,9 +51,12 @@ import {
 } from './utils/routes';
 import { ProtectedRoute, RoleRoute } from './components/auth/ProtectedRoute';
 import {
+  applyCloudRealtimeEvents,
+  CloudRealtimeEvent,
   CloudRealtimeStatus,
   fetchCloudDatabase,
   subscribeToCloudRealtime,
+  switchActiveCloudAcademicYear,
   syncDatabaseToCloud,
 } from './utils/supabaseSync';
 import {
@@ -82,7 +85,6 @@ import {
   NewYearCopyMode,
   normalizeAcademicYearId,
 } from './utils/academicYear';
-import { switchActiveCloudAcademicYear } from './utils/supabaseSync';
 
 const LOCAL_STORAGE_KEY = 'krou_smart_db_v5';
 const SESSION_STORAGE_KEY = 'krou_smart_session_v5';
@@ -118,6 +120,28 @@ const getPendingSyncKey = (userId?: string | null, yearId?: string | null) =>
       ? `krou_smart_pending_sync_${userId}_y_${yearId}`
       : `krou_smart_pending_sync_${userId}`
     : '';
+
+function hasNonUiDatabaseChange(a: AppDatabase | null, b: AppDatabase): boolean {
+  if (!a) return true;
+  return (
+    a.activeAcademicYearId !== b.activeAcademicYearId ||
+    a.academicYears !== b.academicYears ||
+    a.settings !== b.settings ||
+    a.teachers !== b.teachers ||
+    a.classes !== b.classes ||
+    a.students !== b.students ||
+    a.teachingLogs !== b.teachingLogs ||
+    a.attendanceRecords !== b.attendanceRecords ||
+    a.assignments !== b.assignments ||
+    a.submissions !== b.submissions ||
+    a.scoreSheets !== b.scoreSheets ||
+    a.accessAccounts !== b.accessAccounts ||
+    a.behaviorLogs !== b.behaviorLogs ||
+    a.classDailyLogs !== b.classDailyLogs ||
+    a.priorTranscripts !== b.priorTranscripts ||
+    a.homeroomReports !== b.homeroomReports
+  );
+}
 
 interface WorkspaceProps {
   currentPath: AppRoutePath;
@@ -308,10 +332,11 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const [realtimeToastMsg, setRealtimeToastMsg] = useState('');
 
   const lastHydratedRef = useRef<AppDatabase | null>(null);
+  const lastCloudBasisRef = useRef<AppDatabase | null>(null);
   const pendingCloudSnapshotRef = useRef<AppDatabase | null>(null);
+  const pendingRealtimeEventsRef = useRef<CloudRealtimeEvent[]>([]);
   const isPushingCloudRef = useRef(false);
   const hydratedUserIdRef = useRef<string | null>(null);
-  const lastCloudPushAtRef = useRef(0);
   const rtPullTimerRef = useRef<number | null>(null);
   const dbRef = useRef<AppDatabase | null>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -335,6 +360,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const applyHydratedDb = useCallback((nextDb: AppDatabase, userId?: string | null) => {
     const normalized = normalizeDatabase(nextDb);
     lastHydratedRef.current = normalized;
+    lastCloudBasisRef.current = normalized;
     setDb(normalized);
     applyTypographyCssVariables(normalized.settings.typography);
     setSavedActiveYearId(userId, normalized.activeAcademicYearId);
@@ -356,35 +382,37 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
   }, [db?.settings?.typography]);
 
-  const pushDbToCloudNow = useCallback(async (userId: string, snapshot: AppDatabase) => {
-    isPushingCloudRef.current = true;
-    setCloudSyncing(true);
-    setSaveStatus('saving');
-    try {
-      await syncDatabaseToCloud(userId, snapshot);
-      lastCloudPushAtRef.current = Date.now();
-      pendingCloudSnapshotRef.current = null;
+  const pushDbToCloudNow = useCallback(
+    async (userId: string, snapshot: AppDatabase, options?: { forceFull?: boolean }) => {
+      isPushingCloudRef.current = true;
+      setCloudSyncing(true);
+      setSaveStatus('saving');
       try {
-        const pendingYearKey = getPendingSyncKey(userId, snapshot.activeAcademicYearId);
-        const pendingLegacyKey = getPendingSyncKey(userId);
-        if (pendingYearKey) localStorage.removeItem(pendingYearKey);
-        if (pendingLegacyKey) localStorage.removeItem(pendingLegacyKey);
-      } catch {
-        // ignore
+        await syncDatabaseToCloud(userId, snapshot, options);
+        pendingCloudSnapshotRef.current = null;
+        try {
+          const pendingYearKey = getPendingSyncKey(userId, snapshot.activeAcademicYearId);
+          const pendingLegacyKey = getPendingSyncKey(userId);
+          if (pendingYearKey) localStorage.removeItem(pendingYearKey);
+          if (pendingLegacyKey) localStorage.removeItem(pendingLegacyKey);
+        } catch {
+          // ignore
+        }
+        setCloudSyncError(null);
+        setSaveStatus('saved');
+        setLastRealtimeSyncAt(new Date().toISOString());
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('Supabase cloud sync error:', err);
+        setCloudSyncError(msg);
+        setSaveStatus('error');
+      } finally {
+        isPushingCloudRef.current = false;
+        setCloudSyncing(false);
       }
-      setCloudSyncError(null);
-      setSaveStatus('saved');
-      setLastRealtimeSyncAt(new Date().toISOString());
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error('Supabase cloud sync error:', err);
-      setCloudSyncError(msg);
-      setSaveStatus('error');
-    } finally {
-      isPushingCloudRef.current = false;
-      setCloudSyncing(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   // 1 & 2. Unified startup + Supabase Cloud hydration (prevents overwriting unsaved local edits on fast refresh)
   useEffect(() => {
@@ -437,9 +465,14 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         if (!active) return;
 
         if (hasPendingLocalSync && localParsed) {
-          await pushDbToCloudNow(cloudUser.id, localParsed);
+          await pushDbToCloudNow(cloudUser.id, localParsed, { forceFull: true });
         } else if (cloudDb) {
-          applyHydratedDb(cloudDb, cloudUser.id);
+          const preferredClassId = dbRef.current?.activeClassId || localParsed?.activeClassId;
+          const hydratedCloud =
+            preferredClassId && cloudDb.classes.some((c) => c.id === preferredClassId)
+              ? { ...cloudDb, activeClassId: preferredClassId }
+              : cloudDb;
+          applyHydratedDb(hydratedCloud, cloudUser.id);
           setCloudSyncError(null);
           setSaveStatus('saved');
           setLastRealtimeSyncAt(new Date().toISOString());
@@ -449,7 +482,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             localParsed.teachers.length > 0 ||
             Boolean(localParsed.settings.schoolName))
         ) {
-          await pushDbToCloudNow(cloudUser.id, localParsed);
+          await pushDbToCloudNow(cloudUser.id, localParsed, { forceFull: true });
         } else {
           setCloudSyncError(null);
           setSaveStatus('saved');
@@ -470,57 +503,68 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     };
   }, [cloudUser?.id, applyHydratedDb, pushDbToCloudNow]);
 
-  // 2b. Supabase Realtime Subscription across all tables for live multi-device sync
+  // 2b. Supabase Realtime Subscription (applies row payloads directly without full 15-table refetches)
   useEffect(() => {
     if (!cloudUser) {
       setCloudRealtimeStatus('disconnected');
+      pendingRealtimeEventsRef.current = [];
       return;
     }
     let active = true;
+
+    const flushRealtimeBatch = async () => {
+      if (!active || !dbRef.current) return;
+      const pendingYearKey = getPendingSyncKey(
+        cloudUser.id,
+        dbRef.current.activeAcademicYearId
+      );
+      const pendingLegacyKey = getPendingSyncKey(cloudUser.id);
+      if (
+        isPushingCloudRef.current ||
+        pendingCloudSnapshotRef.current ||
+        (pendingYearKey && localStorage.getItem(pendingYearKey)) ||
+        (pendingLegacyKey && localStorage.getItem(pendingLegacyKey))
+      ) {
+        rtPullTimerRef.current = window.setTimeout(() => void flushRealtimeBatch(), 1200);
+        return;
+      }
+
+      const batch = pendingRealtimeEventsRef.current.splice(0);
+      if (batch.length === 0) return;
+
+      try {
+        const { db: patchedDb, changed } = await applyCloudRealtimeEvents(
+          cloudUser.id,
+          dbRef.current,
+          batch
+        );
+        if (!active || !changed) return;
+
+        const normalized = normalizeDatabase(patchedDb);
+        const preservedActiveClassId =
+          dbRef.current.activeClassId &&
+          normalized.classes.some((c) => c.id === dbRef.current!.activeClassId)
+            ? dbRef.current.activeClassId
+            : normalized.activeClassId;
+        const merged = { ...normalized, activeClassId: preservedActiveClassId };
+        applyHydratedDb(merged, cloudUser.id);
+        setCloudSyncError(null);
+        setSaveStatus('saved');
+        setLastRealtimeSyncAt(new Date().toISOString());
+        setRealtimeToastMsg('🔄 បានទទួលទិន្នន័យថ្មីពី Supabase Real-time');
+        window.setTimeout(() => setRealtimeToastMsg(''), 2400);
+      } catch (err) {
+        console.error('Supabase Realtime patch error:', err);
+      }
+    };
+
     const unsubscribe = subscribeToCloudRealtime(
       cloudUser.id,
-      () => {
+      (event) => {
         if (!active) return;
-        const pendingYearKey = getPendingSyncKey(
-          cloudUser.id,
-          dbRef.current?.activeAcademicYearId
-        );
-        const pendingLegacyKey = getPendingSyncKey(cloudUser.id);
-        if (
-          isPushingCloudRef.current ||
-          pendingCloudSnapshotRef.current ||
-          (pendingYearKey && localStorage.getItem(pendingYearKey)) ||
-          (pendingLegacyKey && localStorage.getItem(pendingLegacyKey)) ||
-          Date.now() - lastCloudPushAtRef.current < 2200
-        ) {
-          return;
-        }
+        pendingRealtimeEventsRef.current.push(event);
         if (rtPullTimerRef.current) window.clearTimeout(rtPullTimerRef.current);
-        rtPullTimerRef.current = window.setTimeout(async () => {
-          if (!active || isPushingCloudRef.current || pendingCloudSnapshotRef.current) return;
-          try {
-            const remoteDb = await fetchCloudDatabase(
-              cloudUser.id,
-              dbRef.current?.activeAcademicYearId
-            );
-            if (!active || !remoteDb) return;
-            const normalized = normalizeDatabase(remoteDb);
-            const preservedActiveClassId =
-              dbRef.current?.activeClassId &&
-              normalized.classes.some((c) => c.id === dbRef.current!.activeClassId)
-                ? dbRef.current.activeClassId
-                : normalized.activeClassId;
-            const merged = { ...normalized, activeClassId: preservedActiveClassId };
-            applyHydratedDb(merged, cloudUser.id);
-            setCloudSyncError(null);
-            setSaveStatus('saved');
-            setLastRealtimeSyncAt(new Date().toISOString());
-            setRealtimeToastMsg('🔄 បានទទួលទិន្នន័យថ្មីពី Supabase Real-time');
-            window.setTimeout(() => setRealtimeToastMsg(''), 2400);
-          } catch (err) {
-            console.error('Supabase Realtime pull error:', err);
-          }
-        }, 650);
+        rtPullTimerRef.current = window.setTimeout(() => void flushRealtimeBatch(), 450);
       },
       (status) => {
         if (active) setCloudRealtimeStatus(status);
@@ -529,12 +573,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
     return () => {
       active = false;
+      pendingRealtimeEventsRef.current = [];
       if (rtPullTimerRef.current) window.clearTimeout(rtPullTimerRef.current);
       unsubscribe();
     };
   }, [cloudUser?.id, applyHydratedDb]);
 
-  // 3. Auto-persist locally immediately & sync straight to Supabase Database
+  // 3. Auto-persist locally immediately & diff-sync real data changes to Supabase Database
   useEffect(() => {
     if (!db || !cloudUser) return;
 
@@ -553,6 +598,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       return;
     }
 
+    if (!hasNonUiDatabaseChange(lastCloudBasisRef.current, db)) {
+      lastCloudBasisRef.current = db;
+      return;
+    }
+    lastCloudBasisRef.current = db;
+
     const pendingKey = getPendingSyncKey(cloudUser.id, db.activeAcademicYearId);
     if (pendingKey) {
       try {
@@ -568,7 +619,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       void pushDbToCloudNow(cloudUser.id, db);
-    }, 120);
+    }, 1500);
   }, [db, cloudUser, pushDbToCloudNow]);
 
   // Flush queued cloud save if user refreshes or closes tab right after clicking Save
@@ -598,7 +649,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleManualCloudSync = async () => {
     if (!cloudUser || !db) return;
-    await pushDbToCloudNow(cloudUser.id, db);
+    await pushDbToCloudNow(cloudUser.id, db, { forceFull: true });
   };
 
   const handleManualCloudPull = async () => {
@@ -966,7 +1017,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           // ignore
         }
         await switchActiveCloudAcademicYear(cloudUser.id, applied.activeAcademicYearId).catch(() => {});
-        await pushDbToCloudNow(cloudUser.id, applied);
+        await pushDbToCloudNow(cloudUser.id, applied, { forceFull: true });
       }
 
       syncSessionAfterYearChange(applied);

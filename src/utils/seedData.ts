@@ -13,6 +13,7 @@ import {
   normalizeAcademicYearId,
   toKhmerYearDigits,
 } from './academicYear';
+import { sanitizeStoredPhotoUrl } from './constants';
 
 export function normalizeStudentGender(raw: unknown): StudentGender {
   const clean = String(raw ?? '')
@@ -158,7 +159,7 @@ export function normalizeTeacherAccount(
 
   return {
     ...t,
-    photoUrl: typeof t.photoUrl === 'string' ? t.photoUrl : '',
+    photoUrl: sanitizeStoredPhotoUrl(t.photoUrl),
     hasAppAccount,
     accessCode: t.accessCode || '',
     pin: t.pin || '',
@@ -254,6 +255,7 @@ export function normalizeDatabase(raw: Partial<AppDatabase> | null | undefined):
     otherNotes: s.otherNotes || '',
     nationality: s.nationality || 'ខ្មែរ',
     ethnicity: s.ethnicity || 'ខ្មែរ',
+    photoUrl: sanitizeStoredPhotoUrl(s.photoUrl),
     socialStatus: s.socialStatus || 'ធម្មតា',
     enrollmentType: s.enrollmentType || 'ឡើងថ្នាក់',
     previousSchool: s.previousSchool || '',

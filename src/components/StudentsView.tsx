@@ -42,9 +42,10 @@ import {
   CONDUCT_GRADE_OPTIONS,
   ENROLLMENT_TYPE_OPTIONS,
   formatIsoDobToDmy,
-  generateAvatarSvgDataUrl,
   getStudentPrimaryContactPhone,
   OCCUPATION_OPTIONS,
+  resolveStudentAvatarUrl,
+  sanitizeStoredPhotoUrl,
   SCORE_PERIODS,
   SOCIAL_STATUS_OPTIONS,
 } from '../utils/constants';
@@ -406,13 +407,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const handleSaveStudentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStudent || !editingStudent.fullNameKh.trim()) return;
-    const finalPhoto =
-      editingStudent.photoUrl ||
-      generateAvatarSvgDataUrl(
-        editingStudent.fullNameKh,
-        editingStudent.gender,
-        classStudents.length
-      );
+    const finalPhoto = sanitizeStoredPhotoUrl(editingStudent.photoUrl);
 
     const composedPob = composeKhmerLocation(
       editingStudent.pobVillage,
@@ -845,7 +840,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   >
                     <div className="flex items-start gap-3">
                       <img
-                        src={stu.photoUrl}
+                        src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, idx)}
                         alt={stu.fullNameKh}
                         className="h-14 w-14 rounded-2xl object-cover border border-slate-100 shadow-xs shrink-0"
                       />
@@ -971,7 +966,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           <td className="p-2.5">
                             <div className="flex items-center gap-2 min-w-0">
                               <img
-                                src={stu.photoUrl}
+                                src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, idx)}
                                 alt={stu.fullNameKh}
                                 className="h-7 w-7 rounded-lg object-cover border border-slate-200 shrink-0"
                               />
@@ -1158,7 +1153,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       {stu ? (
                         <>
                           <img
-                            src={stu.photoUrl}
+                            src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, r * 10 + c)}
                             alt={stu.fullNameKh}
                             className="h-8 w-8 rounded-lg object-cover mb-1"
                           />
@@ -1193,7 +1188,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div className="flex items-center gap-3">
                 <img
-                  src={viewingStudent.photoUrl}
+                  src={resolveStudentAvatarUrl(viewingStudent.photoUrl, viewingStudent.fullNameKh, viewingStudent.gender)}
                   alt={viewingStudent.fullNameKh}
                   className="h-16 w-16 rounded-2xl object-cover border border-slate-200"
                 />
@@ -1556,10 +1551,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               {/* Photo Upload / Camera */}
               <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-slate-50 p-3">
                 <img
-                  src={
-                    editingStudent.photoUrl ||
-                    generateAvatarSvgDataUrl(editingStudent.fullNameKh || 'ស', editingStudent.gender)
-                  }
+                  src={resolveStudentAvatarUrl(
+                    editingStudent.photoUrl,
+                    editingStudent.fullNameKh || 'ស',
+                    editingStudent.gender
+                  )}
                   alt="preview"
                   className="h-14 w-14 rounded-2xl object-cover border border-slate-200 shrink-0"
                 />

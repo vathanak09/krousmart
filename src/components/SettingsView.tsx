@@ -669,6 +669,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (cleanedSubjects.length === 0 || !cleanedSubjects.some((s) => s.maxScore > 0)) return;
 
     const isNew = !db.classes.some((c) => c.id === editingClass.id);
+    const normalizeClassKey = (raw: string) =>
+      raw
+        .trim()
+        .replace(/[\s\u200B-\u200D\uFEFF]+/g, '')
+        .toUpperCase();
+    const targetNameKey = normalizeClassKey(editingClass.name);
+    if (isNew && targetNameKey) {
+      const existingSameName = db.classes.find(
+        (c) => normalizeClassKey(c.name) === targetNameKey
+      );
+      if (existingSameName) {
+        if (session.role === 'teacher' && currentTeacher) {
+          onSetTeacherClassRole(currentTeacher.id, existingSameName.id, newClassRoleForTeacher);
+        }
+        onSelectActiveClass(existingSameName.id);
+        setEditingClass(null);
+        triggerToast(
+          `ថ្នាក់ ${existingSameName.name} (${existingSameName.classCode}) មានស្រាប់ (${renderClassStatsCount(
+            existingSameName.id
+          )} នាក់) — បានជ្រើសភ្ជាប់ជូនរួចរាល់!`
+        );
+        return;
+      }
+    }
+
     const resolvedTeacherRole = session.role === 'teacher' ? newClassRoleForTeacher : undefined;
     const resolvedHomeroomTeacher =
       session.role === 'teacher' && resolvedTeacherRole === 'homeroom' && currentTeacher
@@ -740,6 +765,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const renderClassStatsCount = (classId: string) =>
     db.students.filter((s) => s.classId === classId && s.status === 'កំពុងសិក្សា').length;
+
+  const { duplicateGroupSummary, emptyDuplicateClasses } = useMemo(() => {
+    const normalizeClassKey = (raw: string) =>
+      raw
+        .trim()
+        .replace(/[\s\u200B-\u200D\uFEFF]+/g, '')
+        .toUpperCase();
+    const groups = new Map<string, Classroom[]>();
+    db.classes.forEach((cls) => {
+      const key = normalizeClassKey(cls.name) || cls.id;
+      const arr = groups.get(key) || [];
+      arr.push(cls);
+      groups.set(key, arr);
+    });
+
+    const summary: Array<{ name: string; totalCount: number; emptyCount: number }> = [];
+    const emptyDuplicates: Classroom[] = [];
+
+    groups.forEach((list) => {
+      if (list.length <= 1) return;
+      const ranked = [...list].sort((a, b) => {
+        const stuDiff =
+          db.students.filter((s) => s.classId === b.id).length -
+          db.students.filter((s) => s.classId === a.id).length;
+        if (stuDiff !== 0) return stuDiff;
+        const scoreDiff =
+          db.scoreSheets.filter((s) => s.classId === b.id).length -
+          db.scoreSheets.filter((s) => s.classId === a.id).length;
+        return scoreDiff;
+      });
+      const primary = ranked[0];
+      const emptyOnes = ranked.slice(1).filter(
+        (c) =>
+          c.id !== primary.id &&
+          !db.students.some((s) => s.classId === c.id) &&
+          !db.scoreSheets.some((s) => s.classId === c.id) &&
+          !db.attendanceRecords.some((a) => a.classId === c.id) &&
+          !db.teachingLogs.some((l) => l.classId === c.id) &&
+          !db.accessAccounts.some((a) => a.classId === c.id)
+      );
+      summary.push({
+        name: primary.name,
+        totalCount: list.length,
+        emptyCount: emptyOnes.length,
+      });
+      emptyDuplicates.push(...emptyOnes);
+    });
+
+    return { duplicateGroupSummary: summary, emptyDuplicateClasses: emptyDuplicates };
+  }, [
+    db.classes,
+    db.students,
+    db.scoreSheets,
+    db.attendanceRecords,
+    db.teachingLogs,
+    db.accessAccounts,
+  ]);
 
   return (
     <div className="space-y-4">
@@ -1817,6 +1899,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
+          {duplicateGroupSummary.length > 0 && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="min-w-0 text-xs text-amber-950 space-y-0.5">
+                <p className="font-extrabold">
+                  ⚠️ រកឃើញថ្នាក់រៀនមានឈ្មោះស្ទួនក្នុងប្រព័ន្ធ (មូលហេតុដែលឃើញសិស្ស 0 នាក់ពេលខ្លះ)៖{' '}
+                  {duplicateGroupSummary
+                    .map((g) => `${g.name} (${g.totalCount} ថ្នាក់${g.emptyCount > 0 ? ` • ទទេ ${g.emptyCount}` : ''})`)
+                    .join(', ')}
+                </p>
+                <p className="text-[11px] text-amber-800">
+                  ថ្នាក់ដែលមានសិស្ស 0 នាក់កើតឡើងពីការបង្កើតថ្នាក់ដដែលម្ដងទៀត — អ្នកអាចលុបថ្នាក់ទទេដែលស្ទួនចេញដោយសុវត្ថិភាព (រក្សាទុកថ្នាក់ដែលមានសិស្ស)។
+                </p>
+              </div>
+              {emptyDuplicateClasses.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `លុបថ្នាក់ទទេដែលស្ទួនចំនួន ${emptyDuplicateClasses.length} ថ្នាក់ (${emptyDuplicateClasses
+                          .map((c) => `${c.name} [${c.classCode}]`)
+                          .join(', ')}) ចេញមែនទេ? ថ្នាក់ដែលមានសិស្សនឹងត្រូវរក្សាទុកទាំងស្រុង។`
+                      )
+                    ) {
+                      emptyDuplicateClasses.forEach((c) => onDeleteClassroom(c.id));
+                      triggerToast(`បានសម្អាតថ្នាក់ទទេស្ទួន ${emptyDuplicateClasses.length} ថ្នាក់រួចរាល់!`);
+                    }
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-amber-700 shrink-0"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  សម្អាតថ្នាក់ទទេស្ទួន ({emptyDuplicateClasses.length})
+                </button>
+              )}
+            </div>
+          )}
+
           {db.classes.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-3">
               <FolderPlus className="h-8 w-8 mx-auto text-slate-300" />
@@ -2490,10 +2609,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 p-4 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y space-y-2.5 pb-[max(1rem,env(safe-area-inset-bottom))]">
-              {db.classes.map((cls) => {
+            <div className="flex-1 min-h-0 p-4 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y space-y-2.5 pb-4">
+              {[...db.classes]
+                .sort((a, b) => renderClassStatsCount(b.id) - renderClassStatsCount(a.id))
+                .map((cls) => {
                 const isHomeroom = currentTeacher.homeroomClassId === cls.id;
                 const isTeaching = (currentTeacher.teachingClassIds || []).includes(cls.id);
+                const stuCount = renderClassStatsCount(cls.id);
                 return (
                   <div
                     key={cls.id}
@@ -2506,45 +2628,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }`}
                   >
                     <div className="min-w-0">
-                      <p className="text-xs font-extrabold text-slate-900 truncate">
-                        {cls.name} ({cls.classCode})
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-xs font-extrabold text-slate-900 truncate">
+                          {cls.name} ({cls.classCode})
+                        </p>
+                        {stuCount === 0 && (
+                          <span className="rounded-md bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                            ទទេ (0 នាក់)
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[11px] text-slate-500 truncate">
-                        សិស្ស {renderClassStatsCount(cls.id)} នាក់ • គ្រូបន្ទុក៖ {cls.homeroomTeacher}
+                        សិស្ស {stuCount} នាក់ • គ្រូបន្ទុក៖ {cls.homeroomTeacher || 'មិនទាន់កំណត់'}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() =>
-                          onSetTeacherClassRole(
-                            currentTeacher.id,
-                            cls.id,
-                            isHomeroom ? 'teaching' : 'homeroom'
-                          )
-                        }
-                        className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold border ${
+                        onClick={() => {
+                          const nextRole = isHomeroom ? 'teaching' : 'homeroom';
+                          onSetTeacherClassRole(currentTeacher.id, cls.id, nextRole);
+                          triggerToast(
+                            nextRole === 'homeroom'
+                              ? `បានកំណត់ ${cls.name} ជាថ្នាក់ទទួលបន្ទុក!`
+                              : `បានប្ដូរ ${cls.name} ទៅជាថ្នាក់បង្រៀន`
+                          );
+                        }}
+                        className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold border transition active:scale-95 ${
                           isHomeroom
                             ? 'bg-amber-500 border-amber-500 text-white'
-                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                            : 'bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100'
                         }`}
                       >
                         {isHomeroom ? '⭐ កំពុងកាន់បន្ទុក ✓' : '⭐ តាំងបន្ទុក'}
                       </button>
                       <button
                         type="button"
-                        disabled={isTeaching && !canUnlinkTeacherClass}
-                        onClick={() =>
-                          onSetTeacherClassRole(
-                            currentTeacher.id,
-                            cls.id,
-                            isTeaching ? 'none' : 'teaching'
-                          )
-                        }
-                        className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold border ${
+                        onClick={() => {
+                          if (isTeaching && !canUnlinkTeacherClass) {
+                            triggerToast(
+                              'ត្រូវមានយ៉ាងហោចណាស់ ១ ថ្នាក់ — សូមចុចជ្រើសថ្នាក់ផ្សេងមុននឹងដកចេញ!'
+                            );
+                            return;
+                          }
+                          const nextRole = isTeaching ? 'none' : 'teaching';
+                          onSetTeacherClassRole(currentTeacher.id, cls.id, nextRole);
+                          triggerToast(
+                            nextRole === 'teaching'
+                              ? `បានបន្ថែម ${cls.name} ជាថ្នាក់បង្រៀន!`
+                              : `បានដក ${cls.name} ចេញពីបញ្ជីបង្រៀន`
+                          );
+                        }}
+                        className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold border transition active:scale-95 ${
                           isTeaching
                             ? 'bg-indigo-600 border-indigo-600 text-white'
-                            : 'bg-slate-50 border-slate-200 text-slate-700'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                         }`}
                       >
                         {isTeaching ? '📘 កំពុងបង្រៀន ✓' : '+ បន្ថែមបង្រៀន'}
@@ -2553,6 +2691,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 );
               })}
+            </div>
+
+            <div className="shrink-0 border-t border-slate-100 bg-slate-50 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500 truncate">
+                កំពុងជ្រើស៖ {currentTeacher.assignedClassIds.length} ថ្នាក់
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowLinkExistingModal(false)}
+                className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-indigo-700 shrink-0"
+              >
+                រួចរាល់ (បិទ)
+              </button>
             </div>
           </div>
         </div>

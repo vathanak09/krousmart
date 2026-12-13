@@ -638,6 +638,37 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     return db.teachers.find((t) => t.id === session.accountId);
   }, [db, session.role, session.accountId]);
 
+  useEffect(() => {
+    if (session.role !== 'teacher' || !currentTeacher) return;
+    const nextIds = currentTeacher.assignedClassIds || [];
+    const sameLength = nextIds.length === session.assignedClassIds.length;
+    const sameOrder = sameLength && nextIds.every((id, i) => id === session.assignedClassIds[i]);
+    if (!sameOrder || session.displayName !== currentTeacher.fullName) {
+      setSession((prev) =>
+        prev.role === 'teacher' && prev.accountId === currentTeacher.id
+          ? { ...prev, displayName: currentTeacher.fullName, assignedClassIds: nextIds }
+          : prev
+      );
+    }
+  }, [
+    session.role,
+    session.accountId,
+    session.assignedClassIds,
+    session.displayName,
+    currentTeacher,
+  ]);
+
+  const studentCountByClassId = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!db) return map;
+    db.students.forEach((s) => {
+      if (s.status === 'កំពុងសិក្សា') {
+        map.set(s.classId, (map.get(s.classId) || 0) + 1);
+      }
+    });
+    return map;
+  }, [db?.students]);
+
   const homeroomClassIdForTeacher =
     session.role === 'teacher' ? currentTeacher?.homeroomClassId || '' : '';
 
@@ -1058,8 +1089,26 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     const activeYearId = prev.activeAcademicYearId;
     let updatedTeacherName = '';
     const nextTeachers = prev.teachers.map((rawT) => {
-      if (rawT.id !== teacherId) return rawT;
       const t = normalizeTeacherAccount(rawT, validSet, activeYearId);
+      if (t.id !== teacherId) {
+        // Only one homeroom teacher per class: release homeroom badge from previous homeroom teacher if reassigned
+        if (role === 'homeroom' && t.homeroomClassId === classId) {
+          const nextTeach = Array.from(new Set([...(t.teachingClassIds || []), classId]));
+          return normalizeTeacherAccount(
+            {
+              ...t,
+              homeroomClassId: '',
+              teachingClassIds: nextTeach,
+              assignedClassIds: nextTeach,
+            },
+            validSet,
+            activeYearId,
+            true
+          );
+        }
+        return t;
+      }
+
       updatedTeacherName = t.fullName;
       let nextHr = t.homeroomClassId || '';
       let nextTeach = [...(t.teachingClassIds || [])];
@@ -1087,18 +1136,34 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           assignedClassIds: [...(nextHr ? [nextHr] : []), ...nextTeach],
         },
         validSet,
-        activeYearId
+        activeYearId,
+        true
       );
     });
 
-    const nextClasses =
-      role === 'homeroom' && updatedTeacherName
-        ? prev.classes.map((c) =>
-            c.id === classId
-              ? { ...c, homeroomTeacher: updatedTeacherName, homeroomTeacherId: teacherId }
-              : c
-          )
-        : prev.classes;
+    const nextClasses = prev.classes.map((c) => {
+      if (role === 'homeroom') {
+        if (c.id === classId && updatedTeacherName) {
+          return { ...c, homeroomTeacher: updatedTeacherName, homeroomTeacherId: teacherId };
+        }
+        if (
+          c.id !== classId &&
+          (c.homeroomTeacherId === teacherId ||
+            (!c.homeroomTeacherId && updatedTeacherName && c.homeroomTeacher === updatedTeacherName))
+        ) {
+          return { ...c, homeroomTeacher: '', homeroomTeacherId: '' };
+        }
+        return c;
+      }
+      if (
+        c.id === classId &&
+        (c.homeroomTeacherId === teacherId ||
+          (!c.homeroomTeacherId && updatedTeacherName && c.homeroomTeacher === updatedTeacherName))
+      ) {
+        return { ...c, homeroomTeacher: '', homeroomTeacherId: '' };
+      }
+      return c;
+    });
 
     const targetTeacher = nextTeachers.find((t) => t.id === teacherId);
     const nextActiveClassId =
@@ -1108,10 +1173,6 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       targetTeacher.assignedClassIds.length > 0
         ? targetTeacher.assignedClassIds[0]
         : prev.activeClassId;
-
-    if (session.role === 'teacher' && session.accountId === teacherId && targetTeacher) {
-      setSession((s) => ({ ...s, assignedClassIds: targetTeacher.assignedClassIds }));
-    }
 
     return {
       ...prev,
@@ -1161,7 +1222,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 assignedClassIds: [...(t.teachingClassIds || [])],
               },
               validSet,
-              prev.activeAcademicYearId
+              prev.activeAcademicYearId,
+              true
             );
           }
           return t;
@@ -1195,7 +1257,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             assignedClassIds: t.assignedClassIds.filter((id) => id !== classId),
           },
           validSet,
-          prev.activeAcademicYearId
+          prev.activeAcademicYearId,
+          true
         )
       );
       return {
@@ -1295,22 +1358,29 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     setDb((prev) => {
       if (!prev) return prev;
       const validSet = new Set(prev.classes.map((c) => c.id));
-      const normalized = normalizeTeacherAccount(teacher, validSet, prev.activeAcademicYearId);
+      const normalized = normalizeTeacherAccount(teacher, validSet, prev.activeAcademicYearId, true);
       const exists = prev.teachers.some((t) => t.id === normalized.id);
       const nextTeachers = exists
         ? prev.teachers.map((t) => (t.id === normalized.id ? normalized : t))
         : [...prev.teachers, normalized];
-      // Sync homeroomTeacher name ONLY onto this teacher's designated homeroom class (leave teaching classes untouched)
-      const nextClasses = prev.classes.map((c) =>
-        normalized.homeroomClassId && c.id === normalized.homeroomClassId
-          ? { ...c, homeroomTeacher: normalized.fullName, homeroomTeacherId: normalized.id }
-          : c
-      );
+      // Sync homeroomTeacher name ONLY onto this teacher's designated homeroom class and clear stale links on other classes
+      const nextClasses = prev.classes.map((c) => {
+        if (normalized.homeroomClassId && c.id === normalized.homeroomClassId) {
+          return { ...c, homeroomTeacher: normalized.fullName, homeroomTeacherId: normalized.id };
+        }
+        if (
+          c.homeroomTeacherId === normalized.id ||
+          (!c.homeroomTeacherId && c.homeroomTeacher === normalized.fullName)
+        ) {
+          return { ...c, homeroomTeacher: '', homeroomTeacherId: '' };
+        }
+        return c;
+      });
       return { ...prev, teachers: nextTeachers, classes: nextClasses };
     });
     if (session.role === 'teacher' && session.accountId === teacher.id) {
       const validSet = new Set((db?.classes || []).map((c) => c.id));
-      const normalized = normalizeTeacherAccount(teacher, validSet, db?.activeAcademicYearId);
+      const normalized = normalizeTeacherAccount(teacher, validSet, db?.activeAcademicYearId, true);
       setSession((s) => ({
         ...s,
         displayName: normalized.fullName,
@@ -1359,6 +1429,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       const existingClassIdSet = new Set(prev.classes.map((c) => c.id));
       const uniqueNewClasses = newClasses.filter((c) => !existingClassIdSet.has(c.id));
       const mergedClasses = [...prev.classes, ...uniqueNewClasses];
+      const validClassSet = new Set(mergedClasses.map((c) => c.id));
       const mergedTeachers =
         session.role === 'teacher' && newClassIds.length > 0
           ? prev.teachers.map((t) => {
@@ -1366,11 +1437,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               const nextTeach = Array.from(
                 new Set([...(t.teachingClassIds || []), ...newClassIds])
               ).filter((id) => id !== t.homeroomClassId);
-              return {
-                ...t,
-                teachingClassIds: nextTeach,
-                assignedClassIds: [...(t.homeroomClassId ? [t.homeroomClassId] : []), ...nextTeach],
-              };
+              return normalizeTeacherAccount(
+                {
+                  ...t,
+                  teachingClassIds: nextTeach,
+                  assignedClassIds: [...(t.homeroomClassId ? [t.homeroomClassId] : []), ...nextTeach],
+                },
+                validClassSet,
+                prev.activeAcademicYearId,
+                true
+              );
             })
           : prev.teachers;
       const mergedStudents = [
@@ -1766,14 +1842,15 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               options={accessibleClasses.map((c) => {
                 const isHr = session.role === 'teacher' && c.id === homeroomClassIdForTeacher;
                 const isTeach = session.role === 'teacher' && c.id !== homeroomClassIdForTeacher;
+                const stuCount = studentCountByClassId.get(c.id) || 0;
                 return {
                   value: c.id,
                   label: isHr ? `⭐ ${c.name} (បន្ទុកថ្នាក់)` : isTeach ? `📘 ${c.name} (បង្រៀន)` : `${c.name} (${c.classCode})`,
                   subLabel: isHr
-                    ? `${c.classCode} • លិខិតរដ្ឋបាល & គ្រប់មុខងារ`
+                    ? `${c.classCode} • សិស្ស ${stuCount} នាក់ • លិខិតរដ្ឋបាល & គ្រប់មុខងារ`
                     : isTeach
-                    ? `${c.classCode} • វត្តមាន សិស្ស មេរៀន`
-                    : undefined,
+                    ? `${c.classCode} • សិស្ស ${stuCount} នាក់ • វត្តមាន សិស្ស មេរៀន`
+                    : `សិស្ស ${stuCount} នាក់ • ${c.gradeLevel}`,
                   group:
                     session.role === 'teacher'
                       ? isHr
@@ -2180,14 +2257,15 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   options={accessibleClasses.map((c) => {
                     const isHr = session.role === 'teacher' && c.id === homeroomClassIdForTeacher;
                     const isTeach = session.role === 'teacher' && c.id !== homeroomClassIdForTeacher;
+                    const stuCount = studentCountByClassId.get(c.id) || 0;
                     return {
                       value: c.id,
                       label: isHr ? `⭐ ${c.name}` : isTeach ? `📘 ${c.name}` : c.name,
                       subLabel: isHr
-                        ? `${c.classCode} • ថ្នាក់ទទួលបន្ទុក (ចេញលិខិតរដ្ឋបាល)`
+                        ? `${c.classCode} • សិស្ស ${stuCount} នាក់ • ថ្នាក់ទទួលបន្ទុក`
                         : isTeach
-                        ? `${c.classCode} • ថ្នាក់បង្រៀនបន្ថែម`
-                        : c.classCode,
+                        ? `${c.classCode} • សិស្ស ${stuCount} នាក់ • ថ្នាក់បង្រៀនបន្ថែម`
+                        : `${c.classCode} • សិស្ស ${stuCount} នាក់`,
                       group:
                         session.role === 'teacher'
                           ? isHr

@@ -99,14 +99,18 @@ export function createEmptyDatabase(
 export function normalizeTeacherAccount(
   t: TeacherAccount,
   validClassIds?: Set<string>,
-  activeYearId?: string
+  activeYearId?: string,
+  preferTopLevelFields = false
 ): TeacherAccount {
   const filterValid = (id: string) => !validClassIds || validClassIds.has(id);
   const existingMap = t.yearClassAssignments && typeof t.yearClassAssignments === 'object'
     ? t.yearClassAssignments
     : undefined;
   const yearEntry =
-    activeYearId && existingMap && Object.prototype.hasOwnProperty.call(existingMap, activeYearId)
+    !preferTopLevelFields &&
+    activeYearId &&
+    existingMap &&
+    Object.prototype.hasOwnProperty.call(existingMap, activeYearId)
       ? existingMap[activeYearId]
       : undefined;
 

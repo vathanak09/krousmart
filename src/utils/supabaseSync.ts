@@ -98,21 +98,38 @@ async function fetchYearRows(
   yearId: string,
   orderCol?: string,
   ascending = true
-) {
+): Promise<{ data: Record<string, unknown>[]; error: { message: string; code?: string } | null }> {
   if (!supabase) return { data: [], error: null };
-  let q = supabase
-    .from(table)
-    .select('*')
-    .eq('teacher_id', userId)
-    .eq('academic_year_id', yearId);
-  if (orderCol) q = q.order(orderCol, { ascending });
-  const res = await q;
+  const pageSize = 1000;
+  let useYearFilter = true;
+
+  const fetchAllPages = async (filterByYear: boolean) => {
+    const allRows: Record<string, unknown>[] = [];
+    for (let page = 0; page < 50; page++) {
+      const from = page * pageSize;
+      const to = from + pageSize - 1;
+      let q = supabase!.from(table).select('*').eq('teacher_id', userId);
+      if (filterByYear) q = q.eq('academic_year_id', yearId);
+      if (orderCol) q = q.order(orderCol, { ascending });
+      // Ensure deterministic pagination when ordering column has ties
+      if (orderCol !== 'id') q = q.order('id', { ascending: true });
+      const res = await q.range(from, to);
+      if (res.error) {
+        return { data: allRows, error: res.error };
+      }
+      const batch = (res.data || []) as Record<string, unknown>[];
+      allRows.push(...batch);
+      if (batch.length < pageSize) break;
+    }
+    return { data: allRows, error: null };
+  };
+
+  const res = await fetchAllPages(useYearFilter);
   if (!res.error || !isMissingYearColumnError(res.error)) {
     return res;
   }
-  let fq = supabase.from(table).select('*').eq('teacher_id', userId);
-  if (orderCol) fq = fq.order(orderCol, { ascending });
-  return await fq;
+  useYearFilter = false;
+  return await fetchAllPages(useYearFilter);
 }
 
 async function upsertYearRows(
@@ -121,16 +138,22 @@ async function upsertYearRows(
   yearId: string
 ) {
   if (!supabase || rows.length === 0) return null;
-  const payloadWithYear = rows.map((r) => ({ ...r, academic_year_id: yearId }));
-  const { error } = await supabase
-    .from(table)
-    .upsert(payloadWithYear, { onConflict: 'teacher_id,id' });
-  if (!error) return null;
-  if (isMissingYearColumnError(error)) {
-    const fallback = await supabase.from(table).upsert(rows, { onConflict: 'teacher_id,id' });
-    return fallback.error;
+  const chunkSize = 200;
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    const payloadWithYear = chunk.map((r) => ({ ...r, academic_year_id: yearId }));
+    const { error } = await supabase
+      .from(table)
+      .upsert(payloadWithYear, { onConflict: 'teacher_id,id' });
+    if (!error) continue;
+    if (isMissingYearColumnError(error)) {
+      const fallback = await supabase.from(table).upsert(chunk, { onConflict: 'teacher_id,id' });
+      if (fallback.error) return fallback.error;
+      continue;
+    }
+    return error;
   }
-  return error;
+  return null;
 }
 
 function snapshotDatabaseCloudIds(db: Pick<

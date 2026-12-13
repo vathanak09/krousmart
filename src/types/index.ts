@@ -68,6 +68,20 @@ export interface TimetableSlot {
   teacherName: string;
 }
 
+export interface TeacherYearAssignment {
+  homeroomClassId?: string;
+  teachingClassIds?: string[];
+  assignedClassIds: string[];
+}
+
+export interface AcademicYearPack {
+  id: string; // Canonical ASCII key e.g. '2026-2027'
+  label: string; // Display label e.g. '២០២៦-២០២៧' or '2026-2027'
+  locked: boolean; // Read-Only archive flag
+  activeClassId?: string;
+  createdAt: string;
+}
+
 export interface TeacherAccount {
   id: string;
   fullName: string;
@@ -91,6 +105,8 @@ export interface TeacherAccount {
   extraHours?: number;
   /** Union of homeroomClassId + teachingClassIds for access checks */
   assignedClassIds: string[];
+  /** Per-Academic-Year preserved class assignments keyed by AcademicYearPack.id */
+  yearClassAssignments?: Record<string, TeacherYearAssignment>;
   active: boolean;
   createdAt: string;
 }
@@ -405,6 +421,8 @@ export interface ClassScoreSheet {
 }
 
 export interface AppDatabase {
+  activeAcademicYearId: string;
+  academicYears: AcademicYearPack[];
   settings: SchoolSettings;
   activeClassId: string;
   teachers: TeacherAccount[];

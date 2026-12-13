@@ -1,4 +1,5 @@
 import {
+  AcademicYearPack,
   AppDatabase,
   ClassAccessAccount,
   Classroom,
@@ -6,7 +7,12 @@ import {
   StudentGender,
   StudentStatus,
   TeacherAccount,
+  TeacherYearAssignment,
 } from '../types';
+import {
+  normalizeAcademicYearId,
+  toKhmerYearDigits,
+} from './academicYear';
 
 export function normalizeStudentGender(raw: unknown): StudentGender {
   const clean = String(raw ?? '')
@@ -42,15 +48,29 @@ import {
   DEFAULT_APP_TYPOGRAPHY,
   normalizeAppTypography,
 } from './khmerFonts';
-export function createEmptyDatabase(): AppDatabase {
+export function createEmptyDatabase(
+  yearId = '2026-2027',
+  yearLabel = toKhmerYearDigits(yearId)
+): AppDatabase {
+  const cleanId = normalizeAcademicYearId(yearId);
   return {
+    activeAcademicYearId: cleanId,
+    academicYears: [
+      {
+        id: cleanId,
+        label: yearLabel || toKhmerYearDigits(cleanId),
+        locked: false,
+        activeClassId: '',
+        createdAt: new Date().toISOString(),
+      },
+    ],
     settings: {
       schoolName: '',
       departmentName: '',
       teacherName: '',
       teacherPhone: '',
       principalName: '',
-      academicYear: '២០២៦-២០២៧',
+      academicYear: yearLabel || toKhmerYearDigits(cleanId),
       provinceOrCity: '',
       typography: DEFAULT_APP_TYPOGRAPHY,
     },
@@ -73,20 +93,34 @@ export function createEmptyDatabase(): AppDatabase {
 
 /**
  * Normalizes a TeacherAccount so `homeroomClassId` (1 homeroom class for admin docs)
- * and `teachingClassIds` (additional teaching classes) stay consistent with `assignedClassIds`.
+ * and `teachingClassIds` (additional teaching classes) stay consistent with `assignedClassIds`
+ * for the active academic year while preserving assignments for all other academic years.
  */
 export function normalizeTeacherAccount(
   t: TeacherAccount,
-  validClassIds?: Set<string>
+  validClassIds?: Set<string>,
+  activeYearId?: string
 ): TeacherAccount {
   const filterValid = (id: string) => !validClassIds || validClassIds.has(id);
-  const rawAssigned = Array.isArray(t.assignedClassIds) ? t.assignedClassIds.filter(filterValid) : [];
-  const hasExplicitHomeroom = typeof t.homeroomClassId === 'string';
-  const candidateHomeroom = hasExplicitHomeroom ? t.homeroomClassId!.trim() : rawAssigned[0] || '';
+  const existingMap = t.yearClassAssignments && typeof t.yearClassAssignments === 'object'
+    ? t.yearClassAssignments
+    : undefined;
+  const yearEntry =
+    activeYearId && existingMap && Object.prototype.hasOwnProperty.call(existingMap, activeYearId)
+      ? existingMap[activeYearId]
+      : undefined;
+
+  const sourceHomeroom = yearEntry ? yearEntry.homeroomClassId : t.homeroomClassId;
+  const sourceTeaching = yearEntry ? yearEntry.teachingClassIds : t.teachingClassIds;
+  const sourceAssigned = yearEntry ? yearEntry.assignedClassIds : t.assignedClassIds;
+
+  const rawAssigned = Array.isArray(sourceAssigned) ? sourceAssigned.filter(filterValid) : [];
+  const hasExplicitHomeroom = typeof sourceHomeroom === 'string';
+  const candidateHomeroom = hasExplicitHomeroom ? sourceHomeroom!.trim() : rawAssigned[0] || '';
   const homeroomClassId = candidateHomeroom && filterValid(candidateHomeroom) ? candidateHomeroom : '';
 
-  const baseTeaching = Array.isArray(t.teachingClassIds)
-    ? t.teachingClassIds
+  const baseTeaching = Array.isArray(sourceTeaching)
+    ? sourceTeaching
     : hasExplicitHomeroom
     ? rawAssigned
     : rawAssigned.slice(1);
@@ -107,6 +141,17 @@ export function normalizeTeacherAccount(
     ? t.hasAppAccount!
     : Boolean((t.accessCode || '').trim() && (t.pin || '').trim());
 
+  const nextYearAssignments: Record<string, TeacherYearAssignment> = {
+    ...(existingMap || {}),
+  };
+  if (activeYearId) {
+    nextYearAssignments[activeYearId] = {
+      homeroomClassId,
+      teachingClassIds: finalTeaching,
+      assignedClassIds,
+    };
+  }
+
   return {
     ...t,
     photoUrl: typeof t.photoUrl === 'string' ? t.photoUrl : '',
@@ -119,6 +164,7 @@ export function normalizeTeacherAccount(
     scheduleCode: t.scheduleCode || '',
     extraHours: typeof t.extraHours === 'number' ? t.extraHours : 0,
     assignedClassIds,
+    yearClassAssignments: nextYearAssignments,
   };
 }
 
@@ -129,6 +175,10 @@ export function normalizeDatabase(raw: Partial<AppDatabase> | null | undefined):
   if (!raw || typeof raw !== 'object') {
     return createEmptyDatabase();
   }
+
+  const activeAcademicYearId = normalizeAcademicYearId(
+    raw.activeAcademicYearId || raw.settings?.academicYear || '2026-2027'
+  );
 
   const rawClasses = Array.isArray(raw.classes) ? raw.classes : [];
   const classes: Classroom[] = rawClasses.map((c, idx) => {
@@ -152,7 +202,7 @@ export function normalizeDatabase(raw: Partial<AppDatabase> | null | undefined):
   const validClassIdSet = new Set(classes.map((c) => c.id));
   const rawTeachers: TeacherAccount[] = Array.isArray(raw.teachers) ? raw.teachers : [];
   const teachers: TeacherAccount[] = rawTeachers.map((t) =>
-    normalizeTeacherAccount(t, validClassIdSet)
+    normalizeTeacherAccount(t, validClassIdSet, activeAcademicYearId)
   );
 
   const accessAccounts: ClassAccessAccount[] = (Array.isArray(raw.accessAccounts) ? raw.accessAccounts : [])
@@ -218,14 +268,41 @@ export function normalizeDatabase(raw: Partial<AppDatabase> | null | undefined):
       ? raw.activeClassId
       : classes[0]?.id || '';
 
+  const rawYears = Array.isArray(raw.academicYears) ? raw.academicYears : [];
+  const yearMap = new Map<string, AcademicYearPack>();
+  rawYears.forEach((y) => {
+    if (!y || !y.id) return;
+    const id = normalizeAcademicYearId(y.id);
+    yearMap.set(id, {
+      id,
+      label: String(y.label || toKhmerYearDigits(id)),
+      locked: Boolean(y.locked),
+      activeClassId: y.id === activeAcademicYearId ? activeClassId : y.activeClassId || '',
+      createdAt: y.createdAt || new Date().toISOString(),
+    });
+  });
+  if (!yearMap.has(activeAcademicYearId)) {
+    yearMap.set(activeAcademicYearId, {
+      id: activeAcademicYearId,
+      label: raw.settings?.academicYear || toKhmerYearDigits(activeAcademicYearId),
+      locked: false,
+      activeClassId,
+      createdAt: new Date().toISOString(),
+    });
+  }
+  const academicYears = Array.from(yearMap.values());
+  const activeYearPack = yearMap.get(activeAcademicYearId)!;
+
   return {
+    activeAcademicYearId,
+    academicYears,
     settings: {
       schoolName: raw.settings?.schoolName || '',
       departmentName: raw.settings?.departmentName || '',
       teacherName: raw.settings?.teacherName || '',
       teacherPhone: raw.settings?.teacherPhone || '',
       principalName: raw.settings?.principalName || '',
-      academicYear: raw.settings?.academicYear || '២០២៦-២០២៧',
+      academicYear: activeYearPack.label || raw.settings?.academicYear || toKhmerYearDigits(activeAcademicYearId),
       provinceOrCity: raw.settings?.provinceOrCity || '',
       typography: normalizeAppTypography(raw.settings?.typography),
     },

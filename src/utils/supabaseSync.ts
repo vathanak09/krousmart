@@ -1,7 +1,13 @@
 import { supabase } from '../lib/supabase';
+import { normalizeAcademicYearId, toKhmerYearDigits } from './academicYear';
 import { normalizeAppTypography } from './khmerFonts';
-import { normalizeStudentGender, normalizeStudentStatus } from './seedData';
 import {
+  normalizeStudentGender,
+  normalizeStudentStatus,
+  normalizeTeacherAccount,
+} from './seedData';
+import {
+  AcademicYearPack,
   AppDatabase,
   Assignment,
   AssignmentCategory,
@@ -36,6 +42,7 @@ export type CloudRealtimeStatus = 'disconnected' | 'connecting' | 'live' | 'erro
 
 export const REALTIME_CLOUD_TABLES = [
   'teacher_profiles',
+  'school_academic_years',
   'classrooms',
   'students',
   'teaching_logs',
@@ -51,10 +58,84 @@ export const REALTIME_CLOUD_TABLES = [
   'homeroom_narrative_reports',
 ] as const;
 
+const YEAR_SCOPED_TABLES = new Set([
+  'classrooms',
+  'students',
+  'teaching_logs',
+  'attendance_records',
+  'assignments',
+  'assignment_submissions',
+  'class_score_sheets',
+  'class_access_accounts',
+  'behavior_logs',
+  'class_daily_logs',
+  'student_prior_transcripts',
+  'homeroom_narrative_reports',
+]);
+
 const lastCloudIdsByUser = new Map<string, Record<string, Set<string>>>();
+
+function getSnapshotKey(userId: string, yearId: string): string {
+  return `${userId}::${normalizeAcademicYearId(yearId)}`;
+}
+
+function isMissingYearColumnError(error: { code?: string; message?: string } | null | undefined): boolean {
+  return Boolean(error && (error.code === '42703' || error.message?.includes('academic_year_id')));
+}
+
+function isMissingTableError(error: { code?: string; message?: string } | null | undefined): boolean {
+  return Boolean(
+    error &&
+      (error.code === '42P01' ||
+        error.code === 'PGRST205' ||
+        error.message?.includes('school_academic_years'))
+  );
+}
+
+async function fetchYearRows(
+  table: string,
+  userId: string,
+  yearId: string,
+  orderCol?: string,
+  ascending = true
+) {
+  if (!supabase) return { data: [], error: null };
+  let q = supabase
+    .from(table)
+    .select('*')
+    .eq('teacher_id', userId)
+    .eq('academic_year_id', yearId);
+  if (orderCol) q = q.order(orderCol, { ascending });
+  const res = await q;
+  if (!res.error || !isMissingYearColumnError(res.error)) {
+    return res;
+  }
+  let fq = supabase.from(table).select('*').eq('teacher_id', userId);
+  if (orderCol) fq = fq.order(orderCol, { ascending });
+  return await fq;
+}
+
+async function upsertYearRows(
+  table: string,
+  rows: Record<string, unknown>[],
+  yearId: string
+) {
+  if (!supabase || rows.length === 0) return null;
+  const payloadWithYear = rows.map((r) => ({ ...r, academic_year_id: yearId }));
+  const { error } = await supabase
+    .from(table)
+    .upsert(payloadWithYear, { onConflict: 'teacher_id,id' });
+  if (!error) return null;
+  if (isMissingYearColumnError(error)) {
+    const fallback = await supabase.from(table).upsert(rows, { onConflict: 'teacher_id,id' });
+    return fallback.error;
+  }
+  return error;
+}
 
 function snapshotDatabaseCloudIds(db: Pick<
   AppDatabase,
+  | 'academicYears'
   | 'classes'
   | 'students'
   | 'teachingLogs'
@@ -70,6 +151,7 @@ function snapshotDatabaseCloudIds(db: Pick<
   | 'homeroomReports'
 >): Record<string, Set<string>> {
   return {
+    school_academic_years: new Set(db.academicYears.map((x) => x.id)),
     classrooms: new Set(db.classes.map((x) => x.id)),
     students: new Set(db.students.map((x) => x.id)),
     teaching_logs: new Set(db.teachingLogs.map((x) => x.id)),
@@ -100,17 +182,36 @@ function assertNoSupabaseError(
  */
 async function deleteRemovedCloudRows(
   userId: string,
+  yearId: string,
   currentSnapshots: Record<string, Set<string>>
 ): Promise<void> {
   if (!supabase) return;
-  const prevSnapshots = lastCloudIdsByUser.get(userId);
+  const prevSnapshots = lastCloudIdsByUser.get(getSnapshotKey(userId, yearId));
   if (!prevSnapshots) return;
 
   const deleteTasks = Object.entries(prevSnapshots).map(async ([table, prevIds]) => {
     const nextIds = currentSnapshots[table] || new Set<string>();
     const removed = Array.from(prevIds).filter((id) => !nextIds.has(id));
     if (removed.length === 0) return;
+
+    if (YEAR_SCOPED_TABLES.has(table)) {
+      const { error } = await supabase!
+        .from(table)
+        .delete()
+        .eq('teacher_id', userId)
+        .eq('academic_year_id', yearId)
+        .in('id', removed);
+      if (isMissingYearColumnError(error)) {
+        const fb = await supabase!.from(table).delete().eq('teacher_id', userId).in('id', removed);
+        assertNoSupabaseError(fb.error, `${table} delete`);
+        return;
+      }
+      assertNoSupabaseError(error, `${table} delete`);
+      return;
+    }
+
     const { error } = await supabase!.from(table).delete().eq('teacher_id', userId).in('id', removed);
+    if (table === 'school_academic_years' && isMissingTableError(error)) return;
     assertNoSupabaseError(error, `${table} delete`);
   });
 
@@ -170,7 +271,30 @@ export function subscribeToCloudRealtime(
   };
 }
 
-export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | null> {
+export async function switchActiveCloudAcademicYear(
+  userId: string,
+  yearId: string,
+  yearLabel?: string
+): Promise<void> {
+  if (!supabase) return;
+  const cleanId = normalizeAcademicYearId(yearId);
+  const { error } = await supabase
+    .from('teacher_profiles')
+    .update({
+      active_academic_year_id: cleanId,
+      ...(yearLabel ? { academic_year: yearLabel } : {}),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('teacher_id', userId);
+  if (error && !isMissingYearColumnError(error) && error.code !== '42703') {
+    assertNoSupabaseError(error, 'teacher_profiles active year update');
+  }
+}
+
+export async function fetchCloudDatabase(
+  userId: string,
+  requestedYearId?: string
+): Promise<AppDatabase | null> {
   if (!supabase) return null;
   const {
     data: { session },
@@ -179,8 +303,44 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
     throw new Error('សម័យចូលគណនី Supabase Auth មិនត្រឹមត្រូវ ឬផុតកំណត់។ សូមចេញហើយចូលគណនីម្ដងទៀត។');
   }
 
+  const [profileRes, yearsRes, teachersRes] = await Promise.all([
+    supabase.from('teacher_profiles').select('*').eq('teacher_id', userId).maybeSingle(),
+    supabase.from('school_academic_years').select('*').eq('teacher_id', userId).order('created_at'),
+    supabase.from('school_teacher_accounts').select('*').eq('teacher_id', userId),
+  ]);
+
+  if (profileRes.error && profileRes.error.code !== 'PGRST116') {
+    assertNoSupabaseError(profileRes.error, 'teacher_profiles');
+  }
+
+  const prof = profileRes.data;
+  const rawYearRows = !yearsRes.error && Array.isArray(yearsRes.data) ? yearsRes.data : [];
+  const academicYears: AcademicYearPack[] = rawYearRows.map((y) => ({
+    id: normalizeAcademicYearId(String(y.id || '2026-2027')),
+    label: String(y.label || toKhmerYearDigits(String(y.id || '2026-2027'))),
+    locked: Boolean(y.locked),
+    activeClassId: String(y.active_class_id || ''),
+    createdAt: String(y.created_at || ''),
+  }));
+
+  const resolvedActiveYearId = normalizeAcademicYearId(
+    requestedYearId ||
+      String(prof?.active_academic_year_id || '') ||
+      academicYears[0]?.id ||
+      String(prof?.academic_year || '2026-2027')
+  );
+
+  if (!academicYears.some((y) => y.id === resolvedActiveYearId)) {
+    academicYears.push({
+      id: resolvedActiveYearId,
+      label: String(prof?.academic_year || toKhmerYearDigits(resolvedActiveYearId)),
+      locked: false,
+      activeClassId: String(prof?.active_class_id || ''),
+      createdAt: new Date().toISOString(),
+    });
+  }
+
   const [
-    profileRes,
     classesRes,
     studentsRes,
     logsRes,
@@ -189,33 +349,29 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
     subRes,
     sheetsRes,
   ] = await Promise.all([
-    supabase.from('teacher_profiles').select('*').eq('teacher_id', userId).maybeSingle(),
-    supabase.from('classrooms').select('*').eq('teacher_id', userId).order('created_at'),
-    supabase.from('students').select('*').eq('teacher_id', userId).order('created_at'),
-    supabase.from('teaching_logs').select('*').eq('teacher_id', userId).order('taught_date', { ascending: false }),
-    supabase.from('attendance_records').select('*').eq('teacher_id', userId).order('att_date', { ascending: false }),
-    supabase.from('assignments').select('*').eq('teacher_id', userId).order('due_date', { ascending: false }),
-    supabase.from('assignment_submissions').select('*').eq('teacher_id', userId),
-    supabase.from('class_score_sheets').select('*').eq('teacher_id', userId),
+    fetchYearRows('classrooms', userId, resolvedActiveYearId, 'created_at', true),
+    fetchYearRows('students', userId, resolvedActiveYearId, 'created_at', true),
+    fetchYearRows('teaching_logs', userId, resolvedActiveYearId, 'taught_date', false),
+    fetchYearRows('attendance_records', userId, resolvedActiveYearId, 'att_date', false),
+    fetchYearRows('assignments', userId, resolvedActiveYearId, 'due_date', false),
+    fetchYearRows('assignment_submissions', userId, resolvedActiveYearId),
+    fetchYearRows('class_score_sheets', userId, resolvedActiveYearId),
   ]);
 
-  const [teachersRes, accRes, behRes, dailyRes, priorRes, hrRes] = await Promise.all([
-    supabase.from('school_teacher_accounts').select('*').eq('teacher_id', userId),
-    supabase.from('class_access_accounts').select('*').eq('teacher_id', userId),
-    supabase.from('behavior_logs').select('*').eq('teacher_id', userId).order('log_date', { ascending: false }),
-    supabase.from('class_daily_logs').select('*').eq('teacher_id', userId).order('log_date', { ascending: false }),
-    supabase.from('student_prior_transcripts').select('*').eq('teacher_id', userId),
-    supabase.from('homeroom_narrative_reports').select('*').eq('teacher_id', userId),
+  const [accRes, behRes, dailyRes, priorRes, hrRes] = await Promise.all([
+    fetchYearRows('class_access_accounts', userId, resolvedActiveYearId),
+    fetchYearRows('behavior_logs', userId, resolvedActiveYearId, 'log_date', false),
+    fetchYearRows('class_daily_logs', userId, resolvedActiveYearId, 'log_date', false),
+    fetchYearRows('student_prior_transcripts', userId, resolvedActiveYearId),
+    fetchYearRows('homeroom_narrative_reports', userId, resolvedActiveYearId),
   ]);
 
-  if (profileRes.error && profileRes.error.code !== 'PGRST116') {
-    assertNoSupabaseError(profileRes.error, 'teacher_profiles');
-  }
   assertNoSupabaseError(classesRes.error, 'classrooms');
   const classRows = classesRes.data ?? [];
   const hasAnyCloudData =
-    Boolean(profileRes.data) ||
+    Boolean(prof) ||
     classRows.length > 0 ||
+    rawYearRows.length > 0 ||
     Boolean(!teachersRes.error && teachersRes.data && teachersRes.data.length > 0);
   if (!hasAnyCloudData) {
     return null;
@@ -250,6 +406,7 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
     notes: String(row.notes || ''),
   }));
 
+  const validClassIdSet = new Set(classes.map((c) => c.id));
   const teachers: TeacherAccount[] = (!teachersRes.error && teachersRes.data ? teachersRes.data : []).map((row) => {
     const accessCode = String(row.access_code || '');
     const pin = String(row.pin_code || '');
@@ -257,7 +414,7 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
       typeof row.has_app_account === 'boolean'
         ? row.has_app_account
         : Boolean(accessCode.trim() && pin.trim());
-    return {
+    const rawTeacher: TeacherAccount = {
       id: String(row.id),
       fullName: String(row.full_name || ''),
       phone: String(row.phone || ''),
@@ -272,9 +429,14 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
       scheduleCode: String(row.schedule_code || ''),
       extraHours: typeof row.extra_hours === 'number' ? row.extra_hours : 0,
       assignedClassIds: Array.isArray(row.assigned_class_ids) ? row.assigned_class_ids : [],
+      yearClassAssignments:
+        row.year_class_assignments && typeof row.year_class_assignments === 'object'
+          ? (row.year_class_assignments as TeacherAccount['yearClassAssignments'])
+          : undefined,
       active: row.active !== false,
       createdAt: String(row.created_at || ''),
     };
+    return normalizeTeacherAccount(rawTeacher, validClassIdSet, resolvedActiveYearId);
   });
 
   const students: Student[] = (studentsRes.data || []).map((row) => ({
@@ -472,26 +634,37 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
     updatedAt: String(row.updated_at || ''),
   }));
 
-  const prof = profileRes.data;
-  const activeClassId =
-    prof?.active_class_id && classes.some((c) => c.id === prof.active_class_id)
+  const activeYearMeta = academicYears.find((y) => y.id === resolvedActiveYearId);
+  const candidateActiveClass =
+    (activeYearMeta?.activeClassId && classes.some((c) => c.id === activeYearMeta.activeClassId)
+      ? activeYearMeta.activeClassId
+      : '') ||
+    (prof?.active_class_id && classes.some((c) => c.id === prof.active_class_id)
       ? String(prof.active_class_id)
-      : classes[0]?.id || '';
+      : '') ||
+    classes[0]?.id ||
+    '';
 
   const result: AppDatabase = {
+    activeAcademicYearId: resolvedActiveYearId,
+    academicYears: academicYears.map((y) =>
+      y.id === resolvedActiveYearId ? { ...y, activeClassId: candidateActiveClass } : y
+    ),
     settings: {
       schoolName: String(prof?.school_name || ''),
       departmentName: String(prof?.department_name || ''),
       teacherName: String(prof?.teacher_name || ''),
       teacherPhone: String(prof?.teacher_phone || ''),
       principalName: String(prof?.principal_name || ''),
-      academicYear: String(prof?.academic_year || '២០២៦-២០២៧'),
+      academicYear:
+        activeYearMeta?.label ||
+        String(prof?.academic_year || toKhmerYearDigits(resolvedActiveYearId)),
       provinceOrCity: String(prof?.province_or_city || ''),
       typography: normalizeAppTypography(
         prof?.typography_settings as AppDatabase['settings']['typography']
       ),
     },
-    activeClassId,
+    activeClassId: candidateActiveClass,
     teachers,
     classes,
     students,
@@ -506,7 +679,7 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
     priorTranscripts,
     homeroomReports,
   };
-  lastCloudIdsByUser.set(userId, snapshotDatabaseCloudIds(result));
+  lastCloudIdsByUser.set(getSnapshotKey(userId, resolvedActiveYearId), snapshotDatabaseCloudIds(result));
   return result;
 }
 
@@ -519,6 +692,18 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
     throw new Error('សម័យចូលគណនី Supabase Auth បានផុតកំណត់។ សូមចេញហើយចូលគណនីម្ដងទៀត។');
   }
   const nowIso = new Date().toISOString();
+  const yearId = normalizeAcademicYearId(db.activeAcademicYearId || db.settings.academicYear);
+  const yearList: AcademicYearPack[] = (db.academicYears || []).length > 0
+    ? db.academicYears
+    : [
+        {
+          id: yearId,
+          label: db.settings.academicYear || toKhmerYearDigits(yearId),
+          locked: false,
+          activeClassId: db.activeClassId || '',
+          createdAt: nowIso,
+        },
+      ];
 
   const { error: profErr } = await supabase.from('teacher_profiles').upsert(
     {
@@ -531,6 +716,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
       academic_year: db.settings.academicYear,
       province_or_city: db.settings.provinceOrCity,
       active_class_id: db.activeClassId,
+      active_academic_year_id: yearId,
       typography_settings: db.settings.typography || null,
       updated_at: nowIso,
     },
@@ -553,6 +739,24 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
       { onConflict: 'teacher_id' }
     );
     assertNoSupabaseError(profV1Err, 'teacher_profiles');
+  }
+
+  if (yearList.length > 0) {
+    const { error: yrErr } = await supabase.from('school_academic_years').upsert(
+      yearList.map((y) => ({
+        teacher_id: userId,
+        id: y.id,
+        label: y.label,
+        locked: Boolean(y.locked),
+        active_class_id: y.id === yearId ? db.activeClassId || '' : y.activeClassId || '',
+        created_at: y.createdAt || nowIso,
+        updated_at: nowIso,
+      })),
+      { onConflict: 'teacher_id,id' }
+    );
+    if (yrErr && !isMissingTableError(yrErr)) {
+      assertNoSupabaseError(yrErr, 'school_academic_years');
+    }
   }
 
   const classIds = new Set(db.classes.map((c) => c.id));
@@ -582,7 +786,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
       notes: c.notes || '',
       updated_at: nowIso,
     }));
-    const { error } = await supabase.from('classrooms').upsert(v5Payload, { onConflict: 'teacher_id,id' });
+    const error = await upsertYearRows('classrooms', v5Payload, yearId);
     if (error) {
       const v2Payload = db.classes.map((c) => ({
         teacher_id: userId,
@@ -606,9 +810,10 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
         notes: c.notes || '',
         updated_at: nowIso,
       }));
-      const { error: v2Err } = await supabase.from('classrooms').upsert(v2Payload, { onConflict: 'teacher_id,id' });
+      const v2Err = await upsertYearRows('classrooms', v2Payload, yearId);
       if (v2Err) {
-        const { error: v1Err } = await supabase.from('classrooms').upsert(
+        const v1Err = await upsertYearRows(
+          'classrooms',
           db.classes.map((c) => ({
             teacher_id: userId,
             id: c.id,
@@ -626,7 +831,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
             notes: c.notes || '',
             updated_at: nowIso,
           })),
-          { onConflict: 'teacher_id,id' }
+          yearId
         );
         assertNoSupabaseError(v1Err, 'classrooms');
       }
@@ -636,7 +841,8 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
   const validStudents = db.students.filter((s) => classIds.has(s.classId));
   const studentIds = new Set(validStudents.map((s) => s.id));
   if (validStudents.length > 0) {
-    const { error } = await supabase.from('students').upsert(
+    const error = await upsertYearRows(
+      'students',
       validStudents.map((s) => ({
         teacher_id: userId,
         id: s.id,
@@ -687,10 +893,11 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
         status: normalizeStudentStatus(s.status),
         updated_at: nowIso,
       })),
-      { onConflict: 'teacher_id,id' }
+      yearId
     );
     if (error) {
-      const { error: stuV1Err } = await supabase.from('students').upsert(
+      const stuV1Err = await upsertYearRows(
+        'students',
         validStudents.map((s) => ({
           teacher_id: userId,
           id: s.id,
@@ -715,7 +922,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
           status: normalizeStudentStatus(s.status),
           updated_at: nowIso,
         })),
-        { onConflict: 'teacher_id,id' }
+        yearId
       );
       assertNoSupabaseError(stuV1Err, 'students');
     }
@@ -736,6 +943,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
   );
 
   const currentSnapshots = snapshotDatabaseCloudIds({
+    academicYears: yearList,
     classes: db.classes,
     students: validStudents,
     teachingLogs: validLogs,
@@ -753,73 +961,68 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
 
   const settledResults = await Promise.allSettled([
     validAssignments.length > 0
-      ? supabase
-          .from('assignments')
-          .upsert(
-            validAssignments.map((a) => ({
-              teacher_id: userId,
-              id: a.id,
-              class_id: a.classId,
-              subject_id: a.subjectId,
-              period_id: a.periodId,
-              title: a.title,
-              category: a.category,
-              description: a.description,
-              max_score: a.maxScore,
-              assigned_date: a.assignedDate,
-              due_date: a.dueDate,
-              attachment_url: a.attachmentUrl || null,
-              attachment_name: a.attachmentName || null,
-              updated_at: nowIso,
-            })),
-            { onConflict: 'teacher_id,id' }
-          )
-          .then(({ error }) => assertNoSupabaseError(error, 'assignments'))
+      ? upsertYearRows(
+          'assignments',
+          validAssignments.map((a) => ({
+            teacher_id: userId,
+            id: a.id,
+            class_id: a.classId,
+            subject_id: a.subjectId,
+            period_id: a.periodId,
+            title: a.title,
+            category: a.category,
+            description: a.description,
+            max_score: a.maxScore,
+            assigned_date: a.assignedDate,
+            due_date: a.dueDate,
+            attachment_url: a.attachmentUrl || null,
+            attachment_name: a.attachmentName || null,
+            updated_at: nowIso,
+          })),
+          yearId
+        ).then((error) => assertNoSupabaseError(error, 'assignments'))
       : Promise.resolve(),
     validSubmissions.length > 0
-      ? supabase
-          .from('assignment_submissions')
-          .upsert(
-            validSubmissions.map((s) => ({
-              teacher_id: userId,
-              id: s.id,
-              assignment_id: s.assignmentId,
-              student_id: s.studentId,
-              status: s.status,
-              score: s.score,
-              feedback: s.feedback,
-              updated_at: s.updatedAt || nowIso,
-            })),
-            { onConflict: 'teacher_id,id' }
-          )
-          .then(({ error }) => assertNoSupabaseError(error, 'assignment_submissions'))
+      ? upsertYearRows(
+          'assignment_submissions',
+          validSubmissions.map((s) => ({
+            teacher_id: userId,
+            id: s.id,
+            assignment_id: s.assignmentId,
+            student_id: s.studentId,
+            status: s.status,
+            score: s.score,
+            feedback: s.feedback,
+            updated_at: s.updatedAt || nowIso,
+          })),
+          yearId
+        ).then((error) => assertNoSupabaseError(error, 'assignment_submissions'))
       : Promise.resolve(),
     validLogs.length > 0
-      ? supabase
-          .from('teaching_logs')
-          .upsert(
-            validLogs.map((l) => ({
-              teacher_id: userId,
-              id: l.id,
-              class_id: l.classId,
-              subject_id: l.subjectId,
-              taught_date: l.date,
-              time_slot: l.timeSlot,
-              chapter: l.chapter,
-              lesson_title: l.lessonTitle,
-              activities: l.activities,
-              homework_given: l.homeworkGiven,
-              next_lesson_plan: l.nextLessonPlan,
-              issues_notes: l.issuesNotes,
-              updated_at: nowIso,
-            })),
-            { onConflict: 'teacher_id,id' }
-          )
-          .then(({ error }) => assertNoSupabaseError(error, 'teaching_logs'))
+      ? upsertYearRows(
+          'teaching_logs',
+          validLogs.map((l) => ({
+            teacher_id: userId,
+            id: l.id,
+            class_id: l.classId,
+            subject_id: l.subjectId,
+            taught_date: l.date,
+            time_slot: l.timeSlot,
+            chapter: l.chapter,
+            lesson_title: l.lessonTitle,
+            activities: l.activities,
+            homework_given: l.homeworkGiven,
+            next_lesson_plan: l.nextLessonPlan,
+            issues_notes: l.issuesNotes,
+            updated_at: nowIso,
+          })),
+          yearId
+        ).then((error) => assertNoSupabaseError(error, 'teaching_logs'))
       : Promise.resolve(),
     validAtt.length > 0
       ? (async () => {
-          const { error } = await supabase.from('attendance_records').upsert(
+          const error = await upsertYearRows(
+            'attendance_records',
             validAtt.map((r) => ({
               teacher_id: userId,
               id: r.id,
@@ -838,10 +1041,11 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
               class_note: r.classNote || '',
               updated_at: nowIso,
             })),
-            { onConflict: 'teacher_id,id' }
+            yearId
           );
           if (error) {
-            const { error: attV1Err } = await supabase.from('attendance_records').upsert(
+            const attV1Err = await upsertYearRows(
+              'attendance_records',
               validAtt.map((r) => ({
                 teacher_id: userId,
                 id: r.id,
@@ -851,7 +1055,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
                 entries: r.entries,
                 updated_at: nowIso,
               })),
-              { onConflict: 'teacher_id,id' }
+              yearId
             );
             assertNoSupabaseError(attV1Err, 'attendance_records');
           }
@@ -859,7 +1063,8 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
       : Promise.resolve(),
     validSheets.length > 0
       ? (async () => {
-          const { error } = await supabase.from('class_score_sheets').upsert(
+          const error = await upsertYearRows(
+            'class_score_sheets',
             validSheets.map((sh) => ({
               teacher_id: userId,
               id: sh.id,
@@ -875,10 +1080,11 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
               imported_by_name: sh.importedByName || '',
               updated_at: nowIso,
             })),
-            { onConflict: 'teacher_id,id' }
+            yearId
           );
           if (error) {
-            const { error: sheetV1Err } = await supabase.from('class_score_sheets').upsert(
+            const sheetV1Err = await upsertYearRows(
+              'class_score_sheets',
               validSheets.map((sh) => ({
                 teacher_id: userId,
                 id: sh.id,
@@ -888,7 +1094,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
                 comments: sh.comments,
                 updated_at: nowIso,
               })),
-              { onConflict: 'teacher_id,id' }
+              yearId
             );
             assertNoSupabaseError(sheetV1Err, 'class_score_sheets');
           }
@@ -913,6 +1119,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
               schedule_code: t.scheduleCode || '',
               extra_hours: t.extraHours || 0,
               assigned_class_ids: t.assignedClassIds,
+              year_class_assignments: t.yearClassAssignments || {},
               active: t.active,
               updated_at: nowIso,
             })),
@@ -959,116 +1166,106 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
         })()
       : Promise.resolve(),
     validAccounts.length > 0
-      ? supabase
-          .from('class_access_accounts')
-          .upsert(
-            validAccounts.map((a) => ({
-              teacher_id: userId,
-              id: a.id,
-              class_id: a.classId,
-              role: 'class_leader',
-              leader_position: a.leaderPosition,
-              display_name: a.displayName,
-              phone: a.phone || '',
-              student_id: a.studentId || '',
-              access_code: a.accessCode,
-              pin_code: a.pin,
-              active: a.active,
-              updated_at: nowIso,
-            })),
-            { onConflict: 'teacher_id,id' }
-          )
-          .then(({ error }) => assertNoSupabaseError(error, 'class_access_accounts'))
+      ? upsertYearRows(
+          'class_access_accounts',
+          validAccounts.map((a) => ({
+            teacher_id: userId,
+            id: a.id,
+            class_id: a.classId,
+            role: 'class_leader',
+            leader_position: a.leaderPosition,
+            display_name: a.displayName,
+            phone: a.phone || '',
+            student_id: a.studentId || '',
+            access_code: a.accessCode,
+            pin_code: a.pin,
+            active: a.active,
+            updated_at: nowIso,
+          })),
+          yearId
+        ).then((error) => assertNoSupabaseError(error, 'class_access_accounts'))
       : Promise.resolve(),
     validBehavior.length > 0
-      ? supabase
-          .from('behavior_logs')
-          .upsert(
-            validBehavior.map((b) => ({
-              teacher_id: userId,
-              id: b.id,
-              class_id: b.classId,
-              student_id: b.studentId,
-              log_date: b.date,
-              log_type: b.type,
-              title: b.title,
-              description: b.description,
-              recorded_by: b.recordedBy,
-            })),
-            { onConflict: 'teacher_id,id' }
-          )
-          .then(({ error }) => assertNoSupabaseError(error, 'behavior_logs'))
+      ? upsertYearRows(
+          'behavior_logs',
+          validBehavior.map((b) => ({
+            teacher_id: userId,
+            id: b.id,
+            class_id: b.classId,
+            student_id: b.studentId,
+            log_date: b.date,
+            log_type: b.type,
+            title: b.title,
+            description: b.description,
+            recorded_by: b.recordedBy,
+          })),
+          yearId
+        ).then((error) => assertNoSupabaseError(error, 'behavior_logs'))
       : Promise.resolve(),
     validDaily.length > 0
-      ? supabase
-          .from('class_daily_logs')
-          .upsert(
-            validDaily.map((d) => ({
-              teacher_id: userId,
-              id: d.id,
-              class_id: d.classId,
-              log_date: d.date,
-              session: d.session,
-              cleanliness: d.cleanliness,
-              duty_group: d.dutyGroup,
-              teacher_presence_note: d.teacherPresenceNote,
-              discipline_note: d.disciplineNote,
-              recorded_by_role: d.recordedByRole,
-              recorded_by_name: d.recordedByName,
-            })),
-            { onConflict: 'teacher_id,id' }
-          )
-          .then(({ error }) => assertNoSupabaseError(error, 'class_daily_logs'))
+      ? upsertYearRows(
+          'class_daily_logs',
+          validDaily.map((d) => ({
+            teacher_id: userId,
+            id: d.id,
+            class_id: d.classId,
+            log_date: d.date,
+            session: d.session,
+            cleanliness: d.cleanliness,
+            duty_group: d.dutyGroup,
+            teacher_presence_note: d.teacherPresenceNote,
+            discipline_note: d.disciplineNote,
+            recorded_by_role: d.recordedByRole,
+            recorded_by_name: d.recordedByName,
+          })),
+          yearId
+        ).then((error) => assertNoSupabaseError(error, 'class_daily_logs'))
       : Promise.resolve(),
     validPrior.length > 0
-      ? supabase
-          .from('student_prior_transcripts')
-          .upsert(
-            validPrior.map((p) => ({
-              teacher_id: userId,
-              id: p.id,
-              student_id: p.studentId,
-              academic_year: p.academicYear,
-              grade_level: p.gradeLevel,
-              school_name: p.schoolName,
-              track_label: p.trackLabel,
-              sem1_average: p.sem1Average,
-              sem2_average: p.sem2Average,
-              annual_average: p.annualAverage,
-              rank: p.rank,
-              grade_letter: p.gradeLetter,
-              absent_permission: p.absentPermission,
-              absent_unexcused: p.absentUnexcused,
-              conduct: p.conduct,
-              outcome: p.outcome,
-              teacher_note: p.teacherNote,
-              updated_at: nowIso,
-            })),
-            { onConflict: 'teacher_id,id' }
-          )
-          .then(({ error }) => assertNoSupabaseError(error, 'student_prior_transcripts'))
+      ? upsertYearRows(
+          'student_prior_transcripts',
+          validPrior.map((p) => ({
+            teacher_id: userId,
+            id: p.id,
+            student_id: p.studentId,
+            academic_year: p.academicYear,
+            grade_level: p.gradeLevel,
+            school_name: p.schoolName,
+            track_label: p.trackLabel,
+            sem1_average: p.sem1Average,
+            sem2_average: p.sem2Average,
+            annual_average: p.annualAverage,
+            rank: p.rank,
+            grade_letter: p.gradeLetter,
+            absent_permission: p.absentPermission,
+            absent_unexcused: p.absentUnexcused,
+            conduct: p.conduct,
+            outcome: p.outcome,
+            teacher_note: p.teacherNote,
+            updated_at: nowIso,
+          })),
+          yearId
+        ).then((error) => assertNoSupabaseError(error, 'student_prior_transcripts'))
       : Promise.resolve(),
     validReports.length > 0
-      ? supabase
-          .from('homeroom_narrative_reports')
-          .upsert(
-            validReports.map((r) => ({
-              teacher_id: userId,
-              id: r.id,
-              class_id: r.classId,
-              period_label: r.periodLabel,
-              general_situation: r.generalSituation,
-              discipline_summary: r.disciplineSummary,
-              parent_meetings_count: r.parentMeetingsCount,
-              parent_meetings_note: r.parentMeetingsNote,
-              support_for_weak_students: r.supportForWeakStudents,
-              challenges: r.challenges,
-              recommendations: r.recommendations,
-              updated_at: nowIso,
-            })),
-            { onConflict: 'teacher_id,id' }
-          )
-          .then(({ error }) => assertNoSupabaseError(error, 'homeroom_narrative_reports'))
+      ? upsertYearRows(
+          'homeroom_narrative_reports',
+          validReports.map((r) => ({
+            teacher_id: userId,
+            id: r.id,
+            class_id: r.classId,
+            period_label: r.periodLabel,
+            general_situation: r.generalSituation,
+            discipline_summary: r.disciplineSummary,
+            parent_meetings_count: r.parentMeetingsCount,
+            parent_meetings_note: r.parentMeetingsNote,
+            support_for_weak_students: r.supportForWeakStudents,
+            challenges: r.challenges,
+            recommendations: r.recommendations,
+            updated_at: nowIso,
+          })),
+          yearId
+        ).then((error) => assertNoSupabaseError(error, 'homeroom_narrative_reports'))
       : Promise.resolve(),
   ]);
 
@@ -1079,8 +1276,8 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
     throw new Error(failures[0]);
   }
 
-  await deleteRemovedCloudRows(userId, currentSnapshots);
-  lastCloudIdsByUser.set(userId, currentSnapshots);
+  await deleteRemovedCloudRows(userId, yearId, currentSnapshots);
+  lastCloudIdsByUser.set(getSnapshotKey(userId, yearId), currentSnapshots);
 }
 
 export async function uploadFileToSupabaseStorage(

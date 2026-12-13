@@ -74,20 +74,97 @@ import { ReportsHubView, ReportSectionKey } from './components/ReportsHubView';
 import { SettingsSubTabRequest, SettingsView } from './components/SettingsView';
 import { SupabaseCloudModal } from './components/SupabaseCloudModal';
 import { RoleLoginPortal } from './components/RoleLoginPortal';
+import { AcademicYearModal } from './components/AcademicYearModal';
 import { AppSelect } from './components/ui/SystemControls';
+import { Calendar, Lock, Unlock } from 'lucide-react';
+import {
+  buildNewAcademicYearDatabase,
+  NewYearCopyMode,
+  normalizeAcademicYearId,
+} from './utils/academicYear';
+import { switchActiveCloudAcademicYear } from './utils/supabaseSync';
 
 const LOCAL_STORAGE_KEY = 'krou_smart_db_v5';
 const SESSION_STORAGE_KEY = 'krou_smart_session_v5';
 
-const getDbStorageKey = (userId?: string | null) =>
-  userId ? `${LOCAL_STORAGE_KEY}_${userId}` : LOCAL_STORAGE_KEY;
+const getActiveYearStorageKey = (userId?: string | null) =>
+  userId ? `krou_smart_active_year_${userId}` : 'krou_smart_active_year';
 
-const getPendingSyncKey = (userId?: string | null) =>
-  userId ? `krou_smart_pending_sync_${userId}` : '';
+const getSavedActiveYearId = (userId?: string | null): string | null => {
+  try {
+    return localStorage.getItem(getActiveYearStorageKey(userId));
+  } catch {
+    return null;
+  }
+};
+
+const setSavedActiveYearId = (userId?: string | null, yearId?: string | null) => {
+  if (!yearId) return;
+  try {
+    localStorage.setItem(getActiveYearStorageKey(userId), yearId);
+  } catch {
+    // ignore
+  }
+};
+
+const getDbStorageKey = (userId?: string | null, yearId?: string | null) => {
+  const base = userId ? `${LOCAL_STORAGE_KEY}_${userId}` : LOCAL_STORAGE_KEY;
+  return yearId ? `${base}_y_${yearId}` : base;
+};
+
+const getPendingSyncKey = (userId?: string | null, yearId?: string | null) =>
+  userId
+    ? yearId
+      ? `krou_smart_pending_sync_${userId}_y_${yearId}`
+      : `krou_smart_pending_sync_${userId}`
+    : '';
 
 interface WorkspaceProps {
   currentPath: AppRoutePath;
   onNavigatePath: (path: string) => void;
+}
+
+class WorkspaceErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('Krou.Smart render error:', error, info);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
+          <div className="max-w-md w-full rounded-2xl border border-rose-200 bg-white p-6 shadow-md space-y-3 text-center">
+            <h2 className="text-base font-extrabold text-rose-700">
+              មានបញ្ហាក្នុងការបង្ហាញទំព័រ (Render Error)
+            </h2>
+            <p className="text-xs text-slate-600 break-words bg-slate-50 rounded-xl p-3 border border-slate-200 font-mono text-left">
+              {this.state.error.message || 'Unknown error'}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-indigo-700"
+            >
+              ផ្ទុកទំព័រឡើងវិញ (Reload)
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export const App: React.FC = () => {
@@ -112,9 +189,11 @@ export const App: React.FC = () => {
   }, []);
 
   return (
-    <ProtectedRoute currentPath={currentPath} onNavigatePath={navigateToPath}>
-      <AuthenticatedWorkspace currentPath={currentPath} onNavigatePath={navigateToPath} />
-    </ProtectedRoute>
+    <WorkspaceErrorBoundary>
+      <ProtectedRoute currentPath={currentPath} onNavigatePath={navigateToPath}>
+        <AuthenticatedWorkspace currentPath={currentPath} onNavigatePath={navigateToPath} />
+      </ProtectedRoute>
+    </WorkspaceErrorBoundary>
   );
 };
 
@@ -249,12 +328,21 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
   }, [session]);
 
+  const [yearModalOpen, setYearModalOpen] = useState(false);
+  const [yearSwitching, setYearSwitching] = useState(false);
+  const [yearGuardToast, setYearGuardToast] = useState<string | null>(null);
+
   const applyHydratedDb = useCallback((nextDb: AppDatabase, userId?: string | null) => {
     const normalized = normalizeDatabase(nextDb);
     lastHydratedRef.current = normalized;
     setDb(normalized);
     applyTypographyCssVariables(normalized.settings.typography);
+    setSavedActiveYearId(userId, normalized.activeAcademicYearId);
     try {
+      localStorage.setItem(
+        getDbStorageKey(userId, normalized.activeAcademicYearId),
+        JSON.stringify(normalized)
+      );
       localStorage.setItem(getDbStorageKey(userId), JSON.stringify(normalized));
     } catch {
       // ignore
@@ -277,8 +365,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       lastCloudPushAtRef.current = Date.now();
       pendingCloudSnapshotRef.current = null;
       try {
-        const pendingKey = getPendingSyncKey(userId);
-        if (pendingKey) localStorage.removeItem(pendingKey);
+        const pendingYearKey = getPendingSyncKey(userId, snapshot.activeAcademicYearId);
+        const pendingLegacyKey = getPendingSyncKey(userId);
+        if (pendingYearKey) localStorage.removeItem(pendingYearKey);
+        if (pendingLegacyKey) localStorage.removeItem(pendingLegacyKey);
       } catch {
         // ignore
       }
@@ -307,19 +397,29 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     hydratedUserIdRef.current = cloudUser.id;
 
     let active = true;
-    const dbKey = getDbStorageKey(cloudUser.id);
-    const pendingKey = getPendingSyncKey(cloudUser.id);
+    const savedYearId = getSavedActiveYearId(cloudUser.id);
+    const legacyDbKey = getDbStorageKey(cloudUser.id);
+    const scopedYearDbKey = savedYearId ? getDbStorageKey(cloudUser.id, savedYearId) : legacyDbKey;
 
     let localParsed: AppDatabase | null = null;
     try {
-      const rawScoped = localStorage.getItem(dbKey) || localStorage.getItem(LOCAL_STORAGE_KEY);
+      const rawScoped =
+        localStorage.getItem(scopedYearDbKey) ||
+        localStorage.getItem(legacyDbKey) ||
+        localStorage.getItem(LOCAL_STORAGE_KEY);
       if (rawScoped) {
         localParsed = normalizeDatabase(JSON.parse(rawScoped));
       }
     } catch {
       // ignore
     }
-    const hasPendingLocalSync = Boolean(pendingKey && localStorage.getItem(pendingKey));
+    const targetPendingYear = savedYearId || localParsed?.activeAcademicYearId;
+    const pendingYearKey = getPendingSyncKey(cloudUser.id, targetPendingYear);
+    const pendingLegacyKey = getPendingSyncKey(cloudUser.id);
+    const hasPendingLocalSync = Boolean(
+      (pendingYearKey && localStorage.getItem(pendingYearKey)) ||
+        (pendingLegacyKey && localStorage.getItem(pendingLegacyKey))
+    );
 
     if (localParsed) {
       applyHydratedDb(localParsed, cloudUser.id);
@@ -330,7 +430,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     (async () => {
       setCloudSyncing(true);
       try {
-        const cloudDb = await fetchCloudDatabase(cloudUser.id);
+        const cloudDb = await fetchCloudDatabase(
+          cloudUser.id,
+          hasPendingLocalSync ? localParsed?.activeAcademicYearId : undefined
+        );
         if (!active) return;
 
         if (hasPendingLocalSync && localParsed) {
@@ -378,11 +481,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       cloudUser.id,
       () => {
         if (!active) return;
-        const pendingKey = getPendingSyncKey(cloudUser.id);
+        const pendingYearKey = getPendingSyncKey(
+          cloudUser.id,
+          dbRef.current?.activeAcademicYearId
+        );
+        const pendingLegacyKey = getPendingSyncKey(cloudUser.id);
         if (
           isPushingCloudRef.current ||
           pendingCloudSnapshotRef.current ||
-          (pendingKey && localStorage.getItem(pendingKey)) ||
+          (pendingYearKey && localStorage.getItem(pendingYearKey)) ||
+          (pendingLegacyKey && localStorage.getItem(pendingLegacyKey)) ||
           Date.now() - lastCloudPushAtRef.current < 2200
         ) {
           return;
@@ -391,7 +499,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         rtPullTimerRef.current = window.setTimeout(async () => {
           if (!active || isPushingCloudRef.current || pendingCloudSnapshotRef.current) return;
           try {
-            const remoteDb = await fetchCloudDatabase(cloudUser.id);
+            const remoteDb = await fetchCloudDatabase(
+              cloudUser.id,
+              dbRef.current?.activeAcademicYearId
+            );
             if (!active || !remoteDb) return;
             const normalized = normalizeDatabase(remoteDb);
             const preservedActiveClassId =
@@ -427,7 +538,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   useEffect(() => {
     if (!db || !cloudUser) return;
 
+    setSavedActiveYearId(cloudUser.id, db.activeAcademicYearId);
     try {
+      localStorage.setItem(
+        getDbStorageKey(cloudUser.id, db.activeAcademicYearId),
+        JSON.stringify(db)
+      );
       localStorage.setItem(getDbStorageKey(cloudUser.id), JSON.stringify(db));
     } catch {
       // ignore
@@ -437,7 +553,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       return;
     }
 
-    const pendingKey = getPendingSyncKey(cloudUser.id);
+    const pendingKey = getPendingSyncKey(cloudUser.id, db.activeAcademicYearId);
     if (pendingKey) {
       try {
         localStorage.setItem(pendingKey, String(Date.now()));
@@ -489,11 +605,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     if (!cloudUser) return;
     setCloudSyncing(true);
     try {
-      const remoteDb = await fetchCloudDatabase(cloudUser.id);
+      const remoteDb = await fetchCloudDatabase(
+        cloudUser.id,
+        dbRef.current?.activeAcademicYearId
+      );
       if (remoteDb) {
         try {
-          const pendingKey = getPendingSyncKey(cloudUser.id);
-          if (pendingKey) localStorage.removeItem(pendingKey);
+          const pendingYearKey = getPendingSyncKey(cloudUser.id, remoteDb.activeAcademicYearId);
+          const pendingLegacyKey = getPendingSyncKey(cloudUser.id);
+          if (pendingYearKey) localStorage.removeItem(pendingYearKey);
+          if (pendingLegacyKey) localStorage.removeItem(pendingLegacyKey);
         } catch {
           // ignore
         }
@@ -593,6 +714,55 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     return { mobileNavItems: mobile, desktopNavItems: desktop };
   }, [session.role]);
 
+  const activeYearPack = useMemo(
+    () =>
+      db?.academicYears?.find((y) => y.id === db.activeAcademicYearId) ||
+      db?.academicYears?.[0],
+    [db?.academicYears, db?.activeAcademicYearId]
+  );
+  const isYearLocked = Boolean(activeYearPack?.locked);
+
+  const guardEditableYear = useCallback(() => {
+    if (!activeYearPack?.locked) return true;
+    const msg = `ឆ្នាំសិក្សា ${activeYearPack.label} ត្រូវបានចាក់សោ Read-Only (មើល និង Print តែប៉ុណ្ណោះ) — Admin អាចដោះសោដើម្បីកែ!`;
+    setYearGuardToast(msg);
+    window.setTimeout(() => {
+      setYearGuardToast((prev) => (prev === msg ? null : prev));
+    }, 4000);
+    return false;
+  }, [activeYearPack]);
+
+  const syncSessionAfterYearChange = useCallback((nextDb: AppDatabase) => {
+    setSession((prev) => {
+      if (prev.role === 'teacher') {
+        const matched = nextDb.teachers.find((t) => t.id === prev.accountId);
+        return {
+          ...prev,
+          assignedClassIds: matched ? matched.assignedClassIds : [],
+        };
+      }
+      if (prev.role === 'class_leader') {
+        const matchedAcc = nextDb.accessAccounts.find(
+          (a) => a.id === prev.accountId || a.displayName === prev.displayName
+        );
+        if (matchedAcc) {
+          return { ...prev, accountId: matchedAcc.id, assignedClassIds: [matchedAcc.classId] };
+        }
+        if (prev.impersonatedBy) {
+          return {
+            role: prev.impersonatedBy.role,
+            accountId: prev.impersonatedBy.accountId,
+            displayName: prev.impersonatedBy.displayName,
+            assignedClassIds: prev.impersonatedBy.assignedClassIds,
+            impersonatingFromAdmin: false,
+          };
+        }
+        return { ...prev, assignedClassIds: [] };
+      }
+      return prev;
+    });
+  }, []);
+
   if (!db) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50">
@@ -615,11 +785,174 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
   };
 
+  const handleSwitchAcademicYear = async (rawYearId: string) => {
+    if (!db) return;
+    const targetYearId = normalizeAcademicYearId(rawYearId);
+    if (targetYearId === db.activeAcademicYearId) {
+      setYearModalOpen(false);
+      return;
+    }
+
+    setYearSwitching(true);
+    try {
+      const currentSnapshot: AppDatabase = {
+        ...db,
+        academicYears: (db.academicYears || []).map((y) =>
+          y.id === db.activeAcademicYearId ? { ...y, activeClassId: db.activeClassId } : y
+        ),
+      };
+
+      if (cloudUser) {
+        await pushDbToCloudNow(cloudUser.id, currentSnapshot);
+      }
+
+      const targetMeta =
+        currentSnapshot.academicYears.find((y) => y.id === targetYearId) || {
+          id: targetYearId,
+          label: targetYearId,
+          locked: false,
+          createdAt: new Date().toISOString(),
+        };
+
+      let localTargetParsed: AppDatabase | null = null;
+      if (cloudUser) {
+        try {
+          const rawLocalTarget = localStorage.getItem(getDbStorageKey(cloudUser.id, targetYearId));
+          if (rawLocalTarget) {
+            localTargetParsed = normalizeDatabase(JSON.parse(rawLocalTarget));
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const pendingTargetKey = getPendingSyncKey(cloudUser?.id, targetYearId);
+      const hasTargetPending = Boolean(pendingTargetKey && localStorage.getItem(pendingTargetKey));
+
+      let cloudTarget: AppDatabase | null = null;
+      if (cloudUser) {
+        try {
+          cloudTarget = await fetchCloudDatabase(cloudUser.id, targetYearId);
+        } catch {
+          cloudTarget = null;
+        }
+      }
+
+      const baseTarget =
+        hasTargetPending && localTargetParsed
+          ? localTargetParsed
+          : cloudTarget && cloudTarget.activeAcademicYearId === targetYearId
+          ? cloudTarget
+          : localTargetParsed || createEmptyDatabase(targetYearId, targetMeta.label);
+
+      const mergedTarget = normalizeDatabase({
+        ...baseTarget,
+        activeAcademicYearId: targetYearId,
+        academicYears: currentSnapshot.academicYears,
+        settings: {
+          ...currentSnapshot.settings,
+          academicYear: targetMeta.label,
+        },
+        teachers: currentSnapshot.teachers,
+        activeClassId:
+          baseTarget.activeClassId || targetMeta.activeClassId || baseTarget.classes[0]?.id || '',
+      });
+
+      if (cloudUser) {
+        await switchActiveCloudAcademicYear(cloudUser.id, targetYearId).catch(() => {});
+      }
+
+      const applied = applyHydratedDb(mergedTarget, cloudUser?.id);
+      syncSessionAfterYearChange(applied);
+      setYearModalOpen(false);
+      setYearGuardToast(`បានប្ដូរទៅឆ្នាំសិក្សា ${targetMeta.label} រួចរាល់`);
+      window.setTimeout(() => setYearGuardToast(null), 3200);
+    } finally {
+      setYearSwitching(false);
+    }
+  };
+
+  const handleToggleYearLock = (yearId: string, nextLocked: boolean) => {
+    if (session.role !== 'admin') return;
+    const normalizedId = normalizeAcademicYearId(yearId);
+    setDb((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        academicYears: (prev.academicYears || []).map((y) =>
+          y.id === normalizedId ? { ...y, locked: nextLocked } : y
+        ),
+      };
+    });
+    const label =
+      db?.academicYears?.find((y) => y.id === normalizedId)?.label || normalizedId;
+    setYearGuardToast(
+      nextLocked
+        ? `បានចាក់សោ Read-Only សម្រាប់ឆ្នាំសិក្សា ${label}`
+        : `បានដោះសោឆ្នាំសិក្សា ${label} ដើម្បីកែសម្រួល`
+    );
+    window.setTimeout(() => setYearGuardToast(null), 3200);
+  };
+
+  const handleCreateNewYear = async (payload: {
+    newYearId: string;
+    newYearLabel: string;
+    mode: NewYearCopyMode;
+    lockSourceYear: boolean;
+    grade11TrackChoice: 'science' | 'social';
+  }) => {
+    if (!db || session.role !== 'admin') return;
+    setYearSwitching(true);
+    try {
+      const updatedSource: AppDatabase = {
+        ...db,
+        academicYears: (db.academicYears || []).map((y) =>
+          y.id === db.activeAcademicYearId
+            ? {
+                ...y,
+                locked: payload.lockSourceYear ? true : y.locked,
+                activeClassId: db.activeClassId,
+              }
+            : y
+        ),
+      };
+
+      if (cloudUser) {
+        await pushDbToCloudNow(cloudUser.id, updatedSource);
+      }
+
+      const createdDb = buildNewAcademicYearDatabase({
+        sourceDb: updatedSource,
+        ...payload,
+      });
+      const applied = applyHydratedDb(createdDb, cloudUser?.id);
+
+      if (cloudUser) {
+        try {
+          const pendingKey = getPendingSyncKey(cloudUser.id, applied.activeAcademicYearId);
+          if (pendingKey) localStorage.setItem(pendingKey, '1');
+        } catch {
+          // ignore
+        }
+        await switchActiveCloudAcademicYear(cloudUser.id, applied.activeAcademicYearId).catch(() => {});
+        await pushDbToCloudNow(cloudUser.id, applied);
+      }
+
+      syncSessionAfterYearChange(applied);
+      setYearModalOpen(false);
+      setYearGuardToast(`បានបង្កើតឆ្នាំសិក្សា ${payload.newYearLabel} រួចរាល់!`);
+      window.setTimeout(() => setYearGuardToast(null), 3800);
+    } finally {
+      setYearSwitching(false);
+    }
+  };
+
   /**
    * Admin 1-Tap "Act as Teacher" — switches immediately into that Teacher's view without any login!
    */
   const handleActAsTeacher = (teacher: TeacherAccount) => {
-    const normalized = normalizeTeacherAccount(teacher);
+    const validSet = new Set(db.classes.map((c) => c.id));
+    const normalized = normalizeTeacherAccount(teacher, validSet, db.activeAcademicYearId);
     const firstClassId = normalized.homeroomClassId || normalized.assignedClassIds[0];
     setSession({
       role: 'teacher',
@@ -700,7 +1033,19 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   // ==================== DATA MUTATION HANDLERS ====================
   const handleUpdateSettings = (settings: SchoolSettings) => {
     applyTypographyCssVariables(settings.typography);
-    setDb((prev) => (prev ? { ...prev, settings } : prev));
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings,
+            academicYears: (prev.academicYears || []).map((y) =>
+              y.id === prev.activeAcademicYearId && settings.academicYear?.trim()
+                ? { ...y, label: settings.academicYear.trim() }
+                : y
+            ),
+          }
+        : prev
+    );
   };
 
   const applyTeacherClassRole = (
@@ -710,10 +1055,11 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     role: 'homeroom' | 'teaching' | 'none'
   ): AppDatabase => {
     const validSet = new Set(prev.classes.map((c) => c.id));
+    const activeYearId = prev.activeAcademicYearId;
     let updatedTeacherName = '';
     const nextTeachers = prev.teachers.map((rawT) => {
       if (rawT.id !== teacherId) return rawT;
-      const t = normalizeTeacherAccount(rawT, validSet);
+      const t = normalizeTeacherAccount(rawT, validSet, activeYearId);
       updatedTeacherName = t.fullName;
       let nextHr = t.homeroomClassId || '';
       let nextTeach = [...(t.teachingClassIds || [])];
@@ -740,7 +1086,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           teachingClassIds: nextTeach,
           assignedClassIds: [...(nextHr ? [nextHr] : []), ...nextTeach],
         },
-        validSet
+        validSet,
+        activeYearId
       );
     });
 
@@ -779,6 +1126,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     classId: string,
     role: 'homeroom' | 'teaching' | 'none'
   ) => {
+    if (!guardEditableYear()) return;
     setDb((prev) => (prev ? applyTeacherClassRole(prev, teacherId, classId, role) : prev));
   };
 
@@ -787,6 +1135,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     setAsActive = false,
     teacherRole?: 'homeroom' | 'teaching'
   ) => {
+    if (!guardEditableYear()) return;
     setDb((prev) => {
       if (!prev) return prev;
       const prevCls = prev.classes.find((c) => c.id === classroom.id);
@@ -811,7 +1160,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 homeroomClassId: '',
                 assignedClassIds: [...(t.teachingClassIds || [])],
               },
-              validSet
+              validSet,
+              prev.activeAcademicYearId
             );
           }
           return t;
@@ -831,6 +1181,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleDeleteClassroom = (classId: string) => {
+    if (!guardEditableYear()) return;
     setDb((prev) => {
       if (!prev) return prev;
       const remaining = prev.classes.filter((c) => c.id !== classId);
@@ -843,7 +1194,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             teachingClassIds: (t.teachingClassIds || []).filter((id) => id !== classId),
             assignedClassIds: t.assignedClassIds.filter((id) => id !== classId),
           },
-          validSet
+          validSet,
+          prev.activeAcademicYearId
         )
       );
       return {
@@ -872,6 +1224,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     position: LeaderPosition,
     student: Student | null
   ) => {
+    if (!guardEditableYear()) return;
     setDb((prev) => {
       if (!prev) return prev;
       const cls = prev.classes.find((c) => c.id === classId);
@@ -925,6 +1278,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleSaveAccessAccount = (account: ClassAccessAccount) => {
+    if (!guardEditableYear()) return;
     setDb((prev) => {
       if (!prev) return prev;
       const exists = prev.accessAccounts.some((a) => a.id === account.id);
@@ -941,7 +1295,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     setDb((prev) => {
       if (!prev) return prev;
       const validSet = new Set(prev.classes.map((c) => c.id));
-      const normalized = normalizeTeacherAccount(teacher, validSet);
+      const normalized = normalizeTeacherAccount(teacher, validSet, prev.activeAcademicYearId);
       const exists = prev.teachers.some((t) => t.id === normalized.id);
       const nextTeachers = exists
         ? prev.teachers.map((t) => (t.id === normalized.id ? normalized : t))
@@ -955,7 +1309,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       return { ...prev, teachers: nextTeachers, classes: nextClasses };
     });
     if (session.role === 'teacher' && session.accountId === teacher.id) {
-      const normalized = normalizeTeacherAccount(teacher);
+      const validSet = new Set((db?.classes || []).map((c) => c.id));
+      const normalized = normalizeTeacherAccount(teacher, validSet, db?.activeAcademicYearId);
       setSession((s) => ({
         ...s,
         displayName: normalized.fullName,
@@ -971,6 +1326,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleSaveStudent = (student: Student) => {
+    if (!guardEditableYear()) return;
     setDb((prev) => {
       if (!prev) return prev;
       const exists = prev.students.some((s) => s.id === student.id);
@@ -984,6 +1340,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleBulkAddStudents = (newStudents: Student[]) => {
+    if (!guardEditableYear()) return;
     setDb((prev) => (prev ? { ...prev, students: [...prev.students, ...newStudents] } : prev));
   };
 
@@ -992,6 +1349,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     newStudents: Student[],
     updatedStudents: Student[] = []
   ) => {
+    if (!guardEditableYear()) return;
     const newClassIds = newClasses.map((c) => c.id);
     const updatedClassIds = updatedStudents.map((s) => s.classId);
     const updatedById = new Map(updatedStudents.map((s) => [s.id, s]));
@@ -1038,6 +1396,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleDeleteStudent = (studentId: string) => {
+    if (!guardEditableYear()) return;
     setDb((prev) =>
       prev
         ? {
@@ -1051,6 +1410,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleSaveTeachingLog = (log: TeachingLog) => {
+    if (!guardEditableYear()) return;
     setDb((prev) => {
       if (!prev) return prev;
       const exists = prev.teachingLogs.some((l) => l.id === log.id);
@@ -1064,12 +1424,14 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleDeleteTeachingLog = (logId: string) => {
+    if (!guardEditableYear()) return;
     setDb((prev) =>
       prev ? { ...prev, teachingLogs: prev.teachingLogs.filter((l) => l.id !== logId) } : prev
     );
   };
 
   const handleSaveAttendanceRecord = (record: AttendanceRecord) => {
+    if (!guardEditableYear()) return;
     setDb((prev) => {
       if (!prev) return prev;
       const exists = prev.attendanceRecords.some((r) => r.id === record.id);
@@ -1083,6 +1445,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleDeleteAttendanceRecord = (recordId: string) => {
+    if (!guardEditableYear()) return;
     setDb((prev) =>
       prev
         ? { ...prev, attendanceRecords: prev.attendanceRecords.filter((r) => r.id !== recordId) }
@@ -1091,38 +1454,45 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleSaveClassDailyLog = (log: ClassDailyLog) => {
+    if (!guardEditableYear()) return;
     setDb((prev) => (prev ? { ...prev, classDailyLogs: [log, ...prev.classDailyLogs] } : prev));
   };
 
   const handleDeleteClassDailyLog = (logId: string) => {
+    if (!guardEditableYear()) return;
     setDb((prev) =>
       prev ? { ...prev, classDailyLogs: prev.classDailyLogs.filter((l) => l.id !== logId) } : prev
     );
   };
 
   const handleSaveBehaviorLog = (log: BehaviorLog) => {
+    if (!guardEditableYear()) return;
     setDb((prev) => (prev ? { ...prev, behaviorLogs: [log, ...prev.behaviorLogs] } : prev));
   };
 
   const handleDeleteBehaviorLog = (logId: string) => {
+    if (!guardEditableYear()) return;
     setDb((prev) =>
       prev ? { ...prev, behaviorLogs: prev.behaviorLogs.filter((b) => b.id !== logId) } : prev
     );
   };
 
   const handleSavePriorTranscript = (transcript: PriorYearTranscript) => {
+    if (!guardEditableYear()) return;
     setDb((prev) =>
       prev ? { ...prev, priorTranscripts: [...prev.priorTranscripts, transcript] } : prev
     );
   };
 
   const handleDeletePriorTranscript = (id: string) => {
+    if (!guardEditableYear()) return;
     setDb((prev) =>
       prev ? { ...prev, priorTranscripts: prev.priorTranscripts.filter((p) => p.id !== id) } : prev
     );
   };
 
   const handleSaveHomeroomReport = (report: HomeroomNarrativeReport) => {
+    if (!guardEditableYear()) return;
     setDb((prev) => {
       if (!prev) return prev;
       const exists = prev.homeroomReports.some((r) => r.id === report.id);
@@ -1143,6 +1513,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     fileName: string,
     targetClassId?: string
   ) => {
+    if (!guardEditableYear()) return;
     const resolvedClassId = targetClassId || activeClass?.id;
     if (!resolvedClassId) return;
     setDb((prev) => {
@@ -1188,6 +1559,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }>,
     fileName: string
   ) => {
+    if (!guardEditableYear()) return;
     const nowIso = new Date().toISOString();
     setDb((prev) => {
       if (!prev) return prev;
@@ -1232,13 +1604,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         return { ok: false, sheetsCount: 0, source: 'Supabase Cloud' };
       }
 
-      const cloudData = await fetchCloudDatabase(cloudUser.id);
+      const curDb = dbRef.current;
+      const cloudData = await fetchCloudDatabase(cloudUser.id, curDb?.activeAcademicYearId);
       if (!cloudData) {
         return { ok: false, sheetsCount: 0, source: 'Supabase Cloud' };
       }
 
       const latestDb = normalizeDatabase(cloudData);
-      const curDb = dbRef.current;
       const mergedSheetMap = new Map((curDb?.scoreSheets || []).map((s) => [s.id, s]));
       latestDb.scoreSheets.forEach((srv) => {
         mergedSheetMap.set(srv.id, srv);
@@ -1271,6 +1643,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     config: PeriodGradingConfig,
     targetClassId?: string
   ) => {
+    if (!guardEditableYear()) return;
     const resolvedClassId = targetClassId || activeClass?.id;
     if (!resolvedClassId) return;
     setDb((prev) => {
@@ -1293,6 +1666,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleUpdateStudentComment = (periodId: string, studentId: string, comment: string) => {
+    if (!guardEditableYear()) return;
     if (!activeClass) return;
     setDb((prev) => {
       if (!prev) return prev;
@@ -1341,8 +1715,32 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           </div>
         </div>
 
-        {/* Active Role Switcher */}
-        <div className="border-b border-slate-100 px-4 py-3">
+        {/* Active Academic Year Pack & Role Switcher */}
+        <div className="border-b border-slate-100 px-4 py-3 space-y-2">
+          <button
+            type="button"
+            onClick={() => setYearModalOpen(true)}
+            className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-extrabold transition hover:brightness-95 ${
+              isYearLocked
+                ? 'border-amber-200 bg-amber-50 text-amber-900'
+                : 'border-indigo-200 bg-indigo-50/70 text-indigo-950'
+            }`}
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              {isYearLocked ? (
+                <Lock className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+              ) : (
+                <Calendar className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+              )}
+              <span className="truncate">
+                ឆ្នាំសិក្សា {activeYearPack?.label || db.settings.academicYear}
+              </span>
+            </span>
+            <span className="text-[10px] underline shrink-0 ml-1">
+              {session.role === 'admin' ? 'គ្រប់គ្រង' : 'ប្ដូរ'}
+            </span>
+          </button>
+
           <button
             onClick={() => setRoleModalOpen(true)}
             className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold transition hover:brightness-95 ${roleBadgeInfo.cls}`}
@@ -1521,11 +1919,34 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             </div>
 
             <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setYearModalOpen(true);
+              }}
+              className={`mt-3 flex items-center justify-between rounded-xl border px-3 py-2 text-xs font-extrabold ${
+                isYearLocked
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
+                  : 'border-indigo-200 bg-indigo-50 text-indigo-900'
+              }`}
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                {isYearLocked ? (
+                  <Lock className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                ) : (
+                  <Calendar className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                )}
+                <span className="truncate">ឆ្នាំសិក្សា {activeYearPack?.label || db.settings.academicYear}</span>
+              </span>
+              <span className="text-[10px] underline shrink-0">ប្ដូរ / ថ្មី</span>
+            </button>
+
+            <button
               onClick={() => {
                 setMobileMenuOpen(false);
                 setRoleModalOpen(true);
               }}
-              className={`my-3 flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-bold ${roleBadgeInfo.cls}`}
+              className={`mt-2 mb-3 flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-bold ${roleBadgeInfo.cls}`}
             >
               <span className="flex items-center gap-1.5 truncate">
                 {roleBadgeInfo.icon}
@@ -1606,6 +2027,35 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             </div>
           )}
 
+          {isYearLocked && activeYearPack && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-950 shadow-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Lock className="h-4 w-4 text-amber-600 shrink-0" />
+                <span className="truncate font-bold">
+                  ឆ្នាំសិក្សា {activeYearPack.label} ត្រូវបានចាក់សោ Read-Only (អាចមើល, Print និង Export បាន)
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {session.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleYearLock(activeYearPack.id, false)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-amber-700"
+                  >
+                    <Unlock className="h-3 w-3" /> ដោះសោដើម្បីកែ
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setYearModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-extrabold text-amber-900 hover:bg-amber-100"
+                >
+                  ប្ដូរឆ្នាំ
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Desktop Top Workspace Bar (PC Ergonomics) */}
           <header className="hidden lg:flex items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-7 py-2.5 backdrop-blur-md">
             <div className="flex items-center gap-3 min-w-0">
@@ -1628,6 +2078,22 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setYearModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold transition hover:brightness-95 ${
+                  isYearLocked
+                    ? 'border-amber-300 bg-amber-50 text-amber-900'
+                    : 'border-indigo-200 bg-indigo-50 text-indigo-900'
+                }`}
+              >
+                {isYearLocked ? (
+                  <Lock className="h-3.5 w-3.5 text-amber-600" />
+                ) : (
+                  <Calendar className="h-3.5 w-3.5 text-indigo-600" />
+                )}
+                <span>{activeYearPack?.label || db.settings.academicYear}</span>
+              </button>
               {isSupabaseConfigured && isManager && (
                 <button
                   type="button"
@@ -1685,9 +2151,23 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     {roleBadgeInfo.label}
                   </span>
                 </div>
-                <p className="text-[10px] text-slate-500 truncate">
-                  {db.settings.schoolName || 'ប្រព័ន្ធគ្រប់គ្រងបន្ទុកថ្នាក់'}
-                </p>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setYearModalOpen(true)}
+                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9.5px] font-extrabold shrink-0 ${
+                      isYearLocked
+                        ? 'border-amber-200 bg-amber-50 text-amber-800'
+                        : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                    }`}
+                  >
+                    {isYearLocked && <Lock className="h-2.5 w-2.5" />}
+                    <span>{activeYearPack?.label || db.settings.academicYear}</span>
+                  </button>
+                  <p className="text-[10px] text-slate-500 truncate">
+                    {db.settings.schoolName || 'ប្រព័ន្ធគ្រប់គ្រងបន្ទុកថ្នាក់'}
+                  </p>
+                </div>
               </div>
             </div>
 
@@ -1948,17 +2428,38 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     onActAsClassLeader={handleActAsClassLeader}
                     onOpenRoleModal={() => setRoleModalOpen(true)}
                     onOpenCloudModal={() => setCloudModalOpen(true)}
+                    onOpenYearModal={() => setYearModalOpen(true)}
+                    isYearLocked={isYearLocked}
                     onOpenReports={() => navigateToTab('reports')}
                     onOpenTimetable={handleOpenTimetable}
                     initialSubTabRequest={settingsSubTabRequest}
                     onImportFullBackup={(backup) => setDb(normalizeDatabase(backup))}
                     onClearAllData={() => {
-                      const emptyDb = createEmptyDatabase();
+                      const emptyDb = normalizeDatabase({
+                        ...createEmptyDatabase(
+                          db.activeAcademicYearId,
+                          activeYearPack?.label || db.settings.academicYear
+                        ),
+                        academicYears: db.academicYears,
+                        settings: {
+                          ...db.settings,
+                          academicYear: activeYearPack?.label || db.settings.academicYear,
+                        },
+                        teachers: db.teachers.map((t) =>
+                          normalizeTeacherAccount(
+                            { ...t, homeroomClassId: '', teachingClassIds: [], assignedClassIds: [] },
+                            new Set(),
+                            db.activeAcademicYearId
+                          )
+                        ),
+                      });
                       setDb(emptyDb);
                       setSession({
                         role: 'admin',
                         accountId: 'school_admin',
-                        displayName: 'Admin សាលា',
+                        displayName: emptyDb.settings.schoolName
+                          ? `Admin ${emptyDb.settings.schoolName}`
+                          : 'Admin សាលា',
                         assignedClassIds: [],
                         impersonatingFromAdmin: false,
                       });
@@ -2030,6 +2531,24 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           <span className="min-w-0 leading-snug">{realtimeToastMsg}</span>
         </div>
       )}
+
+      {yearGuardToast && (
+        <div className="ks-toast flex items-center gap-2 rounded-2xl bg-amber-950 px-4 py-2.5 text-xs font-bold text-amber-100 shadow-xl no-print">
+          <Lock className="h-4 w-4 text-amber-300 shrink-0" />
+          <span className="min-w-0 leading-snug">{yearGuardToast}</span>
+        </div>
+      )}
+
+      <AcademicYearModal
+        open={yearModalOpen}
+        db={db}
+        isAdmin={session.role === 'admin'}
+        switching={yearSwitching}
+        onClose={() => setYearModalOpen(false)}
+        onSwitchYear={handleSwitchAcademicYear}
+        onToggleYearLock={handleToggleYearLock}
+        onCreateNewYear={handleCreateNewYear}
+      />
 
       {/* Supabase Cloud Sync Modal */}
       <SupabaseCloudModal

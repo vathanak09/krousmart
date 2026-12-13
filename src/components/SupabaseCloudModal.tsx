@@ -183,11 +183,19 @@ export const SupabaseCloudModal: React.FC<SupabaseCloudModalProps> = ({
             </div>
 
             {cloudSyncError && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 space-y-1 text-xs text-rose-800">
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 space-y-1.5 text-xs text-rose-800">
                 <p className="font-extrabold">មានបញ្ហាក្នុងការភ្ជាប់ ឬរក្សាទុកទៅ Database៖</p>
                 <p className="font-mono text-[11px] break-words">{cloudSyncError}</p>
-                <p className="text-[11px] text-rose-700">
-                  សូមប្រាកដថាអ្នកបានដំណើរការ SQL Schema (<code>supabase/FULL_SETUP_ALL_IN_ONE.sql</code>) ក្នុង Supabase SQL Editor រួចរាល់ ហើយចុច «បញ្ជូនទិន្នន័យទៅ Cloud ឥឡូវនេះ»។
+                <p className="text-[11px] text-rose-700 leading-relaxed">
+                  {cloudSyncError.includes('42501') || cloudSyncError.includes('permission denied') ? (
+                    <>
+                      កូដ <code>42501</code> បង្ហាញថា Supabase មិនទាន់បានផ្ដល់សិទ្ធិ Table Grants (<code>GRANT SELECT, INSERT, UPDATE, DELETE ... TO authenticated</code>) ឬ RLS Policies ទេ។ សូម Run ឯកសារ <code>supabase/FULL_SETUP_ALL_IN_ONE.sql</code> (ឬ <code>009_fix_grants_and_rls_policies.sql</code>) ក្នុង Supabase SQL Editor រួចចុច «បញ្ជូនទិន្នន័យទៅ Cloud ឥឡូវនេះ»។
+                    </>
+                  ) : (
+                    <>
+                      សូមប្រាកដថាអ្នកបានដំណើរការ SQL Schema (<code>supabase/FULL_SETUP_ALL_IN_ONE.sql</code>) ក្នុង Supabase SQL Editor រួចរាល់ ហើយចុច «បញ្ជូនទិន្នន័យទៅ Cloud ឥឡូវនេះ»។
+                    </>
+                  )}
                 </p>
               </div>
             )}

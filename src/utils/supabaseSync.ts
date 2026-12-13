@@ -170,6 +170,12 @@ export function subscribeToCloudRealtime(
 
 export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | null> {
   if (!supabase) return null;
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (!session?.access_token) {
+    throw new Error('សម័យចូលគណនី Supabase Auth មិនត្រឹមត្រូវ ឬផុតកំណត់។ សូមចេញហើយចូលគណនីម្ដងទៀត។');
+  }
 
   const [
     profileRes,
@@ -500,6 +506,12 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
 
 export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Promise<void> {
   if (!supabase) return;
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (!session?.access_token) {
+    throw new Error('សម័យចូលគណនី Supabase Auth បានផុតកំណត់។ សូមចេញហើយចូលគណនីម្ដងទៀត។');
+  }
   const nowIso = new Date().toISOString();
 
   const { error: profErr } = await supabase.from('teacher_profiles').upsert(

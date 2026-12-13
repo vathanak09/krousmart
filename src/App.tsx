@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   CalendarCheck,
@@ -77,6 +78,12 @@ import { AppSelect } from './components/ui/SystemControls';
 const LOCAL_STORAGE_KEY = 'krou_smart_db_v5';
 const SESSION_STORAGE_KEY = 'krou_smart_session_v5';
 
+const getDbStorageKey = (userId?: string | null) =>
+  userId ? `${LOCAL_STORAGE_KEY}_${userId}` : LOCAL_STORAGE_KEY;
+
+const getPendingSyncKey = (userId?: string | null) =>
+  userId ? `krou_smart_pending_sync_${userId}` : '';
+
 interface WorkspaceProps {
   currentPath: AppRoutePath;
   onNavigatePath: (path: string) => void;
@@ -111,7 +118,7 @@ export const App: React.FC = () => {
 };
 
 const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavigatePath }) => {
-  const { user: cloudUser, isOfflineDemo, signOut, exitOfflineDemo } = useAuth();
+  const { user: cloudUser, signOut } = useAuth();
   const [db, setDb] = useState<AppDatabase | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
     currentPath === '/login' || currentPath === '/reset-password'
@@ -123,7 +130,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const [attendanceTarget, setAttendanceTarget] = useState<AttendanceSlotTarget | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [roleModalOpen, setRoleModalOpen] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('saved');
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('saved');
 
   useEffect(() => {
     if (currentPath !== '/login' && currentPath !== '/reset-password') {
@@ -199,13 +206,14 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   // Supabase Cloud Sync & Realtime state
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [cloudRealtimeStatus, setCloudRealtimeStatus] =
     useState<CloudRealtimeStatus>('disconnected');
   const [lastRealtimeSyncAt, setLastRealtimeSyncAt] = useState<string | null>(null);
   const [realtimeToastMsg, setRealtimeToastMsg] = useState('');
 
-  const isFirstLoadRef = useRef(true);
-  const skipNextCloudPushRef = useRef(false);
+  const lastHydratedRef = useRef<AppDatabase | null>(null);
+  const pendingCloudSnapshotRef = useRef<AppDatabase | null>(null);
   const isPushingCloudRef = useRef(false);
   const hydratedUserIdRef = useRef<string | null>(null);
   const lastCloudPushAtRef = useRef(0);
@@ -225,128 +233,107 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
   }, [session]);
 
-  // 1. Initial load: v4 localStorage -> check /api/data for newer Admin master scoreSheets -> fallback Seed
-  useEffect(() => {
-    let mounted = true;
-    async function loadInitial() {
-      let localParsed: AppDatabase | null = null;
-      const cachedV3 = localStorage.getItem(LOCAL_STORAGE_KEY);
-      if (cachedV3) {
-        try {
-          localParsed = normalizeDatabase(JSON.parse(cachedV3));
-          if (mounted) {
-            setDb(localParsed);
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      try {
-        const res = await fetch('/api/data');
-        if (res.ok) {
-          const json = await res.json();
-          if (json.initialized && json.data && Array.isArray(json.data.teachers) && mounted) {
-            const serverDb = normalizeDatabase(json.data);
-            if (!localParsed) {
-              setDb(serverDb);
-              localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(serverDb));
-              return;
-            }
-            // Merge any newer Admin-saved scoreSheets from server DB into local state
-            const localSheetMap = new Map(localParsed.scoreSheets.map((s) => [s.id, s]));
-            let mergedAny = false;
-            const mergedSheets = [...localParsed.scoreSheets];
-            for (const srvSheet of serverDb.scoreSheets) {
-              const loc = localSheetMap.get(srvSheet.id);
-              const srvTs = srvSheet.importedAt ? Date.parse(srvSheet.importedAt) : 0;
-              const locTs = loc?.importedAt ? Date.parse(loc.importedAt) : 0;
-              if (!loc || srvTs > locTs) {
-                mergedAny = true;
-                const idx = mergedSheets.findIndex((s) => s.id === srvSheet.id);
-                if (idx >= 0) mergedSheets[idx] = srvSheet;
-                else mergedSheets.push(srvSheet);
-              }
-            }
-            if (mergedAny) {
-              const merged = { ...localParsed, scoreSheets: mergedSheets };
-              setDb(merged);
-              localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(merged));
-            }
-            return;
-          }
-        }
-      } catch {
-        // ignore
-      }
-
-      if (localParsed) return;
-
-      const emptyDb = createEmptyDatabase();
-      if (mounted) {
-        setDb(emptyDb);
-        try {
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(emptyDb));
-        } catch {
-          // ignore
-        }
-      }
+  const applyHydratedDb = useCallback((nextDb: AppDatabase, userId?: string | null) => {
+    const normalized = normalizeDatabase(nextDb);
+    lastHydratedRef.current = normalized;
+    setDb(normalized);
+    try {
+      localStorage.setItem(getDbStorageKey(userId), JSON.stringify(normalized));
+    } catch {
+      // ignore
     }
-
-    loadInitial();
-    return () => {
-      mounted = false;
-    };
+    return normalized;
   }, []);
 
-  const pushDbToCloudNow = async (userId: string, snapshot: AppDatabase) => {
+  const pushDbToCloudNow = useCallback(async (userId: string, snapshot: AppDatabase) => {
     isPushingCloudRef.current = true;
     setCloudSyncing(true);
+    setSaveStatus('saving');
     try {
       await syncDatabaseToCloud(userId, snapshot);
       lastCloudPushAtRef.current = Date.now();
+      pendingCloudSnapshotRef.current = null;
+      try {
+        const pendingKey = getPendingSyncKey(userId);
+        if (pendingKey) localStorage.removeItem(pendingKey);
+      } catch {
+        // ignore
+      }
+      setCloudSyncError(null);
+      setSaveStatus('saved');
+      setLastRealtimeSyncAt(new Date().toISOString());
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('Supabase cloud sync error:', err);
+      setCloudSyncError(msg);
+      setSaveStatus('error');
     } finally {
       isPushingCloudRef.current = false;
       setCloudSyncing(false);
     }
-  };
+  }, []);
 
-  // 2. Cloud hydration whenever authenticated Supabase Auth user changes
+  // 1 & 2. Unified startup + Supabase Cloud hydration (prevents overwriting unsaved local edits on fast refresh)
   useEffect(() => {
     if (!cloudUser) {
       hydratedUserIdRef.current = null;
       setCloudRealtimeStatus('disconnected');
       return;
     }
-    if (hydratedUserIdRef.current === cloudUser.id) return;
+    if (hydratedUserIdRef.current === cloudUser.id && dbRef.current) return;
     hydratedUserIdRef.current = cloudUser.id;
 
     let active = true;
+    const dbKey = getDbStorageKey(cloudUser.id);
+    const pendingKey = getPendingSyncKey(cloudUser.id);
+
+    let localParsed: AppDatabase | null = null;
+    try {
+      const rawScoped = localStorage.getItem(dbKey) || localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (rawScoped) {
+        localParsed = normalizeDatabase(JSON.parse(rawScoped));
+      }
+    } catch {
+      // ignore
+    }
+    const hasPendingLocalSync = Boolean(pendingKey && localStorage.getItem(pendingKey));
+
+    if (localParsed) {
+      applyHydratedDb(localParsed, cloudUser.id);
+    } else {
+      applyHydratedDb(createEmptyDatabase(), cloudUser.id);
+    }
+
     (async () => {
       setCloudSyncing(true);
       try {
         const cloudDb = await fetchCloudDatabase(cloudUser.id);
         if (!active) return;
-        if (cloudDb) {
-          skipNextCloudPushRef.current = true;
-          const normalized = normalizeDatabase(cloudDb);
-          setDb(normalized);
-          try {
-            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalized));
-          } catch {
-            // ignore
-          }
+
+        if (hasPendingLocalSync && localParsed) {
+          await pushDbToCloudNow(cloudUser.id, localParsed);
+        } else if (cloudDb) {
+          applyHydratedDb(cloudDb, cloudUser.id);
+          setCloudSyncError(null);
+          setSaveStatus('saved');
           setLastRealtimeSyncAt(new Date().toISOString());
         } else if (
-          dbRef.current &&
-          (dbRef.current.classes.length > 0 ||
-            dbRef.current.teachers.length > 0 ||
-            Boolean(dbRef.current.settings.schoolName))
+          localParsed &&
+          (localParsed.classes.length > 0 ||
+            localParsed.teachers.length > 0 ||
+            Boolean(localParsed.settings.schoolName))
         ) {
-          await pushDbToCloudNow(cloudUser.id, dbRef.current);
+          await pushDbToCloudNow(cloudUser.id, localParsed);
+        } else {
+          setCloudSyncError(null);
+          setSaveStatus('saved');
         }
       } catch (err) {
-        console.error('Supabase cloud sync error:', err);
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('Supabase cloud hydration error:', err);
+        setCloudSyncError(msg);
+        setSaveStatus('error');
       } finally {
         if (active) setCloudSyncing(false);
       }
@@ -355,7 +342,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     return () => {
       active = false;
     };
-  }, [cloudUser?.id]);
+  }, [cloudUser?.id, applyHydratedDb, pushDbToCloudNow]);
 
   // 2b. Supabase Realtime Subscription across all tables for live multi-device sync
   useEffect(() => {
@@ -368,16 +355,21 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       cloudUser.id,
       () => {
         if (!active) return;
-        if (isPushingCloudRef.current || Date.now() - lastCloudPushAtRef.current < 2200) {
+        const pendingKey = getPendingSyncKey(cloudUser.id);
+        if (
+          isPushingCloudRef.current ||
+          pendingCloudSnapshotRef.current ||
+          (pendingKey && localStorage.getItem(pendingKey)) ||
+          Date.now() - lastCloudPushAtRef.current < 2200
+        ) {
           return;
         }
         if (rtPullTimerRef.current) window.clearTimeout(rtPullTimerRef.current);
         rtPullTimerRef.current = window.setTimeout(async () => {
-          if (!active || isPushingCloudRef.current) return;
+          if (!active || isPushingCloudRef.current || pendingCloudSnapshotRef.current) return;
           try {
             const remoteDb = await fetchCloudDatabase(cloudUser.id);
             if (!active || !remoteDb) return;
-            skipNextCloudPushRef.current = true;
             const normalized = normalizeDatabase(remoteDb);
             const preservedActiveClassId =
               dbRef.current?.activeClassId &&
@@ -385,12 +377,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 ? dbRef.current.activeClassId
                 : normalized.activeClassId;
             const merged = { ...normalized, activeClassId: preservedActiveClassId };
-            setDb(merged);
-            try {
-              localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(merged));
-            } catch {
-              // ignore
-            }
+            applyHydratedDb(merged, cloudUser.id);
+            setCloudSyncError(null);
+            setSaveStatus('saved');
             setLastRealtimeSyncAt(new Date().toISOString());
             setRealtimeToastMsg('🔄 បានទទួលទិន្នន័យថ្មីពី Supabase Real-time');
             window.setTimeout(() => setRealtimeToastMsg(''), 2400);
@@ -409,48 +398,64 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       if (rtPullTimerRef.current) window.clearTimeout(rtPullTimerRef.current);
       unsubscribe();
     };
-  }, [cloudUser?.id]);
+  }, [cloudUser?.id, applyHydratedDb]);
 
-  // 3. Auto-persist locally & to Supabase Cloud
+  // 3. Auto-persist locally immediately & sync straight to Supabase Database
   useEffect(() => {
-    if (!db) return;
-    if (isFirstLoadRef.current) {
-      isFirstLoadRef.current = false;
-      return;
-    }
+    if (!db || !cloudUser) return;
 
-    setSaveStatus('saving');
     try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(db));
+      localStorage.setItem(getDbStorageKey(cloudUser.id), JSON.stringify(db));
     } catch {
       // ignore
     }
 
-    const shouldSkipCloud = skipNextCloudPushRef.current;
-    skipNextCloudPushRef.current = false;
+    if (db === lastHydratedRef.current) {
+      return;
+    }
+
+    const pendingKey = getPendingSyncKey(cloudUser.id);
+    if (pendingKey) {
+      try {
+        localStorage.setItem(pendingKey, String(Date.now()));
+      } catch {
+        // ignore
+      }
+    }
+
+    pendingCloudSnapshotRef.current = db;
+    setSaveStatus('saving');
 
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      void pushDbToCloudNow(cloudUser.id, db);
+    }, 120);
+  }, [db, cloudUser, pushDbToCloudNow]);
 
-    saveTimerRef.current = window.setTimeout(async () => {
-      try {
-        await fetch('/api/data', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(db),
-        }).catch(() => {});
-
-        if (cloudUser && !shouldSkipCloud) {
-          await pushDbToCloudNow(cloudUser.id, db);
+  // Flush queued cloud save if user refreshes or closes tab right after clicking Save
+  useEffect(() => {
+    if (!cloudUser) return;
+    const flushPending = () => {
+      if (pendingCloudSnapshotRef.current && !isPushingCloudRef.current) {
+        if (saveTimerRef.current) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
         }
-      } catch (err) {
-        console.error('Auto-save error:', err);
-        isPushingCloudRef.current = false;
-        setCloudSyncing(false);
-      } finally {
-        setSaveStatus('saved');
+        void pushDbToCloudNow(cloudUser.id, pendingCloudSnapshotRef.current);
       }
-    }, 450);
-  }, [db, cloudUser]);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushPending();
+    };
+    window.addEventListener('beforeunload', flushPending);
+    window.addEventListener('pagehide', flushPending);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushPending);
+      window.removeEventListener('pagehide', flushPending);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [cloudUser, pushDbToCloudNow]);
 
   const handleManualCloudSync = async () => {
     if (!cloudUser || !db) return;
@@ -463,16 +468,22 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     try {
       const remoteDb = await fetchCloudDatabase(cloudUser.id);
       if (remoteDb) {
-        skipNextCloudPushRef.current = true;
-        const normalized = normalizeDatabase(remoteDb);
-        setDb(normalized);
         try {
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalized));
+          const pendingKey = getPendingSyncKey(cloudUser.id);
+          if (pendingKey) localStorage.removeItem(pendingKey);
         } catch {
           // ignore
         }
+        pendingCloudSnapshotRef.current = null;
+        applyHydratedDb(remoteDb, cloudUser.id);
+        setCloudSyncError(null);
+        setSaveStatus('saved');
         setLastRealtimeSyncAt(new Date().toISOString());
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCloudSyncError(msg);
+      setSaveStatus('error');
     } finally {
       setCloudSyncing(false);
     }
@@ -1136,67 +1147,46 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     });
   };
 
-  /** Homeroom Teacher pulls the latest saved scores & class data from Server/Cloud Database */
+  /** Homeroom Teacher pulls the latest saved scores & class data from Supabase Database */
   const handlePullLatestFromDatabase = async (): Promise<{
     ok: boolean;
     sheetsCount: number;
     source: string;
   }> => {
     try {
-      let latestDb: AppDatabase | null = null;
-      let source = 'Server Database';
-
-      if (cloudUser) {
-        try {
-          const cloudData = await fetchCloudDatabase(cloudUser.id);
-          if (cloudData) {
-            latestDb = normalizeDatabase(cloudData);
-            source = 'Supabase Cloud';
-          }
-        } catch {
-          // fallback to local /api/data
-        }
+      if (!cloudUser) {
+        return { ok: false, sheetsCount: 0, source: 'Supabase Cloud' };
       }
 
-      if (!latestDb) {
-        const res = await fetch('/api/data', { cache: 'no-store' });
-        if (res.ok) {
-          const json = await res.json();
-          if (json.initialized && json.data && Array.isArray(json.data.teachers)) {
-            latestDb = normalizeDatabase(json.data);
-          }
-        }
+      const cloudData = await fetchCloudDatabase(cloudUser.id);
+      if (!cloudData) {
+        return { ok: false, sheetsCount: 0, source: 'Supabase Cloud' };
       }
 
-      if (!latestDb) {
-        return { ok: false, sheetsCount: 0, source };
-      }
-
-      skipNextCloudPushRef.current = true;
-      setDb((prev) => {
-        if (!prev) return latestDb!;
-        const mergedSheetMap = new Map(prev.scoreSheets.map((s) => [s.id, s]));
-        latestDb!.scoreSheets.forEach((srv) => {
-          mergedSheetMap.set(srv.id, srv);
-        });
-        const nextDb: AppDatabase = {
-          ...prev,
-          classes: latestDb!.classes,
-          students: latestDb!.students,
-          scoreSheets: Array.from(mergedSheetMap.values()),
-        };
-        try {
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(nextDb));
-        } catch {
-          // ignore
-        }
-        return nextDb;
+      const latestDb = normalizeDatabase(cloudData);
+      const curDb = dbRef.current;
+      const mergedSheetMap = new Map((curDb?.scoreSheets || []).map((s) => [s.id, s]));
+      latestDb.scoreSheets.forEach((srv) => {
+        mergedSheetMap.set(srv.id, srv);
       });
+
+      const nextDb: AppDatabase = curDb
+        ? {
+            ...curDb,
+            classes: latestDb.classes,
+            students: latestDb.students,
+            scoreSheets: Array.from(mergedSheetMap.values()),
+          }
+        : latestDb;
+
+      applyHydratedDb(nextDb, cloudUser.id);
+      setCloudSyncError(null);
+      setSaveStatus('saved');
 
       const classSheetsCount = activeClass
         ? latestDb.scoreSheets.filter((s) => s.classId === activeClass.id).length
         : latestDb.scoreSheets.length;
-      return { ok: true, sheetsCount: classSheetsCount, source };
+      return { ok: true, sheetsCount: classSheetsCount, source: 'Supabase Cloud' };
     } catch {
       return { ok: false, sheetsCount: 0, source: 'Database' };
     }
@@ -1396,19 +1386,27 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           )}
           <div className="flex items-center justify-between px-1 text-[11px] text-slate-500">
             <span>
-              {cloudUser && cloudRealtimeStatus === 'live' ? 'Real-time Live៖' : 'ទិន្នន័យ៖'}
+              {cloudUser && cloudRealtimeStatus === 'live' ? 'Real-time DB៖' : 'Database៖'}
             </span>
-            {saveStatus === 'saving' || cloudSyncing ? (
+            {saveStatus === 'error' || cloudSyncError ? (
+              <button
+                type="button"
+                onClick={() => setCloudModalOpen(true)}
+                className="inline-flex items-center gap-1 text-rose-600 font-extrabold hover:underline"
+              >
+                <AlertTriangle className="h-3.5 w-3.5" /> បរាជ័យ (ចុចមើល)
+              </button>
+            ) : saveStatus === 'saving' || cloudSyncing ? (
               <span className="inline-flex items-center gap-1 text-amber-600 font-bold">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> កំពុងរក្សាទុក...
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
-                <CheckCircle2 className="h-3.5 w-3.5" /> រក្សាទុកស្វ័យប្រវត្តិ
+                <CheckCircle2 className="h-3.5 w-3.5" /> រក្សាទុកក្នុង DB រួច
               </span>
             )}
           </div>
-          {cloudUser ? (
+          {cloudUser && (
             <button
               type="button"
               onClick={async () => {
@@ -1419,18 +1417,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             >
               <LogOut className="h-3.5 w-3.5" /> ចាកចេញ (Sign Out)
             </button>
-          ) : isOfflineDemo && isSupabaseConfigured ? (
-            <button
-              type="button"
-              onClick={() => {
-                exitOfflineDemo();
-                onNavigatePath('/login');
-              }}
-              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
-            >
-              <Cloud className="h-3.5 w-3.5" /> ចូលគណនី Supabase Auth
-            </button>
-          ) : null}
+          )}
         </div>
       </aside>
 
@@ -1494,7 +1481,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             </nav>
 
             <div className="border-t border-slate-100 pt-3 mt-3 space-y-2">
-              {cloudUser ? (
+              {cloudUser && (
                 <button
                   type="button"
                   onClick={async () => {
@@ -1506,19 +1493,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 >
                   <LogOut className="h-4 w-4" /> ចាកចេញ ({cloudUser.email})
                 </button>
-              ) : isOfflineDemo && isSupabaseConfigured ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    exitOfflineDemo();
-                    onNavigatePath('/login');
-                  }}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-xs font-bold text-indigo-800"
-                >
-                  <Cloud className="h-4 w-4" /> ចូលគណនី Supabase Auth
-                </button>
-              ) : null}
+              )}
             </div>
           </div>
         </div>
@@ -1628,6 +1603,28 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         </div>
 
         <main className="flex-1 p-3.5 sm:p-5 lg:p-7 pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1380px] w-full mx-auto">
+          {cloudSyncError && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900 shadow-xs no-print">
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-extrabold">
+                    មិនទាន់រក្សាទុកចូល Database Supabase បានទេ៖ {cloudSyncError}
+                  </p>
+                  <p className="text-[11px] text-rose-700">
+                    សូមពិនិត្យការកំណត់ Database ក្នុង Supabase ឬចុច «ពិនិត្យ & បញ្ជូនម្ដងទៀត»។
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCloudModalOpen(true)}
+                className="rounded-xl bg-rose-600 px-3 py-1.5 text-[11px] font-extrabold text-white shrink-0"
+              >
+                ពិនិត្យ & បញ្ជូនម្ដងទៀត
+              </button>
+            </div>
+          )}
           {!activeClass && activeTab !== 'settings' ? (
             <div className="mx-auto max-w-2xl rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm text-center space-y-4 my-4">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
@@ -1886,6 +1883,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         onClose={() => setCloudModalOpen(false)}
         user={cloudUser}
         cloudSyncing={cloudSyncing}
+        cloudSyncError={cloudSyncError}
         realtimeStatus={cloudRealtimeStatus}
         lastRealtimeSyncAt={lastRealtimeSyncAt}
         onManualSyncNow={handleManualCloudSync}

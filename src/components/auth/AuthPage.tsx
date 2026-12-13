@@ -13,7 +13,6 @@ import {
   Mail,
   ShieldCheck,
   UserPlus,
-  WifiOff,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { isSupabaseConfigured } from '../../lib/supabase';
@@ -35,7 +34,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     signUpWithEmail,
     sendPasswordReset,
     updatePassword,
-    enterOfflineDemo,
   } = useAuth();
 
   const [mode, setMode] = useState<'signin' | 'signup' | 'forgot' | 'recovery'>(
@@ -309,25 +307,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             </button>
           </form>
 
-          {/* Local Offline Fallback Option */}
-          <div className="border-t border-slate-100 pt-3 space-y-2">
-            {!isSupabaseConfigured && (
-              <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-2.5">
-                មិនទាន់ឃើញ `VITE_SUPABASE_URL` និង `VITE_SUPABASE_PUBLISHABLE_KEY` ក្នុង `.env` ទេ។
+          {!isSupabaseConfigured && (
+            <div className="border-t border-slate-100 pt-3">
+              <p className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2.5 leading-relaxed">
+                មិនទាន់ឃើញការកំណត់ <code>VITE_SUPABASE_URL</code> និង <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> ក្នុង Environment Variables ទេ។ សូមភ្ជាប់ Supabase ជាមុនសិន។
               </p>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                enterOfflineDemo();
-                onAuthSuccess?.(intendedPath);
-              }}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 transition"
-            >
-              <WifiOff className="h-3.5 w-3.5 text-slate-500" />
-              ប្រើប្រាស់របៀប Offline (Local Server ក្នុងម៉ាស៊ីន)
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

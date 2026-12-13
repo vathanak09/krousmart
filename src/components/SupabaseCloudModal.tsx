@@ -21,6 +21,7 @@ interface SupabaseCloudModalProps {
   onClose: () => void;
   user: User | null;
   cloudSyncing: boolean;
+  cloudSyncError?: string | null;
   realtimeStatus?: CloudRealtimeStatus;
   lastRealtimeSyncAt?: string | null;
   onManualSyncNow: () => Promise<void>;
@@ -33,6 +34,7 @@ export const SupabaseCloudModal: React.FC<SupabaseCloudModalProps> = ({
   onClose,
   user,
   cloudSyncing,
+  cloudSyncError,
   realtimeStatus = 'disconnected',
   lastRealtimeSyncAt,
   onManualSyncNow,
@@ -180,6 +182,16 @@ export const SupabaseCloudModal: React.FC<SupabaseCloudModalProps> = ({
               )}
             </div>
 
+            {cloudSyncError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 space-y-1 text-xs text-rose-800">
+                <p className="font-extrabold">មានបញ្ហាក្នុងការភ្ជាប់ ឬរក្សាទុកទៅ Database៖</p>
+                <p className="font-mono text-[11px] break-words">{cloudSyncError}</p>
+                <p className="text-[11px] text-rose-700">
+                  សូមប្រាកដថាអ្នកបានដំណើរការ SQL Schema (<code>supabase/FULL_SETUP_ALL_IN_ONE.sql</code>) ក្នុង Supabase SQL Editor រួចរាល់ ហើយចុច «បញ្ជូនទិន្នន័យទៅ Cloud ឥឡូវនេះ»។
+                </p>
+              </div>
+            )}
+
             <div className="flex flex-col gap-2">
               <button
                 type="button"
@@ -212,7 +224,7 @@ export const SupabaseCloudModal: React.FC<SupabaseCloudModalProps> = ({
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs sm:text-sm font-semibold text-rose-700 hover:bg-rose-100"
               >
                 <LogOut className="h-4 w-4" />
-                ចាកចេញពីគណនី Cloud (ប្ដូរមក Offline)
+                ចាកចេញពីគណនី (Sign Out)
               </button>
             </div>
           </div>

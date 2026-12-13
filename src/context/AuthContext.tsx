@@ -1,8 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { JwtPayload, Session, User } from '@supabase/supabase-js';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
-
-const OFFLINE_DEMO_KEY = 'krou_smart_offline_demo_v1';
+import { supabase } from '../lib/supabase';
 
 interface AuthContextValue {
   user: User | null;
@@ -10,7 +8,6 @@ interface AuthContextValue {
   claims: JwtPayload | null;
   authLoading: boolean;
   isRecoveryMode: boolean;
-  isOfflineDemo: boolean;
   isAuthenticated: boolean;
   canAccessApp: boolean;
   signInWithPassword: (email: string, password: string) => Promise<void>;
@@ -21,8 +18,6 @@ interface AuthContextValue {
   sendPasswordReset: (email: string) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
   signOut: () => Promise<void>;
-  enterOfflineDemo: () => void;
-  exitOfflineDemo: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -33,14 +28,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [claims, setClaims] = useState<JwtPayload | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(Boolean(supabase));
   const [isRecoveryMode, setIsRecoveryMode] = useState<boolean>(false);
-  const [isOfflineDemo, setIsOfflineDemo] = useState<boolean>(() => {
-    if (!isSupabaseConfigured) return true;
-    try {
-      return sessionStorage.getItem(OFFLINE_DEMO_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
 
   const applyVerifiedSession = useCallback(async (nextSession: Session | null) => {
     if (!supabase || !nextSession) {
@@ -118,14 +105,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
       await applyVerifiedSession(nextSession);
-      if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
-        setIsOfflineDemo(false);
-        try {
-          sessionStorage.removeItem(OFFLINE_DEMO_KEY);
-        } catch {
-          // ignore
-        }
-      }
       setAuthLoading(false);
     });
 
@@ -185,34 +164,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthSession(null);
     setUser(null);
     setClaims(null);
-    setIsOfflineDemo(false);
-    try {
-      sessionStorage.removeItem(OFFLINE_DEMO_KEY);
-    } catch {
-      // ignore
-    }
-  };
-
-  const enterOfflineDemo = () => {
-    setIsOfflineDemo(true);
-    try {
-      sessionStorage.setItem(OFFLINE_DEMO_KEY, '1');
-    } catch {
-      // ignore
-    }
-  };
-
-  const exitOfflineDemo = () => {
-    setIsOfflineDemo(false);
-    try {
-      sessionStorage.removeItem(OFFLINE_DEMO_KEY);
-    } catch {
-      // ignore
-    }
   };
 
   const isAuthenticated = Boolean(user && authSession);
-  const canAccessApp = isAuthenticated || isOfflineDemo;
+  const canAccessApp = isAuthenticated;
 
   return (
     <AuthContext.Provider
@@ -222,7 +177,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         claims,
         authLoading,
         isRecoveryMode,
-        isOfflineDemo,
         isAuthenticated,
         canAccessApp,
         signInWithPassword,
@@ -230,8 +184,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sendPasswordReset,
         updatePassword,
         signOut,
-        enterOfflineDemo,
-        exitOfflineDemo,
       }}
     >
       {children}

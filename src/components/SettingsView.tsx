@@ -1463,16 +1463,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <h3 className="text-base font-extrabold text-slate-900">{cls.name}</h3>
-                        {cls.track === 'science' && (
-                          <span className="rounded-md bg-emerald-100 border border-emerald-200 px-2 py-0.5 text-[10px] font-extrabold text-emerald-900">
-                            SC • វិទ្យាសាស្ត្រពិត
-                          </span>
-                        )}
-                        {cls.track === 'social' && (
-                          <span className="rounded-md bg-amber-100 border border-amber-200 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
-                            SS • វិ.សង្គម
-                          </span>
-                        )}
                         <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                           {cls.classCode}
                         </span>
@@ -2132,97 +2122,59 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">ផ្នែក / ប្រភេទ</label>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">ផ្នែក</label>
                 <AppSelect
                   value={editingClass.track}
-                  onChange={(val) =>
-                    setEditingClass({ ...editingClass, track: val as HighSchoolTrack })
-                  }
+                  onChange={(val) => {
+                    const nextTrack = val as HighSchoolTrack;
+                    const isNewCls = !db.classes.some((c) => c.id === editingClass.id);
+                    if (
+                      (nextTrack === 'science' || nextTrack === 'social') &&
+                      (editingClass.gradeLevel === 'ថ្នាក់ទី ១១' ||
+                        editingClass.gradeLevel === 'ថ្នាក់ទី ១២')
+                    ) {
+                      const presetId = resolveUpperSecondaryPresetId(
+                        editingClass.gradeLevel,
+                        nextTrack
+                      );
+                      const preset = SUBJECT_PRESETS.find((p) => p.id === presetId);
+                      setSelectedPresetId(presetId);
+                      setEditingClass({
+                        ...editingClass,
+                        track: nextTrack,
+                        ...(isNewCls && preset
+                          ? {
+                              englishDeduction: preset.englishDeduction,
+                              gradingScale: preset.gradingScale,
+                              subjects: preset.subjects.map((s) => ({ ...s })),
+                            }
+                          : {}),
+                      });
+                    } else {
+                      setEditingClass({ ...editingClass, track: nextTrack });
+                    }
+                  }}
                   title="ផ្នែកសិក្សា"
-                  options={[
-                    { value: 'lower_sec', label: 'ថ្នាក់ទី ៧–៩' },
-                    { value: 'general_10', label: 'ថ្នាក់ទី ១០ ទូទៅ' },
-                    { value: 'science', label: 'SC — វិទ្យាសាស្ត្រពិត (១១–១២)' },
-                    { value: 'social', label: 'SS — វិ.សង្គម (១១–១២)' },
-                    { value: 'custom', label: 'ផ្សេងៗ' },
-                  ]}
+                  options={
+                    editingClass.gradeLevel === 'ថ្នាក់ទី ១១' ||
+                    editingClass.gradeLevel === 'ថ្នាក់ទី ១២'
+                      ? [
+                          { value: 'science', label: 'វិទ្យាសាស្ត្រពិត' },
+                          { value: 'social', label: 'វិទ្យាសាស្ត្រសង្គម' },
+                          { value: 'custom', label: 'ផ្សេងៗ' },
+                        ]
+                      : [
+                          { value: 'lower_sec', label: 'ថ្នាក់ទី ៧–៩' },
+                          { value: 'general_10', label: 'ថ្នាក់ទី ១០ ទូទៅ' },
+                          { value: 'science', label: 'វិទ្យាសាស្ត្រពិត' },
+                          { value: 'social', label: 'វិទ្យាសាស្ត្រសង្គម' },
+                          { value: 'custom', label: 'ផ្សេងៗ' },
+                        ]
+                  }
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold"
                 />
               </div>
             </div>
-
-            {(editingClass.gradeLevel === 'ថ្នាក់ទី ១១' ||
-              editingClass.gradeLevel === 'ថ្នាក់ទី ១២' ||
-              editingClass.track === 'science' ||
-              editingClass.track === 'social') && (
-              <div className="rounded-2xl border border-indigo-100 bg-indigo-50/60 p-3 space-y-2">
-                <span className="block text-[11px] font-extrabold text-indigo-950">
-                  ប្រភេទថ្នាក់ទី ១១–១២ (ជ្រើស ១ ក្នុងចំណោម ២)៖
-                </span>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const presetId = resolveUpperSecondaryPresetId(
-                        editingClass.gradeLevel,
-                        'science'
-                      );
-                      const preset = SUBJECT_PRESETS.find((p) => p.id === presetId);
-                      const isNewCls = !db.classes.some((c) => c.id === editingClass.id);
-                      setSelectedPresetId(presetId);
-                      setEditingClass({
-                        ...editingClass,
-                        track: 'science',
-                        ...(isNewCls && preset
-                          ? {
-                              englishDeduction: preset.englishDeduction,
-                              gradingScale: preset.gradingScale,
-                              subjects: preset.subjects.map((s) => ({ ...s })),
-                            }
-                          : {}),
-                      });
-                    }}
-                    className={`rounded-xl border px-3 py-2 text-left text-xs font-extrabold transition ${
-                      editingClass.track === 'science'
-                        ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
-                        : 'border-slate-200 bg-white text-slate-700'
-                    }`}
-                  >
-                    SC (វិទ្យាសាស្ត្រពិត)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const presetId = resolveUpperSecondaryPresetId(
-                        editingClass.gradeLevel,
-                        'social'
-                      );
-                      const preset = SUBJECT_PRESETS.find((p) => p.id === presetId);
-                      const isNewCls = !db.classes.some((c) => c.id === editingClass.id);
-                      setSelectedPresetId(presetId);
-                      setEditingClass({
-                        ...editingClass,
-                        track: 'social',
-                        ...(isNewCls && preset
-                          ? {
-                              englishDeduction: preset.englishDeduction,
-                              gradingScale: preset.gradingScale,
-                              subjects: preset.subjects.map((s) => ({ ...s })),
-                            }
-                          : {}),
-                      });
-                    }}
-                    className={`rounded-xl border px-3 py-2 text-left text-xs font-extrabold transition ${
-                      editingClass.track === 'social'
-                        ? 'border-amber-500 bg-amber-500 text-white shadow-xs'
-                        : 'border-slate-200 bg-white text-slate-700'
-                    }`}
-                  >
-                    SS (វិ.សង្គម)
-                  </button>
-                </div>
-              </div>
-            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>

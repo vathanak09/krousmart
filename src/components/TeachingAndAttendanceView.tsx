@@ -23,6 +23,7 @@ import {
   DAYS_OF_WEEK_KH,
   TIMETABLE_PERIOD_ROWS,
   TimetablePeriodRowDef,
+  TRACK_LABEL_MAP,
   resolveTimetableRowForSlot,
 } from '../utils/constants';
 import { AppDatePicker, AppSelect } from './ui/SystemControls';
@@ -561,16 +562,9 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-[13px] pt-1 border-b border-slate-200 pb-2">
                     <div className="flex flex-wrap items-center gap-2 font-extrabold">
                       <span>ថ្នាក់ {activeClass.name}</span>
-                      {activeClass.track === 'science' && (
-                        <span className="rounded-md bg-emerald-100 border border-emerald-200 px-2 py-0.5 text-[10px] font-extrabold text-emerald-900">
-                          SC • វិទ្យាសាស្ត្រពិត
-                        </span>
-                      )}
-                      {activeClass.track === 'social' && (
-                        <span className="rounded-md bg-amber-100 border border-amber-200 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
-                          SS • វិ.សង្គម
-                        </span>
-                      )}
+                      <span className="text-xs font-semibold text-slate-500">
+                        ({activeClass.gradeLevel} • {TRACK_LABEL_MAP[activeClass.track]})
+                      </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-3 text-slate-700 font-semibold">
                       <span>

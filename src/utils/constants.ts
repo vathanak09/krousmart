@@ -324,7 +324,7 @@ export const SUBJECT_PRESETS: SubjectPreset[] = [
   },
   {
     id: 'hssp_g11_sci',
-    label: 'ថ្នាក់ទី ១១ SC • វិទ្យាសាស្ត្រពិត (សរុប ៧២៥ • មេគុណ ១៤.៥)',
+    label: 'ថ្នាក់ទី ១១ វិទ្យាសាស្ត្រពិត (សរុប ៧២៥ • មេគុណ ១៤.៥)',
     description: 'ខ្មែរ 75, គណិត 125, រូប/គីមី/ជីវៈ 75, ប្រវត្តិ/IT/សីល/ផែនដី/ភូមិ/បរទេស 50',
     track: 'science',
     defaultGradeLevel: 'ថ្នាក់ទី ១១',
@@ -348,7 +348,7 @@ export const SUBJECT_PRESETS: SubjectPreset[] = [
   },
   {
     id: 'hssp_g11_soc',
-    label: 'ថ្នាក់ទី ១១ SS • វិ.សង្គម (សរុប ៧២៥ • មេគុណ ១៤.៥)',
+    label: 'ថ្នាក់ទី ១១ វិទ្យាសាស្ត្រសង្គម (សរុប ៧២៥ • មេគុណ ១៤.៥)',
     description: 'ខ្មែរ 125, គណិត/ប្រវត្តិ/សីល/ភូមិ 75, រូប/គីមី/ជីវៈ/IT/ផែនដី/បរទេស 50',
     track: 'social',
     defaultGradeLevel: 'ថ្នាក់ទី ១១',
@@ -372,7 +372,7 @@ export const SUBJECT_PRESETS: SubjectPreset[] = [
   },
   {
     id: 'hssp_g12_sci',
-    label: 'ថ្នាក់ទី ១២ SC • វិទ្យាសាស្ត្រពិត (សរុប ៦៧៥ • មេគុណ ១៣.៥ • ENG - 25)',
+    label: 'ថ្នាក់ទី ១២ វិទ្យាសាស្ត្រពិត (សរុប ៦៧៥ • មេគុណ ១៣.៥ • ENG - 25)',
     description: 'ខ្មែរ 75, គណិត 125, រូប/គីមី/ជីវៈ 75, ប្រវត្តិ/IT/សីល/ផែនដី/ភូមិ 50 • អង់គ្លេស 50 (ដក 25)',
     track: 'science',
     defaultGradeLevel: 'ថ្នាក់ទី ១២',
@@ -396,7 +396,7 @@ export const SUBJECT_PRESETS: SubjectPreset[] = [
   },
   {
     id: 'hssp_g12_soc',
-    label: 'ថ្នាក់ទី ១២ SS • វិ.សង្គម (សរុប ៦៧៥ • មេគុណ ១៣.៥ • ENG - 25)',
+    label: 'ថ្នាក់ទី ១២ វិទ្យាសាស្ត្រសង្គម (សរុប ៦៧៥ • មេគុណ ១៣.៥ • ENG - 25)',
     description: 'ខ្មែរ 125, គណិត/ប្រវត្តិ/សីល/ភូមិ 75, រូប/គីមី/ជីវៈ/IT/ផែនដី 50 • អង់គ្លេស 50 (ដក 25)',
     track: 'social',
     defaultGradeLevel: 'ថ្នាក់ទី ១២',
@@ -423,8 +423,8 @@ export const SUBJECT_PRESETS: SubjectPreset[] = [
 export const TRACK_LABEL_MAP: Record<HighSchoolTrack, string> = {
   lower_sec: 'កម្រិតបឋមភូមិ (៧–៩)',
   general_10: 'ថ្នាក់ទី ១០ ទូទៅ',
-  science: 'SC (វិទ្យាសាស្ត្រពិត)',
-  social: 'SS (វិ.សង្គម)',
+  science: 'វិទ្យាសាស្ត្រពិត',
+  social: 'វិទ្យាសាស្ត្រសង្គម',
   custom: 'ថ្នាក់កំណត់ផ្ទាល់ខ្លួន',
 };
 

@@ -21,27 +21,12 @@ export async function processAndUploadImage(
   const filename =
     typeof fileOrDataUrl === 'string' ? 'camera-photo.jpg' : fileOrDataUrl.name || 'photo.jpg';
 
-  // 1. Try Supabase Cloud Storage if authenticated
+  // Upload directly to Supabase Cloud Storage when signed in
   try {
     const cloudUrl = await uploadFileToSupabaseStorage(optimizedDataUrl, filename);
     if (cloudUrl) return cloudUrl;
   } catch {
-    // Fallback to local server
-  }
-
-  // 2. Try local Express/Vite upload endpoint
-  try {
-    const res = await fetch('/api/upload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename, dataUrl: optimizedDataUrl }),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.url) return json.url;
-    }
-  } catch {
-    // Fallback to embedded dataUrl if offline
+    // Fallback to compact embedded JPEG dataUrl
   }
 
   return optimizedDataUrl;
@@ -56,22 +41,9 @@ export async function uploadAttachmentFile(
     const cloudUrl = await uploadFileToSupabaseStorage(dataUrl, file.name);
     if (cloudUrl) return { url: cloudUrl, name: file.name };
   } catch {
-    // Fallback
+    // Fallback to embedded dataUrl
   }
 
-  try {
-    const res = await fetch('/api/upload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename: file.name, dataUrl }),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.url) return { url: json.url, name: file.name };
-    }
-  } catch {
-    // Fallback
-  }
   return { url: dataUrl, name: file.name };
 }
 

@@ -84,6 +84,15 @@ function snapshotDatabaseCloudIds(db: Pick<
   };
 }
 
+function assertNoSupabaseError(
+  error: { message: string; code?: string } | null | undefined,
+  table: string
+): void {
+  if (error) {
+    throw new Error(`${table}: ${error.message}${error.code ? ` (${error.code})` : ''}`);
+  }
+}
+
 /**
  * Deletes only rows that were previously fetched/synced for this user and explicitly removed locally.
  */
@@ -99,10 +108,15 @@ async function deleteRemovedCloudRows(
     const nextIds = currentSnapshots[table] || new Set<string>();
     const removed = Array.from(prevIds).filter((id) => !nextIds.has(id));
     if (removed.length === 0) return;
-    await supabase!.from(table).delete().eq('teacher_id', userId).in('id', removed);
+    const { error } = await supabase!.from(table).delete().eq('teacher_id', userId).in('id', removed);
+    assertNoSupabaseError(error, `${table} delete`);
   });
 
-  await Promise.allSettled(deleteTasks);
+  const results = await Promise.allSettled(deleteTasks);
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) {
+    throw failed.reason instanceof Error ? failed.reason : new Error(String(failed.reason));
+  }
 }
 
 /**
@@ -186,16 +200,20 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
     supabase.from('homeroom_narrative_reports').select('*').eq('teacher_id', userId),
   ]);
 
-  if (classesRes.error) throw classesRes.error;
+  if (profileRes.error && profileRes.error.code !== 'PGRST116') {
+    assertNoSupabaseError(profileRes.error, 'teacher_profiles');
+  }
+  assertNoSupabaseError(classesRes.error, 'classrooms');
+  const classRows = classesRes.data ?? [];
   const hasAnyCloudData =
     Boolean(profileRes.data) ||
-    (classesRes.data && classesRes.data.length > 0) ||
+    classRows.length > 0 ||
     Boolean(!teachersRes.error && teachersRes.data && teachersRes.data.length > 0);
   if (!hasAnyCloudData) {
     return null;
   }
 
-  const classes: Classroom[] = classesRes.data.map((row, idx) => ({
+  const classes: Classroom[] = classRows.map((row, idx) => ({
     id: String(row.id),
     name: String(row.name || ''),
     gradeLevel: String(row.grade_level || ''),
@@ -499,7 +517,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
     },
     { onConflict: 'teacher_id' }
   );
-  if (profErr) throw profErr;
+  assertNoSupabaseError(profErr, 'teacher_profiles');
 
   const classIds = new Set(db.classes.map((c) => c.id));
   if (db.classes.length > 0) {
@@ -509,6 +527,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
       name: c.name,
       grade_level: c.gradeLevel,
       track: c.track,
+      english_deduction: c.englishDeduction ?? 0,
       class_code: c.classCode,
       academic_year: c.academicYear,
       room_number: c.roomNumber,
@@ -553,7 +572,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
       }));
       const { error: v2Err } = await supabase.from('classrooms').upsert(v2Payload, { onConflict: 'teacher_id,id' });
       if (v2Err) {
-        await supabase.from('classrooms').upsert(
+        const { error: v1Err } = await supabase.from('classrooms').upsert(
           db.classes.map((c) => ({
             teacher_id: userId,
             id: c.id,
@@ -573,6 +592,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
           })),
           { onConflict: 'teacher_id,id' }
         );
+        assertNoSupabaseError(v1Err, 'classrooms');
       }
     }
   }
@@ -634,7 +654,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
       { onConflict: 'teacher_id,id' }
     );
     if (error) {
-      await supabase.from('students').upsert(
+      const { error: stuV1Err } = await supabase.from('students').upsert(
         validStudents.map((s) => ({
           teacher_id: userId,
           id: s.id,
@@ -661,6 +681,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
         })),
         { onConflict: 'teacher_id,id' }
       );
+      assertNoSupabaseError(stuV1Err, 'students');
     }
   }
 
@@ -694,62 +715,71 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
     homeroomReports: validReports,
   });
 
-  await Promise.allSettled([
+  const settledResults = await Promise.allSettled([
     validAssignments.length > 0
-      ? supabase.from('assignments').upsert(
-          validAssignments.map((a) => ({
-            teacher_id: userId,
-            id: a.id,
-            class_id: a.classId,
-            subject_id: a.subjectId,
-            period_id: a.periodId,
-            title: a.title,
-            category: a.category,
-            description: a.description,
-            max_score: a.maxScore,
-            assigned_date: a.assignedDate,
-            due_date: a.dueDate,
-            attachment_url: a.attachmentUrl || null,
-            attachment_name: a.attachmentName || null,
-            updated_at: nowIso,
-          })),
-          { onConflict: 'teacher_id,id' }
-        )
+      ? supabase
+          .from('assignments')
+          .upsert(
+            validAssignments.map((a) => ({
+              teacher_id: userId,
+              id: a.id,
+              class_id: a.classId,
+              subject_id: a.subjectId,
+              period_id: a.periodId,
+              title: a.title,
+              category: a.category,
+              description: a.description,
+              max_score: a.maxScore,
+              assigned_date: a.assignedDate,
+              due_date: a.dueDate,
+              attachment_url: a.attachmentUrl || null,
+              attachment_name: a.attachmentName || null,
+              updated_at: nowIso,
+            })),
+            { onConflict: 'teacher_id,id' }
+          )
+          .then(({ error }) => assertNoSupabaseError(error, 'assignments'))
       : Promise.resolve(),
     validSubmissions.length > 0
-      ? supabase.from('assignment_submissions').upsert(
-          validSubmissions.map((s) => ({
-            teacher_id: userId,
-            id: s.id,
-            assignment_id: s.assignmentId,
-            student_id: s.studentId,
-            status: s.status,
-            score: s.score,
-            feedback: s.feedback,
-            updated_at: s.updatedAt || nowIso,
-          })),
-          { onConflict: 'teacher_id,id' }
-        )
+      ? supabase
+          .from('assignment_submissions')
+          .upsert(
+            validSubmissions.map((s) => ({
+              teacher_id: userId,
+              id: s.id,
+              assignment_id: s.assignmentId,
+              student_id: s.studentId,
+              status: s.status,
+              score: s.score,
+              feedback: s.feedback,
+              updated_at: s.updatedAt || nowIso,
+            })),
+            { onConflict: 'teacher_id,id' }
+          )
+          .then(({ error }) => assertNoSupabaseError(error, 'assignment_submissions'))
       : Promise.resolve(),
     validLogs.length > 0
-      ? supabase.from('teaching_logs').upsert(
-          validLogs.map((l) => ({
-            teacher_id: userId,
-            id: l.id,
-            class_id: l.classId,
-            subject_id: l.subjectId,
-            taught_date: l.date,
-            time_slot: l.timeSlot,
-            chapter: l.chapter,
-            lesson_title: l.lessonTitle,
-            activities: l.activities,
-            homework_given: l.homeworkGiven,
-            next_lesson_plan: l.nextLessonPlan,
-            issues_notes: l.issuesNotes,
-            updated_at: nowIso,
-          })),
-          { onConflict: 'teacher_id,id' }
-        )
+      ? supabase
+          .from('teaching_logs')
+          .upsert(
+            validLogs.map((l) => ({
+              teacher_id: userId,
+              id: l.id,
+              class_id: l.classId,
+              subject_id: l.subjectId,
+              taught_date: l.date,
+              time_slot: l.timeSlot,
+              chapter: l.chapter,
+              lesson_title: l.lessonTitle,
+              activities: l.activities,
+              homework_given: l.homeworkGiven,
+              next_lesson_plan: l.nextLessonPlan,
+              issues_notes: l.issuesNotes,
+              updated_at: nowIso,
+            })),
+            { onConflict: 'teacher_id,id' }
+          )
+          .then(({ error }) => assertNoSupabaseError(error, 'teaching_logs'))
       : Promise.resolve(),
     validAtt.length > 0
       ? (async () => {
@@ -775,7 +805,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
             { onConflict: 'teacher_id,id' }
           );
           if (error) {
-            await supabase.from('attendance_records').upsert(
+            const { error: attV1Err } = await supabase.from('attendance_records').upsert(
               validAtt.map((r) => ({
                 teacher_id: userId,
                 id: r.id,
@@ -787,6 +817,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
               })),
               { onConflict: 'teacher_id,id' }
             );
+            assertNoSupabaseError(attV1Err, 'attendance_records');
           }
         })()
       : Promise.resolve(),
@@ -811,7 +842,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
             { onConflict: 'teacher_id,id' }
           );
           if (error) {
-            await supabase.from('class_score_sheets').upsert(
+            const { error: sheetV1Err } = await supabase.from('class_score_sheets').upsert(
               validSheets.map((sh) => ({
                 teacher_id: userId,
                 id: sh.id,
@@ -823,6 +854,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
               })),
               { onConflict: 'teacher_id,id' }
             );
+            assertNoSupabaseError(sheetV1Err, 'class_score_sheets');
           }
         })()
       : Promise.resolve(),
@@ -869,7 +901,7 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
               { onConflict: 'teacher_id,id' }
             );
             if (v5Err) {
-              await supabase.from('school_teacher_accounts').upsert(
+              const { error: v2Err } = await supabase.from('school_teacher_accounts').upsert(
                 db.teachers.map((t) => ({
                   teacher_id: userId,
                   id: t.id,
@@ -884,108 +916,131 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
                 })),
                 { onConflict: 'teacher_id,id' }
               );
+              assertNoSupabaseError(v2Err, 'school_teacher_accounts');
             }
           }
         })()
       : Promise.resolve(),
     validAccounts.length > 0
-      ? supabase.from('class_access_accounts').upsert(
-          validAccounts.map((a) => ({
-            teacher_id: userId,
-            id: a.id,
-            class_id: a.classId,
-            role: 'class_leader',
-            leader_position: a.leaderPosition,
-            display_name: a.displayName,
-            phone: a.phone || '',
-            student_id: a.studentId || '',
-            access_code: a.accessCode,
-            pin_code: a.pin,
-            active: a.active,
-            updated_at: nowIso,
-          })),
-          { onConflict: 'teacher_id,id' }
-        )
+      ? supabase
+          .from('class_access_accounts')
+          .upsert(
+            validAccounts.map((a) => ({
+              teacher_id: userId,
+              id: a.id,
+              class_id: a.classId,
+              role: 'class_leader',
+              leader_position: a.leaderPosition,
+              display_name: a.displayName,
+              phone: a.phone || '',
+              student_id: a.studentId || '',
+              access_code: a.accessCode,
+              pin_code: a.pin,
+              active: a.active,
+              updated_at: nowIso,
+            })),
+            { onConflict: 'teacher_id,id' }
+          )
+          .then(({ error }) => assertNoSupabaseError(error, 'class_access_accounts'))
       : Promise.resolve(),
     validBehavior.length > 0
-      ? supabase.from('behavior_logs').upsert(
-          validBehavior.map((b) => ({
-            teacher_id: userId,
-            id: b.id,
-            class_id: b.classId,
-            student_id: b.studentId,
-            log_date: b.date,
-            log_type: b.type,
-            title: b.title,
-            description: b.description,
-            recorded_by: b.recordedBy,
-          })),
-          { onConflict: 'teacher_id,id' }
-        )
+      ? supabase
+          .from('behavior_logs')
+          .upsert(
+            validBehavior.map((b) => ({
+              teacher_id: userId,
+              id: b.id,
+              class_id: b.classId,
+              student_id: b.studentId,
+              log_date: b.date,
+              log_type: b.type,
+              title: b.title,
+              description: b.description,
+              recorded_by: b.recordedBy,
+            })),
+            { onConflict: 'teacher_id,id' }
+          )
+          .then(({ error }) => assertNoSupabaseError(error, 'behavior_logs'))
       : Promise.resolve(),
     validDaily.length > 0
-      ? supabase.from('class_daily_logs').upsert(
-          validDaily.map((d) => ({
-            teacher_id: userId,
-            id: d.id,
-            class_id: d.classId,
-            log_date: d.date,
-            session: d.session,
-            cleanliness: d.cleanliness,
-            duty_group: d.dutyGroup,
-            teacher_presence_note: d.teacherPresenceNote,
-            discipline_note: d.disciplineNote,
-            recorded_by_role: d.recordedByRole,
-            recorded_by_name: d.recordedByName,
-          })),
-          { onConflict: 'teacher_id,id' }
-        )
+      ? supabase
+          .from('class_daily_logs')
+          .upsert(
+            validDaily.map((d) => ({
+              teacher_id: userId,
+              id: d.id,
+              class_id: d.classId,
+              log_date: d.date,
+              session: d.session,
+              cleanliness: d.cleanliness,
+              duty_group: d.dutyGroup,
+              teacher_presence_note: d.teacherPresenceNote,
+              discipline_note: d.disciplineNote,
+              recorded_by_role: d.recordedByRole,
+              recorded_by_name: d.recordedByName,
+            })),
+            { onConflict: 'teacher_id,id' }
+          )
+          .then(({ error }) => assertNoSupabaseError(error, 'class_daily_logs'))
       : Promise.resolve(),
     validPrior.length > 0
-      ? supabase.from('student_prior_transcripts').upsert(
-          validPrior.map((p) => ({
-            teacher_id: userId,
-            id: p.id,
-            student_id: p.studentId,
-            academic_year: p.academicYear,
-            grade_level: p.gradeLevel,
-            school_name: p.schoolName,
-            track_label: p.trackLabel,
-            sem1_average: p.sem1Average,
-            sem2_average: p.sem2Average,
-            annual_average: p.annualAverage,
-            rank: p.rank,
-            grade_letter: p.gradeLetter,
-            absent_permission: p.absentPermission,
-            absent_unexcused: p.absentUnexcused,
-            conduct: p.conduct,
-            outcome: p.outcome,
-            teacher_note: p.teacherNote,
-            updated_at: nowIso,
-          })),
-          { onConflict: 'teacher_id,id' }
-        )
+      ? supabase
+          .from('student_prior_transcripts')
+          .upsert(
+            validPrior.map((p) => ({
+              teacher_id: userId,
+              id: p.id,
+              student_id: p.studentId,
+              academic_year: p.academicYear,
+              grade_level: p.gradeLevel,
+              school_name: p.schoolName,
+              track_label: p.trackLabel,
+              sem1_average: p.sem1Average,
+              sem2_average: p.sem2Average,
+              annual_average: p.annualAverage,
+              rank: p.rank,
+              grade_letter: p.gradeLetter,
+              absent_permission: p.absentPermission,
+              absent_unexcused: p.absentUnexcused,
+              conduct: p.conduct,
+              outcome: p.outcome,
+              teacher_note: p.teacherNote,
+              updated_at: nowIso,
+            })),
+            { onConflict: 'teacher_id,id' }
+          )
+          .then(({ error }) => assertNoSupabaseError(error, 'student_prior_transcripts'))
       : Promise.resolve(),
     validReports.length > 0
-      ? supabase.from('homeroom_narrative_reports').upsert(
-          validReports.map((r) => ({
-            teacher_id: userId,
-            id: r.id,
-            class_id: r.classId,
-            period_label: r.periodLabel,
-            general_situation: r.generalSituation,
-            discipline_summary: r.disciplineSummary,
-            parent_meetings_count: r.parentMeetingsCount,
-            parent_meetings_note: r.parentMeetingsNote,
-            support_for_weak_students: r.supportForWeakStudents,
-            challenges: r.challenges,
-            recommendations: r.recommendations,
-            updated_at: nowIso,
-          })),
-          { onConflict: 'teacher_id,id' }
-        )
+      ? supabase
+          .from('homeroom_narrative_reports')
+          .upsert(
+            validReports.map((r) => ({
+              teacher_id: userId,
+              id: r.id,
+              class_id: r.classId,
+              period_label: r.periodLabel,
+              general_situation: r.generalSituation,
+              discipline_summary: r.disciplineSummary,
+              parent_meetings_count: r.parentMeetingsCount,
+              parent_meetings_note: r.parentMeetingsNote,
+              support_for_weak_students: r.supportForWeakStudents,
+              challenges: r.challenges,
+              recommendations: r.recommendations,
+              updated_at: nowIso,
+            })),
+            { onConflict: 'teacher_id,id' }
+          )
+          .then(({ error }) => assertNoSupabaseError(error, 'homeroom_narrative_reports'))
       : Promise.resolve(),
   ]);
+
+  const failures = settledResults
+    .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+    .map((r) => (r.reason instanceof Error ? r.reason.message : String(r.reason)));
+  if (failures.length > 0) {
+    throw new Error(failures[0]);
+  }
 
   await deleteRemovedCloudRows(userId, currentSnapshots);
   lastCloudIdsByUser.set(userId, currentSnapshots);

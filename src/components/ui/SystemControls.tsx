@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Calendar,
   Check,
@@ -60,6 +61,7 @@ export const AppSelect: React.FC<AppSelectProps> = ({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [customDraft, setCustomDraft] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const selectedOption = useMemo(
     () => options.find((o) => o.value === value),
@@ -68,6 +70,12 @@ export const AppSelect: React.FC<AppSelectProps> = ({
 
   const displayLabel = selectedOption?.label || value || placeholder;
   const showSearch = searchable ?? options.length > 7;
+
+  useEffect(() => {
+    if (open && showSearch && typeof window !== 'undefined' && window.innerWidth >= 640) {
+      window.setTimeout(() => searchInputRef.current?.focus(), 40);
+    }
+  }, [open, showSearch]);
 
   const filteredOptions = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -101,144 +109,147 @@ export const AppSelect: React.FC<AppSelectProps> = ({
         <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-65" />
       </button>
 
-      {open && (
-        <div
-          className="ks-picker-backdrop no-print"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setOpen(false);
-          }}
-        >
-          <div className="ks-modal-card max-w-md rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl border border-slate-200 flex flex-col">
-            {/* Header */}
-            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
-              <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
-                {title || placeholder}
-              </span>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {allowClear && value && (
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="ks-picker-backdrop no-print"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setOpen(false);
+            }}
+          >
+            <div className="ks-modal-card max-w-md rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl border border-slate-200 flex flex-col">
+              {/* Header */}
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+                <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                  {title || placeholder}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {allowClear && value && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChange('');
+                        setOpen(false);
+                      }}
+                      className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-600 hover:bg-slate-100"
+                    >
+                      សម្អាត
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => {
-                      onChange('');
-                      setOpen(false);
-                    }}
-                    className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-600 hover:bg-slate-100"
+                    onClick={() => setOpen(false)}
+                    className="rounded-xl border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100"
+                    aria-label="បិទ"
                   >
-                    សម្អាត
+                    <X className="h-4 w-4" />
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setOpen(false)}
-                  className="rounded-xl border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100"
-                  aria-label="បិទ"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            {/* Search bar */}
-            {showSearch && (
-              <div className="shrink-0 border-b border-slate-100 px-3.5 py-2.5 bg-slate-50/70">
-                <div className="relative">
-                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                  <input
-                    type="text"
-                    autoFocus
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder="ស្វែងរកក្នុងបញ្ជី..."
-                    className="w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 py-2 text-xs font-semibold focus:border-indigo-500 focus:outline-none"
-                  />
                 </div>
               </div>
-            )}
 
-            {/* Options List */}
-            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2.5 space-y-1 max-h-[54dvh]">
-              {filteredOptions.length === 0 ? (
-                <p className="py-6 text-center text-xs text-slate-400">{emptyText}</p>
-              ) : (
-                filteredOptions.map((opt, idx) => {
-                  const prevGroup = idx > 0 ? filteredOptions[idx - 1].group : undefined;
-                  const showGroupHeader = opt.group && opt.group !== prevGroup;
-                  const active = opt.value === value;
-                  return (
-                    <React.Fragment key={`${opt.value}_${idx}`}>
-                      {showGroupHeader && (
-                        <p className="px-2.5 pt-2 pb-0.5 text-[10px] font-extrabold uppercase tracking-wider text-indigo-600">
-                          {opt.group}
-                        </p>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onChange(opt.value);
-                          setOpen(false);
-                        }}
-                        className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs transition ${
-                          active
-                            ? 'bg-indigo-600 text-white font-extrabold shadow-2xs'
-                            : 'text-slate-800 hover:bg-indigo-50/70 font-semibold'
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate">{opt.label}</p>
-                          {opt.subLabel && (
-                            <p
-                              className={`text-[10px] truncate ${
-                                active ? 'text-indigo-100' : 'text-slate-400'
-                              }`}
-                            >
-                              {opt.subLabel}
-                            </p>
-                          )}
-                        </div>
-                        {active && <Check className="h-4 w-4 shrink-0" />}
-                      </button>
-                    </React.Fragment>
-                  );
-                })
+              {/* Search bar */}
+              {showSearch && (
+                <div className="shrink-0 border-b border-slate-100 px-3.5 py-2.5 bg-slate-50/70">
+                  <div className="relative">
+                    <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder="ស្វែងរកក្នុងបញ្ជី..."
+                      className="w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 py-2 text-xs font-semibold focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
               )}
-            </div>
 
-            {/* Optional Custom Entry Footer */}
-            {allowCustom && (
-              <div className="shrink-0 border-t border-slate-100 bg-slate-50 px-3.5 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={customDraft}
-                    onChange={(e) => setCustomDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && customDraft.trim()) {
-                        e.preventDefault();
+              {/* Options List */}
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y p-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-1 max-h-[60dvh]">
+                {filteredOptions.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-400">{emptyText}</p>
+                ) : (
+                  filteredOptions.map((opt, idx) => {
+                    const prevGroup = idx > 0 ? filteredOptions[idx - 1].group : undefined;
+                    const showGroupHeader = opt.group && opt.group !== prevGroup;
+                    const active = opt.value === value;
+                    return (
+                      <React.Fragment key={`${opt.value}_${idx}`}>
+                        {showGroupHeader && (
+                          <p className="px-2.5 pt-2 pb-0.5 text-[10px] font-extrabold uppercase tracking-wider text-indigo-600">
+                            {opt.group}
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onChange(opt.value);
+                            setOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs transition ${
+                            active
+                              ? 'bg-indigo-600 text-white font-extrabold shadow-2xs'
+                              : 'text-slate-800 hover:bg-indigo-50/70 font-semibold'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate">{opt.label}</p>
+                            {opt.subLabel && (
+                              <p
+                                className={`text-[10px] truncate ${
+                                  active ? 'text-indigo-100' : 'text-slate-400'
+                                }`}
+                              >
+                                {opt.subLabel}
+                              </p>
+                            )}
+                          </div>
+                          {active && <Check className="h-4 w-4 shrink-0" />}
+                        </button>
+                      </React.Fragment>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Optional Custom Entry Footer */}
+              {allowCustom && (
+                <div className="shrink-0 border-t border-slate-100 bg-slate-50 px-3.5 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={customDraft}
+                      onChange={(e) => setCustomDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && customDraft.trim()) {
+                          e.preventDefault();
+                          onChange(customDraft.trim());
+                          setOpen(false);
+                        }
+                      }}
+                      placeholder={customPlaceholder}
+                      className="flex-1 min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={!customDraft.trim()}
+                      onClick={() => {
+                        if (!customDraft.trim()) return;
                         onChange(customDraft.trim());
                         setOpen(false);
-                      }
-                    }}
-                    placeholder={customPlaceholder}
-                    className="flex-1 min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                  />
-                  <button
-                    type="button"
-                    disabled={!customDraft.trim()}
-                    onClick={() => {
-                      if (!customDraft.trim()) return;
-                      onChange(customDraft.trim());
-                      setOpen(false);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-extrabold text-white disabled:opacity-40 shrink-0"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> ប្រើ
-                  </button>
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-extrabold text-white disabled:opacity-40 shrink-0"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> ប្រើ
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </>
   );
 };
@@ -285,68 +296,71 @@ export const AppCombobox: React.FC<AppComboboxProps> = ({
         <ChevronDown className="h-3.5 w-3.5" />
       </button>
 
-      {open && (
-        <div
-          className="ks-picker-backdrop no-print"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setOpen(false);
-          }}
-        >
-          <div className="ks-modal-card max-w-sm rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl border border-slate-200 flex flex-col">
-            <div className="shrink-0 flex items-center justify-between border-b border-slate-100 px-4 py-3">
-              <span className="text-xs sm:text-sm font-extrabold text-slate-900">{title}</span>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="rounded-xl border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="ks-picker-backdrop no-print"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setOpen(false);
+            }}
+          >
+            <div className="ks-modal-card max-w-sm rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl border border-slate-200 flex flex-col">
+              <div className="shrink-0 flex items-center justify-between border-b border-slate-100 px-4 py-3">
+                <span className="text-xs sm:text-sm font-extrabold text-slate-900">{title}</span>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="rounded-xl border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
 
-            <div className="p-2.5 space-y-1 overflow-y-auto max-h-[55dvh]">
-              {presets.map((item) => {
-                const active = value.trim() === item;
-                return (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => {
-                      onChange(item);
-                      setOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-xs transition ${
-                      active
-                        ? 'bg-indigo-600 text-white font-extrabold'
-                        : 'text-slate-800 hover:bg-indigo-50 font-semibold'
-                    }`}
-                  >
-                    <span>{item}</span>
-                    {active && <Check className="h-4 w-4 shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
+              <div className="flex-1 min-h-0 p-2.5 space-y-1 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y max-h-[55dvh]">
+                {presets.map((item) => {
+                  const active = value.trim() === item;
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => {
+                        onChange(item);
+                        setOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-xs transition ${
+                        active
+                          ? 'bg-indigo-600 text-white font-extrabold'
+                          : 'text-slate-800 hover:bg-indigo-50 font-semibold'
+                      }`}
+                    >
+                      <span>{item}</span>
+                      {active && <Check className="h-4 w-4 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
 
-            <div className="shrink-0 border-t border-slate-100 bg-slate-50 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-              <input
-                type="text"
-                value={value}
-                onChange={(e) => onChange(e.target.value)}
-                placeholder="ឬវាយមុខរបរផ្សេងទៀត..."
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold mb-2"
-              />
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="w-full rounded-xl bg-slate-900 py-2 text-xs font-extrabold text-white"
-              >
-                រួចរាល់
-              </button>
+              <div className="shrink-0 border-t border-slate-100 bg-slate-50 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                <input
+                  type="text"
+                  value={value}
+                  onChange={(e) => onChange(e.target.value)}
+                  placeholder="ឬវាយមុខរបរផ្សេងទៀត..."
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold mb-2"
+                />
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="w-full rounded-xl bg-slate-900 py-2 text-xs font-extrabold text-white"
+                >
+                  រួចរាល់
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
@@ -495,201 +509,204 @@ export const AppDatePicker: React.FC<AppDatePickerProps> = ({
         </button>
       )}
 
-      {open && (
-        <div
-          className="ks-picker-backdrop no-print"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setOpen(false);
-          }}
-        >
-          <div className="ks-modal-card max-w-sm rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl border border-slate-200 flex flex-col">
-            {/* Header */}
-            <div className="shrink-0 flex items-center justify-between border-b border-slate-100 px-4 py-3">
-              <span className="text-xs sm:text-sm font-extrabold text-slate-900">{title}</span>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="rounded-xl border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Month/Year Navigation */}
-            <div className="shrink-0 flex items-center justify-between gap-2 px-4 py-2.5 bg-indigo-50/70 border-b border-indigo-100">
-              <button
-                type="button"
-                onClick={() => shiftMonth(-1)}
-                className="rounded-xl border border-indigo-200 bg-white p-1.5 text-indigo-800 hover:bg-indigo-100"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-
-              <div className="flex items-center gap-1.5">
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="ks-picker-backdrop no-print"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setOpen(false);
+            }}
+          >
+            <div className="ks-modal-card max-w-sm rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl border border-slate-200 flex flex-col">
+              {/* Header */}
+              <div className="shrink-0 flex items-center justify-between border-b border-slate-100 px-4 py-3">
+                <span className="text-xs sm:text-sm font-extrabold text-slate-900">{title}</span>
                 <button
                   type="button"
-                  onClick={() => setViewMode((m) => (m === 'months' ? 'days' : 'months'))}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-extrabold transition ${
-                    viewMode === 'months'
-                      ? 'bg-indigo-600 text-white'
-                      : 'bg-white border border-indigo-200 text-indigo-950'
-                  }`}
+                  onClick={() => setOpen(false)}
+                  className="rounded-xl border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100"
                 >
-                  ខែ{KHMER_MONTH_NAMES[viewMonth]}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode((m) => (m === 'years' ? 'days' : 'years'))}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-extrabold transition ${
-                    viewMode === 'years'
-                      ? 'bg-indigo-600 text-white'
-                      : 'bg-white border border-indigo-200 text-indigo-950'
-                  }`}
-                >
-                  {toKhmerDigits(viewYear)} ({viewYear})
+                  <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => shiftMonth(1)}
-                className="rounded-xl border border-indigo-200 bg-white p-1.5 text-indigo-800 hover:bg-indigo-100"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Body */}
-            <div className="p-3.5 overflow-y-auto max-h-[55dvh]">
-              {viewMode === 'years' && (
-                <div className="grid grid-cols-4 gap-1.5">
-                  {yearChoices.map((yr) => (
-                    <button
-                      key={yr}
-                      type="button"
-                      onClick={() => {
-                        setViewYear(yr);
-                        setViewMode('months');
-                      }}
-                      className={`rounded-xl py-2 text-xs font-bold transition ${
-                        yr === viewYear
-                          ? 'bg-indigo-600 text-white shadow-xs'
-                          : 'bg-slate-50 border border-slate-200 text-slate-800 hover:bg-indigo-50'
-                      }`}
-                    >
-                      {yr}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {viewMode === 'months' && (
-                <div className="grid grid-cols-3 gap-2">
-                  {KHMER_MONTH_NAMES.map((mName, mIdx) => (
-                    <button
-                      key={mName}
-                      type="button"
-                      onClick={() => {
-                        setViewMonth(mIdx);
-                        setViewMode('days');
-                      }}
-                      className={`rounded-xl py-2.5 text-xs font-bold transition ${
-                        mIdx === viewMonth
-                          ? 'bg-indigo-600 text-white shadow-xs'
-                          : 'bg-slate-50 border border-slate-200 text-slate-800 hover:bg-indigo-50'
-                      }`}
-                    >
-                      {mName}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {viewMode === 'days' && (
-                <div className="space-y-1.5">
-                  <div className="grid grid-cols-7 gap-1 text-center">
-                    {WEEKDAYS_KH_SHORT.map((w, i) => (
-                      <span
-                        key={w}
-                        className={`text-[10px] font-extrabold py-1 ${
-                          i === 6 ? 'text-rose-500' : 'text-slate-500'
-                        }`}
-                      >
-                        {w}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="grid grid-cols-7 gap-1">
-                    {calendarCells.map((dayNum, idx) => {
-                      if (!dayNum) return <div key={`empty_${idx}`} className="h-9" />;
-                      const cellIso = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(
-                        dayNum
-                      ).padStart(2, '0')}`;
-                      const isSelected = cellIso === selectedIso;
-                      const isToday = cellIso === todayIso;
-                      return (
-                        <button
-                          key={cellIso}
-                          type="button"
-                          onClick={() => {
-                            onChange(cellIso);
-                            setOpen(false);
-                          }}
-                          className={`flex h-9 items-center justify-center rounded-xl text-xs font-bold transition ${
-                            isSelected
-                              ? 'bg-indigo-600 text-white shadow-sm font-extrabold'
-                              : isToday
-                              ? 'border-2 border-indigo-400 bg-indigo-50 text-indigo-900'
-                              : 'text-slate-800 hover:bg-slate-100'
-                          }`}
-                        >
-                          {dayNum}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Footer */}
-            <div className="shrink-0 flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-              <div className="flex items-center gap-1.5">
+              {/* Month/Year Navigation */}
+              <div className="shrink-0 flex items-center justify-between gap-2 px-4 py-2.5 bg-indigo-50/70 border-b border-indigo-100">
                 <button
                   type="button"
-                  onClick={() => {
-                    onChange(todayIso);
-                    setOpen(false);
-                  }}
-                  className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800"
+                  onClick={() => shiftMonth(-1)}
+                  className="rounded-xl border border-indigo-200 bg-white p-1.5 text-indigo-800 hover:bg-indigo-100"
                 >
-                  ថ្ងៃនេះ
+                  <ChevronLeft className="h-4 w-4" />
                 </button>
-                {allowClear && selectedIso && (
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode((m) => (m === 'months' ? 'days' : 'months'))}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-extrabold transition ${
+                      viewMode === 'months'
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white border border-indigo-200 text-indigo-950'
+                    }`}
+                  >
+                    ខែ{KHMER_MONTH_NAMES[viewMonth]}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode((m) => (m === 'years' ? 'days' : 'years'))}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-extrabold transition ${
+                      viewMode === 'years'
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white border border-indigo-200 text-indigo-950'
+                    }`}
+                  >
+                    {toKhmerDigits(viewYear)} ({viewYear})
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(1)}
+                  className="rounded-xl border border-indigo-200 bg-white p-1.5 text-indigo-800 hover:bg-indigo-100"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="flex-1 min-h-0 p-3.5 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y max-h-[55dvh]">
+                {viewMode === 'years' && (
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {yearChoices.map((yr) => (
+                      <button
+                        key={yr}
+                        type="button"
+                        onClick={() => {
+                          setViewYear(yr);
+                          setViewMode('months');
+                        }}
+                        className={`rounded-xl py-2 text-xs font-bold transition ${
+                          yr === viewYear
+                            ? 'bg-indigo-600 text-white shadow-xs'
+                            : 'bg-slate-50 border border-slate-200 text-slate-800 hover:bg-indigo-50'
+                        }`}
+                      >
+                        {yr}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {viewMode === 'months' && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {KHMER_MONTH_NAMES.map((mName, mIdx) => (
+                      <button
+                        key={mName}
+                        type="button"
+                        onClick={() => {
+                          setViewMonth(mIdx);
+                          setViewMode('days');
+                        }}
+                        className={`rounded-xl py-2.5 text-xs font-bold transition ${
+                          mIdx === viewMonth
+                            ? 'bg-indigo-600 text-white shadow-xs'
+                            : 'bg-slate-50 border border-slate-200 text-slate-800 hover:bg-indigo-50'
+                        }`}
+                      >
+                        {mName}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {viewMode === 'days' && (
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-7 gap-1 text-center">
+                      {WEEKDAYS_KH_SHORT.map((w, i) => (
+                        <span
+                          key={w}
+                          className={`text-[10px] font-extrabold py-1 ${
+                            i === 6 ? 'text-rose-500' : 'text-slate-500'
+                          }`}
+                        >
+                          {w}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-7 gap-1">
+                      {calendarCells.map((dayNum, idx) => {
+                        if (!dayNum) return <div key={`empty_${idx}`} className="h-9" />;
+                        const cellIso = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(
+                          dayNum
+                        ).padStart(2, '0')}`;
+                        const isSelected = cellIso === selectedIso;
+                        const isToday = cellIso === todayIso;
+                        return (
+                          <button
+                            key={cellIso}
+                            type="button"
+                            onClick={() => {
+                              onChange(cellIso);
+                              setOpen(false);
+                            }}
+                            className={`flex h-9 items-center justify-center rounded-xl text-xs font-bold transition ${
+                              isSelected
+                                ? 'bg-indigo-600 text-white shadow-sm font-extrabold'
+                                : isToday
+                                ? 'border-2 border-indigo-400 bg-indigo-50 text-indigo-900'
+                                : 'text-slate-800 hover:bg-slate-100'
+                            }`}
+                          >
+                            {dayNum}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="shrink-0 flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
-                      onChange('');
-                      setTextVal('');
+                      onChange(todayIso);
                       setOpen(false);
                     }}
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600"
+                    className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800"
                   >
-                    សម្អាត
+                    ថ្ងៃនេះ
                   </button>
-                )}
+                  {allowClear && selectedIso && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChange('');
+                        setTextVal('');
+                        setOpen(false);
+                      }}
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600"
+                    >
+                      សម្អាត
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="rounded-xl bg-slate-900 px-4 py-1.5 text-xs font-bold text-white"
+                >
+                  បិទ
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="rounded-xl bg-slate-900 px-4 py-1.5 text-xs font-bold text-white"
-              >
-                បិទ
-              </button>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </>
   );
 };

@@ -2470,7 +2470,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             if (e.target === e.currentTarget) setShowLinkExistingModal(false);
           }}
         >
-          <div className="ks-modal-card max-w-lg rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl overflow-hidden">
+          <div className="ks-modal-card max-w-lg rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl overflow-hidden flex flex-col">
             <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3.5 bg-indigo-950 text-white shrink-0">
               <div className="min-w-0">
                 <h3 className="text-sm font-extrabold flex items-center gap-2">
@@ -2490,7 +2490,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
 
-            <div className="p-4 overflow-y-auto overflow-x-hidden space-y-2.5 pb-[max(1rem,env(safe-area-inset-bottom))]">
+            <div className="flex-1 min-h-0 p-4 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y space-y-2.5 pb-[max(1rem,env(safe-area-inset-bottom))]">
               {db.classes.map((cls) => {
                 const isHomeroom = currentTeacher.homeroomClassId === cls.id;
                 const isTeaching = (currentTeacher.teachingClassIds || []).includes(cls.id);

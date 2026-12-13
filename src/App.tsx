@@ -1900,7 +1900,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <div className="relative z-10 flex w-72 max-w-[82vw] flex-col bg-white p-4 shadow-2xl">
+          <div className="relative z-10 flex h-full w-72 max-w-[82vw] flex-col overflow-hidden bg-white p-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="rounded-xl bg-indigo-900 p-2 text-amber-300">

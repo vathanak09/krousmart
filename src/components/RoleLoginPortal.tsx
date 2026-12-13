@@ -182,7 +182,7 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
         </div>
       </div>
 
-      <div className="p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4 overflow-y-auto overflow-x-hidden">
+      <div className="flex-1 min-h-0 p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y">
         {/* Main User Roles + Compact Admin Button */}
         <div className="space-y-2">
           <div className="grid grid-cols-2 gap-2">

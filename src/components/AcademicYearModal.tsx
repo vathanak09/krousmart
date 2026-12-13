@@ -171,7 +171,7 @@ export const AcademicYearModal: React.FC<AcademicYearModalProps> = ({
         )}
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-3.5 overscroll-contain">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-3.5 overscroll-contain touch-pan-y">
           {tab === 'list' ? (
             <>
               <div className="rounded-2xl border border-indigo-100 bg-indigo-50/70 p-3 text-xs text-indigo-950 leading-relaxed">

@@ -205,6 +205,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
 
   const [abbrDrafts, setAbbrDrafts] = useState<Record<string, string>>({});
+  const [nonExamName, setNonExamName] = useState('');
+  const [nonExamShort, setNonExamShort] = useState('');
+
+  const NON_EXAM_SUBJECT_PRESETS: Array<{ name: string; shortName: string }> = [
+    { name: 'កីឡា / អប់រំកាយ', shortName: 'កីឡា' },
+    { name: 'បណ្ណាល័យ', shortName: 'បណ្ណា' },
+    { name: 'ការងារពលកម្ម / សម្អាត', shortName: 'ពលកម្ម' },
+    { name: 'គោរពទង់ជាតិ / ប្រជុំថ្នាក់', shortName: 'ប្រជុំថ្នាក់' },
+    { name: 'សកម្មភាពក្រៅម៉ោង', shortName: 'សកម្មភាព' },
+    { name: 'សីលធម៌ / អនាម័យ', shortName: 'អនាម័យ' },
+  ];
+
   useEffect(() => {
     if (!abbrTargetClass) {
       setAbbrDrafts({});
@@ -471,6 +483,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       onSaveClassroom({ ...cls, subjects: mapped }, false);
     });
     triggerToast('បានអនុវត្តអក្សរកាត់មុខវិជ្ជាទៅគ្រប់ថ្នាក់រៀនរួចរាល់!');
+  };
+
+  const handleAddNonExamSubject = (
+    rawName: string,
+    rawShort: string,
+    applyAllClasses: boolean
+  ) => {
+    const cleanName = rawName.trim();
+    if (!cleanName) return;
+    const cleanShort = (rawShort.trim() || cleanName).slice(0, 24);
+    const makeSlugId = () =>
+      `sub_sched_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const targetClasses = applyAllClasses
+      ? db.classes
+      : abbrTargetClass
+      ? [abbrTargetClass]
+      : [];
+    if (targetClasses.length === 0) return;
+
+    let addedCount = 0;
+    const baseId = makeSlugId();
+    targetClasses.forEach((cls) => {
+      const exists = cls.subjects.some(
+        (s) => s.name.trim().toLowerCase() === cleanName.toLowerCase()
+      );
+      if (exists) return;
+      const newSub: SubjectConfig = {
+        id: baseId,
+        name: cleanName,
+        shortName: cleanShort,
+        maxScore: 0,
+        isScheduleOnly: true,
+      };
+      onSaveClassroom({ ...cls, subjects: [...cls.subjects, newSub] }, false);
+      addedCount += 1;
+    });
+
+    if (addedCount === 0) {
+      triggerToast(`មុខវិជ្ជា "${cleanName}" មានរួចហើយ!`);
+      return;
+    }
+    setNonExamName('');
+    setNonExamShort('');
+    triggerToast(
+      applyAllClasses
+        ? `បានបន្ថែមមុខវិជ្ជាមិនប្រឡង "${cleanName}" ទៅ ${addedCount} ថ្នាក់រួចរាល់!`
+        : `បានបន្ថែមមុខវិជ្ជាមិនប្រឡង "${cleanName}" សម្រាប់កាលវិភាគថ្នាក់ ${abbrTargetClass?.name || ''}!`
+    );
+  };
+
+  const handleDeleteNonExamSubject = (sub: SubjectConfig) => {
+    if (!abbrTargetClass) return;
+    if (!sub.isScheduleOnly && sub.maxScore > 0) return;
+    if (!window.confirm(`លុបមុខវិជ្ជាមិនប្រឡង "${sub.name}" ចេញពីថ្នាក់ ${abbrTargetClass.name} មែនទេ?`)) {
+      return;
+    }
+    onSaveClassroom(
+      {
+        ...abbrTargetClass,
+        subjects: abbrTargetClass.subjects.filter((s) => s.id !== sub.id),
+      },
+      false
+    );
+    triggerToast(`បានលុប "${sub.name}" ចេញពីថ្នាក់ ${abbrTargetClass.name}`);
   };
 
   // Teacher's homeroom vs additional teaching classes
@@ -961,7 +1038,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           }`}
         >
           <BookOpen className="h-4 w-4" />
-          អក្សរកាត់មុខវិជ្ជា
+          អក្សរកាត់ & មុខវិជ្ជាបន្ថែម
         </button>
 
         <button
@@ -2047,16 +2124,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
-      {/* ==================== TAB: SUBJECT ABBREVIATIONS FOR TIMETABLE & REPORTS ==================== */}
+      {/* ==================== TAB: SUBJECT ABBREVIATIONS FOR PRINT HEADERS & NON-EXAM SCHEDULE SUBJECTS ==================== */}
       {subTab === 'subjects' && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-2xl bg-gradient-to-br from-emerald-800 to-teal-800 p-4 text-white shadow-md">
             <div className="min-w-0">
               <h2 className="text-sm font-extrabold">
-                កំណត់អក្សរកាត់សម្រាប់មុខវិជ្ជា (ប្រើក្នុងកាលវិភាគសិស្ស & តារាង)
+                កំណត់អក្សរកាត់ (Header Col តារាងព្រីន) & មុខវិជ្ជាបន្ថែមមិនប្រឡង
               </h2>
               <p className="text-xs text-emerald-100 mt-0.5">
-                កំណត់អក្សរកាត់ខ្លីៗ ឧទាហរណ៍៖ KH, M, P, C, E ឬ ខ្មែរ, គណិត ដើម្បីបង្ហាញស្អាតក្នុងតារាងកាលវិភាគថ្នាក់រៀន។
+                អក្សរកាត់ត្រូវបានដាក់នៅលើក្បាលជួរឈរ (Header Column) នៃតារាងពិន្ទុព្រីន, របាយការណ៍ និងកាលវិភាគសិស្ស។ Admin ក៏អាចបង្កើតមុខវិជ្ជាមិនប្រឡង (កីឡា, បណ្ណាល័យ...) សម្រាប់ដាក់ក្នុងកាលវិភាគសិស្សផងដែរ។
               </p>
             </div>
             {db.classes.length > 0 && abbrTargetClass && (
@@ -2081,66 +2158,181 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <BookOpen className="h-8 w-8 mx-auto text-slate-300" />
               <p className="text-sm font-bold text-slate-700">មិនទាន់មានថ្នាក់រៀននៅឡើយទេ</p>
               <p className="text-xs text-slate-500">
-                សូមបង្កើតថ្នាក់រៀនជាមុនសិន ដើម្បីកំណត់អក្សរកាត់មុខវិជ្ជា។
+                សូមបង្កើតថ្នាក់រៀនជាមុនសិន ដើម្បីកំណត់អក្សរកាត់ និងមុខវិជ្ជាបន្ថែម។
               </p>
             </div>
           ) : (
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-              <div className="grid grid-cols-12 gap-2 border-b border-slate-100 pb-2 text-[11px] font-extrabold text-slate-500">
-                <div className="col-span-6 sm:col-span-6">ឈ្មោះមុខវិជ្ជាពេញ</div>
-                <div className="col-span-4 sm:col-span-4">អក្សរកាត់ (កាលវិភាគ)</div>
-                <div className="col-span-2 sm:col-span-2 text-center">ពិន្ទុ</div>
-              </div>
-
-              <div className="space-y-2">
-                {abbrTargetClass.subjects.map((sub, idx) => (
-                  <div
-                    key={sub.id}
-                    className="grid grid-cols-12 gap-2 items-center rounded-xl border border-slate-100 bg-slate-50/70 px-2.5 py-2"
-                  >
-                    <div className="col-span-6 sm:col-span-6 min-w-0">
-                      <p className="text-xs font-bold text-slate-800 truncate">
-                        {idx + 1}. {sub.name}
+            <div className="space-y-4">
+              {isAdmin && (
+                <div className="rounded-2xl border border-teal-200 bg-gradient-to-br from-teal-50/70 via-white to-emerald-50/50 p-4 shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="text-xs sm:text-sm font-extrabold text-teal-950 flex items-center gap-1.5">
+                        <Plus className="h-4 w-4 text-teal-600 shrink-0" />
+                        បង្កើតមុខវិជ្ជាបន្ថែម (មិនប្រឡង — សម្រាប់កាលវិភាគសិស្ស)
+                      </h3>
+                      <p className="text-[11px] text-teal-800 mt-0.5">
+                        មុខវិជ្ជាប្រភេទនេះប្រើសម្រាប់បញ្ចូលក្នុងកាលវិភាគសិស្ស និងស្រង់វត្តមានប៉ុណ្ណោះ (ពិន្ទុ ០ — មិនគិតក្នុងមេគុណ ឬតារាងពិន្ទុប្រឡងទេ)។
                       </p>
                     </div>
-                    <div className="col-span-4 sm:col-span-4 min-w-0">
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-slate-500 mr-1">បន្ថែមរហ័ស៖</span>
+                    {NON_EXAM_SUBJECT_PRESETS.map((preset) => {
+                      const alreadyInClass = abbrTargetClass.subjects.some(
+                        (s) => s.name.trim().toLowerCase() === preset.name.toLowerCase()
+                      );
+                      return (
+                        <button
+                          key={preset.name}
+                          type="button"
+                          onClick={() =>
+                            handleAddNonExamSubject(preset.name, preset.shortName, false)
+                          }
+                          disabled={alreadyInClass}
+                          className={`rounded-xl border px-2.5 py-1 text-[11px] font-bold transition ${
+                            alreadyInClass
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 opacity-75 cursor-default'
+                              : 'border-teal-200 bg-white text-teal-900 hover:bg-teal-100/70'
+                          }`}
+                        >
+                          {alreadyInClass ? `✓ ${preset.shortName}` : `+ ${preset.name}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end pt-1">
+                    <div className="sm:col-span-5 min-w-0">
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        ឈ្មោះមុខវិជ្ជា / សកម្មភាពមិនប្រឡង *
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={nonExamName}
+                        onChange={(e) => setNonExamName(e.target.value)}
+                        placeholder="ឧ. កីឡា, បណ្ណាល័យ, អប់រំកាយ..."
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold focus:border-teal-500 focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-3 min-w-0">
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        អក្សរកាត់ (កាលវិភាគ)
+                      </label>
                       <input
                         type="text"
                         maxLength={24}
-                        value={abbrDrafts[sub.id] ?? sub.shortName}
-                        onChange={(e) =>
-                          setAbbrDrafts((prev) => ({ ...prev, [sub.id]: e.target.value }))
-                        }
-                        placeholder="ឧ. KH / E"
-                        className="w-full rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-extrabold text-emerald-950 focus:border-emerald-500 focus:outline-none"
+                        value={nonExamShort}
+                        onChange={(e) => setNonExamShort(e.target.value)}
+                        placeholder="ឧ. កីឡា / បណ្ណា"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-extrabold text-teal-900 focus:border-teal-500 focus:outline-none"
                       />
                     </div>
-                    <div className="col-span-2 sm:col-span-2 text-center">
-                      <span className="inline-block rounded-md bg-white border border-slate-200 px-2 py-1 text-[11px] font-bold text-slate-600">
-                        {sub.maxScore}
-                      </span>
+                    <div className="sm:col-span-4 flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!nonExamName.trim()}
+                        onClick={() => handleAddNonExamSubject(nonExamName, nonExamShort, false)}
+                        className="flex-1 rounded-xl bg-teal-600 px-3 py-2 text-xs font-extrabold text-white shadow-2xs hover:bg-teal-700 disabled:opacity-45"
+                      >
+                        + ថ្នាក់ {abbrTargetClass.name}
+                      </button>
+                      {db.classes.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={!nonExamName.trim()}
+                          onClick={() => handleAddNonExamSubject(nonExamName, nonExamShort, true)}
+                          className="rounded-xl border border-teal-300 bg-teal-50 px-3 py-2 text-xs font-extrabold text-teal-900 hover:bg-teal-100 disabled:opacity-45"
+                        >
+                          + គ្រប់ថ្នាក់
+                        </button>
+                      )}
                     </div>
                   </div>
-                ))}
-              </div>
+                </div>
+              )}
 
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => handleSaveSubjectAbbreviations(false)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-700"
-                >
-                  <Save className="h-4 w-4" /> រក្សាទុកអក្សរកាត់ (ថ្នាក់ {abbrTargetClass.name})
-                </button>
-                {db.classes.length > 1 && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+                <div className="grid grid-cols-12 gap-2 border-b border-slate-100 pb-2 text-[11px] font-extrabold text-slate-500">
+                  <div className="col-span-6 sm:col-span-6">ឈ្មោះមុខវិជ្ជាពេញ</div>
+                  <div className="col-span-4 sm:col-span-4">អក្សរកាត់ (Header Col / កាលវិភាគ)</div>
+                  <div className="col-span-2 sm:col-span-2 text-center">ពិន្ទុ / ប្រភេទ</div>
+                </div>
+
+                <div className="space-y-2">
+                  {abbrTargetClass.subjects.map((sub, idx) => {
+                    const isNonExam = Boolean(sub.isScheduleOnly || sub.maxScore <= 0);
+                    return (
+                      <div
+                        key={sub.id}
+                        className={`grid grid-cols-12 gap-2 items-center rounded-xl border px-2.5 py-2 ${
+                          isNonExam
+                            ? 'border-teal-200 bg-teal-50/50'
+                            : 'border-slate-100 bg-slate-50/70'
+                        }`}
+                      >
+                        <div className="col-span-6 sm:col-span-6 min-w-0 flex items-center gap-1.5">
+                          <p className="text-xs font-bold text-slate-800 truncate">
+                            {idx + 1}. {sub.name}
+                          </p>
+                          {sub.isScheduleOnly && (
+                            <span className="rounded-md bg-teal-100 px-1.5 py-0.5 text-[9.5px] font-extrabold text-teal-800 shrink-0">
+                              មិនប្រឡង
+                            </span>
+                          )}
+                        </div>
+                        <div className="col-span-4 sm:col-span-4 min-w-0">
+                          <input
+                            type="text"
+                            maxLength={24}
+                            value={abbrDrafts[sub.id] ?? sub.shortName}
+                            onChange={(e) =>
+                              setAbbrDrafts((prev) => ({ ...prev, [sub.id]: e.target.value }))
+                            }
+                            placeholder="ឧ. KH / ខ្មែរ"
+                            className="w-full rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-extrabold text-emerald-950 focus:border-emerald-500 focus:outline-none"
+                          />
+                        </div>
+                        <div className="col-span-2 sm:col-span-2 flex items-center justify-center gap-1">
+                          <span className="inline-block rounded-md bg-white border border-slate-200 px-2 py-1 text-[11px] font-bold text-slate-600">
+                            {sub.isScheduleOnly ? 'កាលវិភាគ' : sub.maxScore}
+                          </span>
+                          {isAdmin && sub.isScheduleOnly && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteNonExamSubject(sub)}
+                              className="rounded-lg p-1 text-rose-500 hover:bg-rose-50"
+                              title="លុបមុខវិជ្ជាមិនប្រឡង"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-slate-100">
                   <button
                     type="button"
-                    onClick={() => handleSaveSubjectAbbreviations(true)}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100"
+                    onClick={() => handleSaveSubjectAbbreviations(false)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-700"
                   >
-                    <CheckCircle2 className="h-4 w-4" /> អនុវត្តទៅគ្រប់ថ្នាក់ ({db.classes.length})
+                    <Save className="h-4 w-4" /> រក្សាទុកអក្សរកាត់ (ថ្នាក់ {abbrTargetClass.name})
                   </button>
-                )}
+                  {db.classes.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleSaveSubjectAbbreviations(true)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      <CheckCircle2 className="h-4 w-4" /> អនុវត្តទៅគ្រប់ថ្នាក់ ({db.classes.length})
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}

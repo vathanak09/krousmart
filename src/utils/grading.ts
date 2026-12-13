@@ -167,7 +167,7 @@ export function getClassTotalCoefficient(classroom: Classroom): number {
   const scaleMax = getScaleMaxNumber(classroom.gradingScale);
   const engDed = resolveEnglishDeduction(classroom);
   const sumMax = classroom.subjects
-    .filter((s) => s.maxScore > 0 && !isKhmerSubComponent(s) && !(engDed > 0 && isEnglishSubject(s)))
+    .filter((s) => !s.isScheduleOnly && s.maxScore > 0 && !isKhmerSubComponent(s) && !(engDed > 0 && isEnglishSubject(s)))
     .reduce((acc, s) => acc + s.maxScore, 0);
   if (sumMax <= 0) return 1;
   return round2(sumMax / scaleMax);
@@ -218,18 +218,20 @@ export function calculatePeriodResults(
   }
 
   // Step B: Determine which subjects are ACTIVE for this month's មេគុណ!
-  const subjectsWithData = classroom.subjects.filter((sub) =>
-    activeStudents.some((stu) => {
-      const v = resolvedScoresMap.get(stu.id)?.[sub.id];
-      return typeof v === 'number' && !Number.isNaN(v);
-    })
+  const subjectsWithData = classroom.subjects.filter(
+    (sub) =>
+      !sub.isScheduleOnly &&
+      activeStudents.some((stu) => {
+        const v = resolvedScoresMap.get(stu.id)?.[sub.id];
+        return typeof v === 'number' && !Number.isNaN(v);
+      })
   );
 
   let activeCoreSubjects: SubjectConfig[];
   if (periodConfig?.mode === 'manual' && Array.isArray(periodConfig.includedSubjectIds)) {
     const allowedSet = new Set(periodConfig.includedSubjectIds);
     activeCoreSubjects = classroom.subjects.filter(
-      (sub) => allowedSet.has(sub.id) && !isKhmerSubComponent(sub)
+      (sub) => !sub.isScheduleOnly && sub.maxScore > 0 && allowedSet.has(sub.id) && !isKhmerSubComponent(sub)
     );
   } else {
     // Auto mode: use subjects actually present in this month's imported data; fallback to default maxScore > 0
@@ -237,7 +239,7 @@ export function calculatePeriodResults(
     activeCoreSubjects =
       testedNonSub.length > 0
         ? testedNonSub
-        : classroom.subjects.filter((sub) => sub.maxScore > 0 && !isKhmerSubComponent(sub));
+        : classroom.subjects.filter((sub) => !sub.isScheduleOnly && sub.maxScore > 0 && !isKhmerSubComponent(sub));
   }
 
   // Step C: Calculate exact មេគុណ (Divisor) for this specific month

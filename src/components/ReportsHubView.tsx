@@ -586,6 +586,8 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                       {activeClass.subjects
                         .filter(
                           (sub) =>
+                            !sub.isScheduleOnly &&
+                            sub.maxScore > 0 &&
                             !sub.isSubComponentOf &&
                             (periodCalc.stats.activeSubjectIds.includes(sub.id) ||
                               (res.scoresBySubject[sub.id] !== null &&

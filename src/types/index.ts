@@ -55,6 +55,8 @@ export interface SubjectConfig {
   isForeignLanguage?: boolean;
   /** Optional monthly subject like IT/កីឡា/គេហ */
   isOptional?: boolean;
+  /** True for non-exam activities (កីឡា, បណ្ណាល័យ...) used only in Timetable */
+  isScheduleOnly?: boolean;
 }
 
 export interface TimetableSlot {

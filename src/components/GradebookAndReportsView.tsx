@@ -234,6 +234,11 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
     return set;
   }, [periodCalc.results]);
 
+  const gradableSubjects = useMemo(
+    () => activeClass.subjects.filter((s) => !s.isScheduleOnly),
+    [activeClass.subjects]
+  );
+
   // Multi-checkbox visible subjects state — auto-defaults to subjects with scores in this month (or maxScore > 0)
   const [visibleSubjectIds, setVisibleSubjectIds] = useState<string[]>([]);
   const [colContextKey, setColContextKey] = useState<string>('');
@@ -241,7 +246,7 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
   const desiredContextKey = `${activeClass.id}_${selectedPeriodId}_${subjectsWithDataSet.size}`;
   if (colContextKey !== desiredContextKey) {
     setColContextKey(desiredContextKey);
-    const autoList = activeClass.subjects
+    const autoList = gradableSubjects
       .filter((s) =>
         subjectsWithDataSet.size > 0
           ? subjectsWithDataSet.has(s.id)
@@ -260,7 +265,7 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
   const applyColumnPreset = (preset: 'auto_scored' | 'all_20' | 'summary_only') => {
     if (preset === 'auto_scored') {
       setVisibleSubjectIds(
-        activeClass.subjects
+        gradableSubjects
           .filter((s) => (subjectsWithDataSet.size > 0 ? subjectsWithDataSet.has(s.id) : s.maxScore > 0))
           .map((s) => s.id)
       );
@@ -275,7 +280,7 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
         sem_summary: true,
       });
     } else if (preset === 'all_20') {
-      setVisibleSubjectIds(activeClass.subjects.map((s) => s.id));
+      setVisibleSubjectIds(gradableSubjects.map((s) => s.id));
       setVisibleInfoCols({ grade: true, code: true, gender: true, seat: true, room: true });
       setVisibleResultCols({
         eng_bonus: true,
@@ -302,8 +307,8 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
   };
 
   const visibleSubjects = useMemo(
-    () => activeClass.subjects.filter((s) => visibleSubjectIds.includes(s.id)),
-    [activeClass.subjects, visibleSubjectIds]
+    () => gradableSubjects.filter((s) => visibleSubjectIds.includes(s.id)),
+    [gradableSubjects, visibleSubjectIds]
   );
 
   const openCoeffModal = (editClass: Classroom | null = null) => {
@@ -953,7 +958,7 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                           មុខវិជ្ជាទាំង ២០ (ចំណុចបៃតង = មានពិន្ទុខែនេះ)
                         </p>
                         <div className="grid grid-cols-2 gap-1.5">
-                          {activeClass.subjects.map((sub) => {
+                          {gradableSubjects.map((sub) => {
                             const checked = visibleSubjectIds.includes(sub.id);
                             const hasData = subjectsWithDataSet.has(sub.id);
                             return (

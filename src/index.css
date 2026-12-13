@@ -203,6 +203,27 @@ input[type="number"].no-spinner {
   -moz-appearance: textfield;
 }
 
+/* ==================== SCHOOL TIMETABLE BEAUTY & PRINT POLISH ==================== */
+.ks-tt-hatch {
+  background-color: #f1f5f9;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(148, 163, 184, 0.14) 0px,
+    rgba(148, 163, 184, 0.14) 4px,
+    transparent 4px,
+    transparent 8px
+  );
+}
+
+.ks-tt-lunch {
+  background: linear-gradient(90deg, #f8fafc 0%, #eff6ff 50%, #f8fafc 100%);
+}
+
+.ks-tt-table th,
+.ks-tt-table td {
+  border-color: #334155;
+}
+
 /* Print optimization for Cambodian MoEYS A4/A5 official school reports */
 @media print {
   html {
@@ -214,6 +235,38 @@ input[type="number"].no-spinner {
     color: black !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+
+  .ks-tt-hatch {
+    background-color: #e2e8f0 !important;
+    background-image: repeating-linear-gradient(
+      -45deg,
+      rgba(51, 65, 85, 0.14) 0px,
+      rgba(51, 65, 85, 0.14) 3px,
+      transparent 3px,
+      transparent 6px
+    ) !important;
+  }
+
+  .ks-tt-lunch {
+    background: #ffffff !important;
+  }
+
+  .ks-tt-table {
+    border-color: #000000 !important;
+  }
+
+  .ks-tt-table th,
+  .ks-tt-table td {
+    border-color: #000000 !important;
+  }
+
+  .ks-tt-pill {
+    background: transparent !important;
+    border-color: transparent !important;
+    color: #000000 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
   }
 
   .no-print {

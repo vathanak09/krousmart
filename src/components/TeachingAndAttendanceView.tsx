@@ -5,9 +5,12 @@ import {
   CheckSquare,
   Clock,
   Edit3,
+  Eraser,
+  GraduationCap,
   Plus,
   Printer,
   Save,
+  Sparkles,
   Trash2,
   Users,
   X,
@@ -16,6 +19,8 @@ import {
   ActiveSession,
   AppDatabase,
   Classroom,
+  SubjectConfig,
+  TeacherAccount,
   TeachingLog,
   TimetableSlot,
 } from '../types';
@@ -51,6 +56,59 @@ interface TeachingAndAttendanceViewProps {
     periodSlot: string;
     subjectId: string;
   }) => void;
+}
+
+function resolveDefaultSubjectForTeacher(
+  cls: Classroom,
+  teacher?: TeacherAccount
+): string {
+  if (!cls.subjects || cls.subjects.length === 0) return '';
+  const specialtyRaw = (teacher?.teachingSubjects || '').trim().toLowerCase();
+  if (specialtyRaw) {
+    const tokens = specialtyRaw
+      .split(/[,/|•&]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    for (const token of tokens) {
+      const matched = cls.subjects.find(
+        (s) =>
+          s.name.toLowerCase().includes(token) ||
+          token.includes(s.name.toLowerCase()) ||
+          (s.shortName &&
+            (s.shortName.toLowerCase().includes(token) ||
+              token.includes(s.shortName.toLowerCase()))) ||
+          (s.isForeignLanguage &&
+            (token.includes('អង់គ្លេស') || token.includes('បរទេស') || token.includes('eng')))
+      );
+      if (matched) return matched.id;
+    }
+  }
+  const core = cls.subjects.find((s) => !s.isSubComponentOf && !s.isScheduleOnly);
+  return core?.id || cls.subjects[0]?.id || '';
+}
+
+function getSubjectChipStyle(sub?: SubjectConfig): string {
+  if (!sub) return 'bg-indigo-50 text-indigo-950 border-indigo-200';
+  if (sub.isScheduleOnly || sub.maxScore <= 0) {
+    return 'bg-teal-50 text-teal-900 border-teal-200';
+  }
+  const key = `${sub.id} ${sub.name}`.toLowerCase();
+  if (key.includes('ខ្មែរ') || key.includes('khmer')) {
+    return 'bg-amber-50 text-amber-950 border-amber-200';
+  }
+  if (key.includes('គណិត') || key.includes('math')) {
+    return 'bg-indigo-50 text-indigo-950 border-indigo-200';
+  }
+  if (key.includes('អង់គ្លេស') || key.includes('បរទេស') || key.includes('eng')) {
+    return 'bg-sky-50 text-sky-950 border-sky-200';
+  }
+  if (key.includes('រូប') || key.includes('គីមី') || key.includes('ជីវ') || key.includes('ផែនដី')) {
+    return 'bg-emerald-50 text-emerald-950 border-emerald-200';
+  }
+  if (key.includes('ប្រវត្តិ') || key.includes('ភូមិ') || key.includes('សីលធម៌')) {
+    return 'bg-purple-50 text-purple-950 border-purple-200';
+  }
+  return 'bg-slate-100 text-slate-900 border-slate-200';
 }
 
 function getDateIsoForWeekday(dayOfWeek: 1 | 2 | 3 | 4 | 5 | 6): string {
@@ -115,6 +173,7 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
     }
   }, [db.teachers, selectedTeacherId]);
 
+  const [quickPaintClassId, setQuickPaintClassId] = useState<string | null>(null);
   const [cellModal, setCellModal] = useState<{
     dayOfWeek: 1 | 2 | 3 | 4 | 5 | 6;
     row: TimetablePeriodRowDef;
@@ -130,6 +189,19 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
     () => new Map(activeClass.subjects.map((s) => [s.id, s.name])),
     [activeClass.subjects]
   );
+
+  const classStudentStats = useMemo(() => {
+    const activeStus = db.students.filter(
+      (s) => s.classId === activeClass.id && s.status === 'កំពុងសិក្សា'
+    );
+    const male = activeStus.filter((s) => s.gender === 'ប្រុស').length;
+    const female = activeStus.filter((s) => s.gender === 'ស្រី').length;
+    return {
+      total: activeStus.length,
+      male,
+      female,
+    };
+  }, [db.students, activeClass.id]);
 
   const selectedTeacher = useMemo(
     () => db.teachers.find((t) => t.id === selectedTeacherId) || db.teachers[0],
@@ -204,6 +276,22 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
     return list;
   }, [db.classes, selectedTeacher]);
 
+  const teacherDisplayClasses = useMemo(() => {
+    if (!selectedTeacher) return [] as Classroom[];
+    const idSet = new Set<string>([
+      ...(selectedTeacher.homeroomClassId ? [selectedTeacher.homeroomClassId] : []),
+      ...(selectedTeacher.teachingClassIds || []),
+      ...(selectedTeacher.assignedClassIds || []),
+      ...teacherWeeklyEntries.map((e) => e.cls.id),
+    ]);
+    const list = db.classes.filter((c) => idSet.has(c.id));
+    const hrId = teacherHomeroomClass?.id || selectedTeacher.homeroomClassId;
+    if (hrId) {
+      list.sort((a, b) => (a.id === hrId ? -1 : b.id === hrId ? 1 : a.name.localeCompare(b.name)));
+    }
+    return list;
+  }, [db.classes, selectedTeacher, teacherWeeklyEntries, teacherHomeroomClass?.id]);
+
   const getPairedNextRow = (row: TimetablePeriodRowDef): TimetablePeriodRowDef | undefined => {
     if (row.periodIndex === 1) return TIMETABLE_PERIOD_ROWS.find((r) => r.periodIndex === 2);
     if (row.periodIndex === 3) return TIMETABLE_PERIOD_ROWS.find((r) => r.periodIndex === 4);
@@ -212,35 +300,104 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
     return undefined;
   };
 
+  const handleQuickPaintTeacherCell = (
+    dayOfWeek: 1 | 2 | 3 | 4 | 5 | 6,
+    row: TimetablePeriodRowDef,
+    existingEntries: Array<{ cls: Classroom; slot: TimetableSlot; row: TimetablePeriodRowDef }>
+  ) => {
+    if (!isManager || !selectedTeacher || !quickPaintClassId) return;
+    if (quickPaintClassId === '__clear__') {
+      existingEntries.forEach((entry) => {
+        onUpdateClassroom({
+          ...entry.cls,
+          timetable: (entry.cls.timetable || []).filter((s) => s.id !== entry.slot.id),
+        });
+      });
+      return;
+    }
+    const targetCls = db.classes.find((c) => c.id === quickPaintClassId);
+    if (!targetCls) return;
+
+    const alreadySameClass = existingEntries.find((e) => e.cls.id === targetCls.id);
+    if (alreadySameClass) {
+      onUpdateClassroom({
+        ...targetCls,
+        timetable: (targetCls.timetable || []).filter((s) => s.id !== alreadySameClass.slot.id),
+      });
+      return;
+    }
+
+    existingEntries.forEach((entry) => {
+      if (entry.cls.id !== targetCls.id) {
+        onUpdateClassroom({
+          ...entry.cls,
+          timetable: (entry.cls.timetable || []).filter((s) => s.id !== entry.slot.id),
+        });
+      }
+    });
+
+    const filteredTarget = (targetCls.timetable || []).filter(
+      (s) =>
+        !(
+          s.dayOfWeek === dayOfWeek &&
+          resolveTimetableRowForSlot(s).periodIndex === row.periodIndex
+        )
+    );
+    const defaultSubjectId = resolveDefaultSubjectForTeacher(targetCls, selectedTeacher);
+    const newSlot: TimetableSlot = {
+      id: `tt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      dayOfWeek,
+      periodIndex: row.periodIndex,
+      timeLabel: row.timeLabel,
+      session: row.session,
+      subjectId: defaultSubjectId,
+      teacherId: selectedTeacher.id,
+      teacherName: selectedTeacher.fullName,
+    };
+    onUpdateClassroom({
+      ...targetCls,
+      timetable: [...filteredTarget, newSlot],
+    });
+  };
+
   const openCellModal = (
     dayOfWeek: 1 | 2 | 3 | 4 | 5 | 6,
     row: TimetablePeriodRowDef,
     existing?: { cls: Classroom; slot: TimetableSlot } | null
   ) => {
-    const targetCls = existing?.cls || activeClass;
+    const defaultTeacherClass =
+      timetableMode === 'teacher'
+        ? teacherHomeroomClass || teacherDisplayClasses[0] || activeClass
+        : activeClass;
+    const targetCls = existing?.cls || defaultTeacherClass;
+
     const matchedTeacher = existing?.slot.teacherId
       ? db.teachers.find((t) => t.id === existing.slot.teacherId)
       : timetableMode === 'teacher' && selectedTeacher
       ? selectedTeacher
-      : db.teachers.find((t) => t.fullName === existing?.slot.teacherName) ||
-        (targetCls.homeroomTeacherId
-          ? db.teachers.find((t) => t.id === targetCls.homeroomTeacherId)
-          : undefined);
+      : existing?.slot.teacherName
+      ? db.teachers.find((t) => t.fullName === existing.slot.teacherName)
+      : undefined;
 
     const resolvedTeacherName =
-      existing?.slot.teacherName ||
-      matchedTeacher?.fullName ||
-      targetCls.homeroomTeacher ||
-      '';
+      existing?.slot.teacherName ??
+      matchedTeacher?.fullName ??
+      (timetableMode === 'teacher' ? selectedTeacher?.fullName || '' : '');
 
     if (!isManager && !existing) return;
+
+    const defaultSubId =
+      existing?.slot.subjectId ||
+      (timetableMode === 'teacher'
+        ? resolveDefaultSubjectForTeacher(targetCls, matchedTeacher || selectedTeacher)
+        : targetCls.subjects[0]?.id || '');
 
     setCellModal({
       dayOfWeek,
       row,
       classId: targetCls.id,
-      subjectId: existing?.slot.subjectId || targetCls.subjects[0]?.id || '',
-      teacherId: matchedTeacher?.id || (resolvedTeacherName ? '__custom__' : ''),
+      subjectId: defaultSubId,
+      teacherId: matchedTeacher?.id || (resolvedTeacherName ? '__custom__' : '__none__'),
       teacherName: resolvedTeacherName,
       applyDoubleBlock: !existing && Boolean(getPairedNextRow(row)),
       existingSlotId: existing?.slot.id,
@@ -252,11 +409,17 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
     if (!cellModal) return;
     const targetCls = db.classes.find((c) => c.id === cellModal.classId) || activeClass;
     const pickedTeacher =
-      cellModal.teacherId && cellModal.teacherId !== '__custom__'
+      cellModal.teacherId &&
+      cellModal.teacherId !== '__custom__' &&
+      cellModal.teacherId !== '__none__'
         ? db.teachers.find((t) => t.id === cellModal.teacherId)
         : undefined;
-    const finalTeacherName = (pickedTeacher?.fullName || cellModal.teacherName || targetCls.homeroomTeacher || '').trim();
-    const finalTeacherId = pickedTeacher?.id;
+    const finalTeacherName =
+      cellModal.teacherId === '__none__'
+        ? ''
+        : (pickedTeacher?.fullName || cellModal.teacherName || '').trim();
+    const finalTeacherId =
+      cellModal.teacherId === '__none__' ? undefined : pickedTeacher?.id;
 
     const targetRows: TimetablePeriodRowDef[] = [cellModal.row];
     const nextRow = cellModal.applyDoubleBlock ? getPairedNextRow(cellModal.row) : undefined;
@@ -568,254 +731,401 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
               </p>
             </div>
           ) : (
-            <div className="print-area rounded-2xl border border-slate-200 bg-white p-3 sm:p-5 shadow-xs space-y-3">
-              {/* Official Header matching Reference Image */}
-              <div className="space-y-1.5 text-slate-900">
-                <div className="text-center space-y-0.5">
-                  <p className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900">
-                    {db.settings.schoolName || 'សាលារៀន'}{' '}
-                    {activeClass.academicYear || db.settings.academicYear || '2026-2027'}
-                  </p>
-                  {timetableMode === 'classroom' && (
-                    <p className="text-xs sm:text-sm font-extrabold text-indigo-900">
-                      កាលវិភាគប្រចាំថ្នាក់រៀន (កាលវិភាគសិស្ស)
-                    </p>
-                  )}
-                </div>
-
-                {timetableMode === 'classroom' ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-[13px] pt-1 border-b border-slate-200 pb-2">
-                    <div className="flex flex-wrap items-center gap-2 font-extrabold">
-                      <span>ថ្នាក់ {activeClass.name}</span>
-                      <span className="text-xs font-semibold text-slate-500">
-                        ({activeClass.gradeLevel} • {TRACK_LABEL_MAP[activeClass.track]})
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 text-slate-700 font-semibold">
-                      <span>
-                        បន្ទុកថ្នាក់៖ <strong>{activeClass.homeroomTeacher || '—'}</strong>
-                      </span>
-                      <span>
-                        សរុបម៉ោងសិក្សា៖ <strong>{(activeClass.timetable || []).length}</strong> ម៉ោង/សប្ដាហ៍
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-[13px] pt-1 border-b border-slate-200 pb-2">
-                    <span className="font-extrabold text-slate-900">
-                      {teacherHomeroomClass ? `បន្ទុកថ្នាក់ ${teacherHomeroomClass.name}` : 'គ្រូបង្រៀន'}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-3 sm:gap-5 text-slate-800">
-                      <span>
-                        <strong>{selectedTeacher?.fullName}</strong>:
-                      </span>
-                      {selectedTeacher?.scheduleCode && (
-                        <span className="font-mono font-extrabold text-slate-900">
-                          {selectedTeacher.scheduleCode}
-                        </span>
-                      )}
-                      <span className="font-bold">
-                        ម៉ោងបង្រៀន{teacherWeeklyEntries.length} ម៉ោងថែម{selectedTeacher?.extraHours || 0}
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Exact 8-Period x 6-Day Grid with Morning/Afternoon Separator */}
-              <div className="w-full max-w-full overflow-x-auto rounded-lg border-2 border-slate-800">
-                <table className="w-full min-w-[560px] border-collapse text-center text-xs sm:text-[13px]">
-                  <thead>
-                    <tr className="bg-white border-b-2 border-slate-800">
-                      <th className="w-[78px] border-r border-slate-700 py-2 px-1.5 font-extrabold text-slate-900">
-                        ម៉ោង
-                      </th>
-                      {DAYS_OF_WEEK_KH.map((d) => (
-                        <th
-                          key={d.id}
-                          className="border-r last:border-r-0 border-slate-700 py-2 px-1 font-extrabold text-slate-900"
-                        >
-                          {d.short}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {[
-                      { rows: TIMETABLE_PERIOD_ROWS.slice(0, 4), key: 'morning' },
-                      { rows: [] as TimetablePeriodRowDef[], key: 'separator' },
-                      { rows: TIMETABLE_PERIOD_ROWS.slice(4), key: 'afternoon' },
-                    ].map((block) => {
-                      if (block.key === 'separator') {
-                        return (
-                          <tr key="sep-row" className="h-5 bg-white border-y border-slate-700">
-                            <td className="border-r border-slate-700" />
-                            {DAYS_OF_WEEK_KH.map((d) => (
-                              <td
-                                key={`sep-${d.id}`}
-                                className="border-r last:border-r-0 border-slate-700"
-                              />
-                            ))}
-                          </tr>
-                        );
-                      }
-
-                      return block.rows.map((row) => (
-                        <tr
-                          key={row.slotId}
-                          className="border-b last:border-b-0 border-slate-700"
-                        >
-                          <td className="border-r border-slate-700 bg-white py-2 px-1.5 font-bold text-slate-900 whitespace-nowrap">
-                            {row.timeLabel}
-                          </td>
-
-                          {DAYS_OF_WEEK_KH.map((d) => {
-                            if (timetableMode === 'classroom') {
-                              const matchedSlot = (activeClass.timetable || []).find(
-                                (s) =>
-                                  s.dayOfWeek === d.id &&
-                                  resolveTimetableRowForSlot(s).periodIndex === row.periodIndex
-                              );
-                              const subObj = matchedSlot
-                                ? activeClass.subjects.find((sub) => sub.id === matchedSlot.subjectId)
-                                : undefined;
-                              const subLabel =
-                                subObj?.shortName || subObj?.name || matchedSlot?.subjectId || '';
-
-                              return (
-                                <td
-                                  key={`${d.id}-${row.slotId}`}
-                                  onClick={() =>
-                                    openCellModal(
-                                      d.id,
-                                      row,
-                                      matchedSlot ? { cls: activeClass, slot: matchedSlot } : null
-                                    )
-                                  }
-                                  className={`border-r last:border-r-0 border-slate-700 p-1 align-middle transition ${
-                                    matchedSlot
-                                      ? 'bg-white hover:bg-indigo-50/70 cursor-pointer'
-                                      : isManager
-                                      ? 'bg-slate-200/80 hover:bg-slate-300/80 cursor-pointer'
-                                      : 'bg-slate-200/80'
-                                  }`}
-                                >
-                                  {matchedSlot ? (
-                                    <div className="flex flex-col items-center justify-center min-h-[34px] leading-tight">
-                                      <span className="font-extrabold text-slate-900 text-xs">
-                                        {subLabel}
-                                      </span>
-                                      {matchedSlot.teacherName && (
-                                        <span className="text-[10px] font-medium text-slate-500 truncate max-w-[92px]">
-                                          {matchedSlot.teacherName}
-                                        </span>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <div className="min-h-[34px] flex items-center justify-center text-[10px] text-slate-400 opacity-0 hover:opacity-100 no-print">
-                                      {isManager ? '+' : ''}
-                                    </div>
-                                  )}
-                                </td>
-                              );
-                            }
-
-                            // Teacher mode: show taught classes (e.g. 10B, 10A, 10D, 10C) matching photo
-                            const cellEntries = teacherWeeklyEntries.filter(
-                              (entry) =>
-                                entry.slot.dayOfWeek === d.id &&
-                                entry.row.periodIndex === row.periodIndex
-                            );
-                            const primaryEntry = cellEntries[0];
-
-                            return (
-                              <td
-                                key={`${d.id}-${row.slotId}`}
-                                onClick={() =>
-                                  openCellModal(
-                                    d.id,
-                                    row,
-                                    primaryEntry
-                                      ? { cls: primaryEntry.cls, slot: primaryEntry.slot }
-                                      : null
-                                  )
-                                }
-                                className={`border-r last:border-r-0 border-slate-700 p-1 align-middle transition ${
-                                  cellEntries.length > 0
-                                    ? 'bg-white hover:bg-purple-50/70 cursor-pointer'
-                                    : isManager
-                                    ? 'bg-slate-200/80 hover:bg-slate-300/80 cursor-pointer'
-                                    : 'bg-slate-200/80'
-                                }`}
-                              >
-                                {cellEntries.length > 0 ? (
-                                  <div className="flex flex-col items-center justify-center min-h-[34px] leading-tight">
-                                    <span className="font-extrabold text-slate-950 text-xs sm:text-[13px]">
-                                      {cellEntries.map((e) => e.cls.name).join(' / ')}
-                                    </span>
-                                    {cellEntries.length === 1 && (
-                                      <span className="no-print text-[10px] font-medium text-slate-500 truncate max-w-[92px]">
-                                        {primaryEntry.cls.subjects.find(
-                                          (sub) => sub.id === primaryEntry.slot.subjectId
-                                        )?.shortName || ''}
-                                      </span>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <div className="min-h-[34px] flex items-center justify-center text-[10px] text-slate-400 opacity-0 hover:opacity-100 no-print">
-                                    {isManager ? '+' : ''}
-                                  </div>
-                                )}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ));
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              {timetableMode === 'classroom' && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5">
+            <div className="space-y-3">
+              {/* Quick Class Entry Toolbar for Teacher Timetable */}
+              {timetableMode === 'teacher' && isManager && selectedTeacher && (
+                <div className="no-print rounded-2xl border border-purple-200 bg-gradient-to-r from-purple-50 via-white to-indigo-50 p-3 shadow-xs space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-extrabold text-slate-700">
-                      កំណត់សម្គាល់អក្សរកាត់មុខវិជ្ជា ({activeClass.name})៖
+                    <span className="text-xs font-extrabold text-purple-950 flex items-center gap-1.5">
+                      <Sparkles className="h-3.5 w-3.5 text-purple-600 shrink-0" />
+                      ចុចរើសថ្នាក់រួចចុចលើតារាង ដើម្បីបញ្ចូលឈ្មោះថ្នាក់ចូលកាលវិភាគគ្រូភ្លាមៗ៖
                     </span>
-                    {isManager && onOpenSubjectSettings && (
+                    {quickPaintClassId && (
                       <button
                         type="button"
-                        onClick={() => onOpenSubjectSettings(activeClass.id)}
-                        className="no-print text-[11px] font-extrabold text-emerald-700 hover:underline"
+                        onClick={() => setQuickPaintClassId(null)}
+                        className="text-[11px] font-bold text-purple-700 hover:underline"
                       >
-                        កំណត់អក្សរកាត់មុខវិជ្ជា →
+                        ត្រឡប់ទៅបើកផ្ទាំងកែលម្អិត
                       </button>
                     )}
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {activeClass.subjects.map((sub) => (
-                      <span
-                        key={sub.id}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700"
-                      >
-                        <strong className="text-indigo-900">{sub.shortName || sub.name}</strong>
-                        {sub.shortName && sub.shortName !== sub.name ? `= ${sub.name}` : ''}
-                      </span>
-                    ))}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setQuickPaintClassId(null)}
+                      className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold border transition ${
+                        quickPaintClassId === null
+                          ? 'bg-slate-900 border-slate-900 text-white shadow-2xs'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Edit3 className="h-3 w-3 inline mr-1" />
+                      បើកផ្ទាំងកែ (Modal)
+                    </button>
+                    {(teacherDisplayClasses.length > 0 ? teacherDisplayClasses : db.classes).map((cls) => {
+                      const isHr = teacherHomeroomClass?.id === cls.id;
+                      const activePaint = quickPaintClassId === cls.id;
+                      return (
+                        <button
+                          key={cls.id}
+                          type="button"
+                          onClick={() =>
+                            setQuickPaintClassId(activePaint ? null : cls.id)
+                          }
+                          className={`rounded-xl px-3 py-1.5 text-[11px] font-extrabold border transition ${
+                            activePaint
+                              ? 'bg-purple-700 border-purple-700 text-white shadow-sm scale-[1.02]'
+                              : isHr
+                              ? 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100'
+                              : 'bg-white border-purple-200 text-purple-900 hover:bg-purple-50'
+                          }`}
+                        >
+                          {isHr ? `⭐ ${cls.name}` : cls.name}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setQuickPaintClassId(quickPaintClassId === '__clear__' ? null : '__clear__')
+                      }
+                      className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold border transition ${
+                        quickPaintClassId === '__clear__'
+                          ? 'bg-rose-600 border-rose-600 text-white shadow-2xs'
+                          : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                      }`}
+                    >
+                      <Eraser className="h-3 w-3 inline mr-1" />
+                      លុបម៉ោង
+                    </button>
                   </div>
                 </div>
               )}
 
-              <p className="no-print text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  {isManager
-                    ? '💡 ចុចលើប្រអប់ម៉ោងណាមួយ ដើម្បីកំណត់មុខវិជ្ជា គ្រូបង្រៀន ឬចុច «ស្រង់វត្តមានម៉ោងនេះ» ភ្លាមៗ។'
-                    : '💡 ចុចលើម៉ោងសិក្សាណាមួយ ដើម្បីចូលស្រង់វត្តមានតាមម៉ោងនោះភ្លាមៗ។'}
-                </span>
-                <span className="text-slate-400">
-                  ប្រអប់ពណ៌ប្រផេះ = ម៉ោងទំនេរ • ប្រអប់ពណ៌ស = ម៉ោងមានថ្នាក់បង្រៀន
-                </span>
-              </p>
+              <div className="print-area rounded-3xl border border-slate-200 bg-white overflow-hidden shadow-sm">
+                {/* Screen Decorative Top Bar */}
+                <div
+                  className={`no-print h-1.5 w-full ${
+                    timetableMode === 'classroom'
+                      ? 'bg-gradient-to-r from-indigo-600 via-sky-500 to-teal-500'
+                      : 'bg-gradient-to-r from-purple-700 via-indigo-600 to-amber-500'
+                  }`}
+                />
+
+                <div className="p-3.5 sm:p-6 space-y-4">
+                  {/* Official Schedule Header */}
+                  <div className="text-center space-y-1">
+                    {db.settings.departmentName && (
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        {db.settings.departmentName}
+                      </p>
+                    )}
+                    <div className="inline-flex items-center justify-center gap-2">
+                      <GraduationCap className="no-print h-5 w-5 text-indigo-700 shrink-0" />
+                      <h2 className="text-sm sm:text-lg font-extrabold tracking-tight text-slate-900">
+                        {db.settings.schoolName || 'សាលារៀន'}{' '}
+                        {activeClass.academicYear || db.settings.academicYear || '២០២៦-២០២៧'}
+                      </h2>
+                    </div>
+                    <p className="text-xs sm:text-sm font-extrabold text-indigo-900">
+                      {timetableMode === 'classroom'
+                        ? `កាលវិភាគប្រចាំថ្នាក់រៀន (កាលវិភាគសិស្ស) — ថ្នាក់ ${activeClass.name}`
+                        : `កាលវិភាគបង្រៀនប្រចាំគ្រូ — ${selectedTeacher?.fullName || ''}`}
+                    </p>
+                  </div>
+
+                  {/* Rich Metadata Summary Strip */}
+                  {timetableMode === 'classroom' ? (
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 p-3 text-xs">
+                      <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2 print:border-slate-400">
+                        <p className="text-[10px] font-bold text-slate-500">ថ្នាក់រៀន</p>
+                        <p className="font-extrabold text-slate-900 mt-0.5 truncate">
+                          ថ្នាក់ {activeClass.name}
+                          <span className="ml-1 text-[10px] font-semibold text-slate-500">
+                            ({TRACK_LABEL_MAP[activeClass.track]})
+                          </span>
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2 print:border-slate-400">
+                        <p className="text-[10px] font-bold text-slate-500">ចំនួនសិស្ស</p>
+                        <p className="font-extrabold text-indigo-950 mt-0.5">
+                          សរុប {classStudentStats.total} នាក់{' '}
+                          <span className="text-[11px] font-bold text-slate-600">
+                            (ប្រុស {classStudentStats.male} • ស្រី {classStudentStats.female})
+                          </span>
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2 print:border-slate-400">
+                        <p className="text-[10px] font-bold text-slate-500">គ្រូបន្ទុកថ្នាក់</p>
+                        <p className="font-extrabold text-slate-900 mt-0.5 truncate">
+                          {activeClass.homeroomTeacher || 'មិនទាន់កំណត់'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2 print:border-slate-400">
+                        <p className="text-[10px] font-bold text-slate-500">ចំនួនម៉ោងរៀន / សប្ដាហ៍</p>
+                        <p className="font-extrabold text-emerald-700 print:text-black mt-0.5">
+                          {(activeClass.timetable || []).length} ម៉ោង / សប្ដាហ៍
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 rounded-2xl border border-purple-200/80 bg-purple-50/40 print:bg-white print:border-slate-400 p-3 text-xs">
+                      <div className="rounded-xl bg-white border border-purple-100 px-3 py-2 print:border-slate-400">
+                        <p className="text-[10px] font-bold text-slate-500">គ្រូបង្រៀន</p>
+                        <p className="font-extrabold text-slate-900 mt-0.5 truncate">
+                          {selectedTeacher?.fullName}
+                          {(selectedTeacher?.scheduleCode || selectedTeacher?.accessCode) ? (
+                            <span className="ml-1.5 rounded bg-purple-100 px-1.5 py-0.5 font-mono text-[10px] text-purple-900 print:bg-transparent print:text-black">
+                              {selectedTeacher?.scheduleCode || selectedTeacher?.accessCode}
+                            </span>
+                          ) : null}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white border border-amber-200/80 px-3 py-2 print:border-slate-400">
+                        <p className="text-[10px] font-bold text-slate-500">ថ្នាក់ទទួលបន្ទុក</p>
+                        <p className="font-extrabold text-amber-800 print:text-black mt-0.5 truncate">
+                          {teacherHomeroomClass ? `ថ្នាក់ ${teacherHomeroomClass.name}` : 'មិនទាន់កំណត់'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white border border-indigo-100 px-3 py-2 print:border-slate-400">
+                        <p className="text-[10px] font-bold text-slate-500">ថ្នាក់ដែលត្រូវបង្ហាញ / បង្រៀន</p>
+                        <p className="font-extrabold text-indigo-950 print:text-black mt-0.5 truncate">
+                          {teacherDisplayClasses.length > 0
+                            ? teacherDisplayClasses.map((c) => c.name).join(', ')
+                            : 'មិនទាន់កំណត់'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white border border-emerald-200/80 px-3 py-2 print:border-slate-400">
+                        <p className="text-[10px] font-bold text-slate-500">ចំនួនម៉ោងបង្រៀនក្នុង១សប្ដាហ៍</p>
+                        <p className="font-extrabold text-emerald-700 print:text-black mt-0.5">
+                          {teacherWeeklyEntries.length} ម៉ោង / សប្ដាហ៍
+                          {(selectedTeacher?.extraHours || 0) > 0 && (
+                            <span className="ml-1.5 text-[11px] font-bold text-slate-600">
+                              (ថែម {selectedTeacher?.extraHours})
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 8-Period x 6-Day Grid with Beautiful CSS & Print Layout */}
+                  <div className="w-full max-w-full overflow-x-auto rounded-2xl border-2 border-slate-800 shadow-2xs">
+                    <table className="ks-tt-table w-full min-w-[580px] border-collapse text-center text-xs sm:text-[13px]">
+                      <thead>
+                        <tr className="bg-gradient-to-r from-slate-100 via-indigo-50/70 to-slate-100 print:bg-white border-b-2 border-slate-800">
+                          <th className="w-[86px] border-r border-slate-700 py-2.5 px-2 font-extrabold text-slate-900">
+                            ម៉ោង
+                          </th>
+                          {DAYS_OF_WEEK_KH.map((d) => (
+                            <th
+                              key={d.id}
+                              className="border-r last:border-r-0 border-slate-700 py-2.5 px-1.5 font-extrabold text-slate-900"
+                            >
+                              {d.short}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {[
+                          { rows: TIMETABLE_PERIOD_ROWS.slice(0, 4), key: 'morning' },
+                          { rows: [] as TimetablePeriodRowDef[], key: 'separator' },
+                          { rows: TIMETABLE_PERIOD_ROWS.slice(4), key: 'afternoon' },
+                        ].map((block) => {
+                          if (block.key === 'separator') {
+                            return (
+                              <tr key="sep-row" className="ks-tt-lunch border-y-2 border-slate-700">
+                                <td
+                                  colSpan={7}
+                                  className="py-1 px-2 text-[10px] font-extrabold tracking-wide text-slate-500 print:text-transparent print:py-1.5"
+                                >
+                                  សម្រាកថ្ងៃត្រង់ • ម៉ោងរសៀល ១:០០ – ៥:០០
+                                </td>
+                              </tr>
+                            );
+                          }
+
+                          return block.rows.map((row) => (
+                            <tr
+                              key={row.slotId}
+                              className="border-b last:border-b-0 border-slate-700"
+                            >
+                              <td className="border-r border-slate-700 bg-slate-50/80 print:bg-white py-2.5 px-2 font-extrabold text-slate-900 whitespace-nowrap">
+                                {row.timeLabel}
+                              </td>
+
+                              {DAYS_OF_WEEK_KH.map((d) => {
+                                if (timetableMode === 'classroom') {
+                                  const matchedSlot = (activeClass.timetable || []).find(
+                                    (s) =>
+                                      s.dayOfWeek === d.id &&
+                                      resolveTimetableRowForSlot(s).periodIndex === row.periodIndex
+                                  );
+                                  const subObj = matchedSlot
+                                    ? activeClass.subjects.find((sub) => sub.id === matchedSlot.subjectId)
+                                    : undefined;
+                                  const subLabel =
+                                    subObj?.shortName || subObj?.name || matchedSlot?.subjectId || '';
+                                  const chipCls = getSubjectChipStyle(subObj);
+
+                                  return (
+                                    <td
+                                      key={`${d.id}-${row.slotId}`}
+                                      onClick={() =>
+                                        openCellModal(
+                                          d.id,
+                                          row,
+                                          matchedSlot ? { cls: activeClass, slot: matchedSlot } : null
+                                        )
+                                      }
+                                      className={`border-r last:border-r-0 border-slate-700 p-1.5 align-middle transition ${
+                                        matchedSlot
+                                          ? 'bg-white hover:bg-indigo-50/70 cursor-pointer'
+                                          : isManager
+                                          ? 'ks-tt-hatch hover:bg-slate-200/80 cursor-pointer'
+                                          : 'ks-tt-hatch'
+                                      }`}
+                                    >
+                                      {matchedSlot ? (
+                                        <div className="flex flex-col items-center justify-center min-h-[42px] gap-0.5 leading-tight">
+                                          <span
+                                            className={`ks-tt-pill inline-block rounded-lg border px-2 py-0.5 font-extrabold text-xs ${chipCls}`}
+                                          >
+                                            {subLabel}
+                                          </span>
+                                          {matchedSlot.teacherName && (
+                                            <span className="text-[9.5px] sm:text-[10px] font-semibold text-slate-600 print:text-slate-700 truncate max-w-[96px]">
+                                              {matchedSlot.teacherName}
+                                            </span>
+                                          )}
+                                        </div>
+                                      ) : (
+                                        <div className="min-h-[42px] flex items-center justify-center text-xs font-bold text-slate-400 opacity-0 hover:opacity-100 no-print">
+                                          {isManager ? '+' : ''}
+                                        </div>
+                                      )}
+                                    </td>
+                                  );
+                                }
+
+                                // Teacher mode: show taught class names cleanly inside the grid (and allow 1-tap Quick-Fill or Modal)
+                                const cellEntries = teacherWeeklyEntries.filter(
+                                  (entry) =>
+                                    entry.slot.dayOfWeek === d.id &&
+                                    entry.row.periodIndex === row.periodIndex
+                                );
+                                const primaryEntry = cellEntries[0];
+                                const primarySub = primaryEntry
+                                  ? primaryEntry.cls.subjects.find(
+                                      (sub) => sub.id === primaryEntry.slot.subjectId
+                                    )
+                                  : undefined;
+
+                                return (
+                                  <td
+                                    key={`${d.id}-${row.slotId}`}
+                                    onClick={() => {
+                                      if (quickPaintClassId && isManager) {
+                                        handleQuickPaintTeacherCell(d.id, row, cellEntries);
+                                      } else {
+                                        openCellModal(
+                                          d.id,
+                                          row,
+                                          primaryEntry
+                                            ? { cls: primaryEntry.cls, slot: primaryEntry.slot }
+                                            : null
+                                        );
+                                      }
+                                    }}
+                                    className={`border-r last:border-r-0 border-slate-700 p-1.5 align-middle transition ${
+                                      cellEntries.length > 0
+                                        ? 'bg-white hover:bg-purple-50/70 cursor-pointer'
+                                        : isManager
+                                        ? 'ks-tt-hatch hover:bg-purple-100/70 cursor-pointer'
+                                        : 'ks-tt-hatch'
+                                    }`}
+                                  >
+                                    {cellEntries.length > 0 ? (
+                                      <div className="flex flex-col items-center justify-center min-h-[42px] gap-0.5 leading-tight">
+                                        <span className="ks-tt-pill inline-block rounded-lg border border-purple-200 bg-purple-50 px-2.5 py-0.5 font-extrabold text-purple-950 text-xs sm:text-[13px]">
+                                          {cellEntries.map((e) => e.cls.name).join(' / ')}
+                                        </span>
+                                        {cellEntries.length === 1 && (primarySub?.shortName || primarySub?.name) && (
+                                          <span className="no-print text-[9.5px] font-semibold text-slate-500 truncate max-w-[96px]">
+                                            {primarySub?.shortName || primarySub?.name}
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div className="min-h-[42px] flex items-center justify-center text-xs font-bold text-purple-500 opacity-0 hover:opacity-100 no-print">
+                                        {isManager
+                                          ? quickPaintClassId && quickPaintClassId !== '__clear__'
+                                            ? db.classes.find((c) => c.id === quickPaintClassId)?.name || '+'
+                                            : '+'
+                                          : ''}
+                                      </div>
+                                    )}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ));
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {timetableMode === 'classroom' && (
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-slate-700">
+                          កំណត់សម្គាល់អក្សរកាត់មុខវិជ្ជា ({activeClass.name})៖
+                        </span>
+                        {isManager && onOpenSubjectSettings && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenSubjectSettings(activeClass.id)}
+                            className="no-print text-[11px] font-extrabold text-emerald-700 hover:underline"
+                          >
+                            កំណត់អក្សរកាត់ & មុខវិជ្ជាមិនប្រឡង →
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeClass.subjects.map((sub) => (
+                          <span
+                            key={sub.id}
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] ${getSubjectChipStyle(
+                              sub
+                            )}`}
+                          >
+                            <strong>{sub.shortName || sub.name}</strong>
+                            {sub.shortName && sub.shortName !== sub.name ? `= ${sub.name}` : ''}
+                            {sub.isScheduleOnly && (
+                              <span className="text-[9px] font-extrabold opacity-75">(មិនប្រឡង)</span>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <p className="no-print text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {isManager
+                        ? timetableMode === 'teacher'
+                          ? '💡 ចុចជ្រើសថ្នាក់ខាងលើរួចចុចលើប្រអប់ម៉ោងដើម្បីដាក់ឈ្មោះថ្នាក់រហ័ស ឬបើកផ្ទាំងកែលម្អិត & ស្រង់វត្តមាន។'
+                          : '💡 ចុចលើប្រអប់ម៉ោងណាមួយ ដើម្បីកំណត់មុខវិជ្ជា គ្រូបង្រៀន ឬចុច «ស្រង់វត្តមានម៉ោងនេះ» ភ្លាមៗ។'
+                        : '💡 ចុចលើម៉ោងសិក្សាណាមួយ ដើម្បីចូលស្រង់វត្តមានតាមម៉ោងនោះភ្លាមៗ។'}
+                    </span>
+                    <span className="text-slate-400">
+                      ប្រអប់ឆ្នូតប្រផេះ = ម៉ោងទំនេរ • ប្រអប់ពណ៌ស = ម៉ោងមានសកម្មភាព
+                    </span>
+                  </p>
+                </div>
+              </div>
             </div>
           )}
         </div>
@@ -1061,8 +1371,38 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                       </div>
                     </div>
                   ) : (
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">ថ្នាក់រៀន *</label>
+                    <div className="space-y-2">
+                      <label className="block text-xs font-bold text-slate-700">ថ្នាក់រៀន *</label>
+                      {teacherDisplayClasses.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {teacherDisplayClasses.map((cls) => {
+                            const active = cellModal.classId === cls.id;
+                            const isHr = teacherHomeroomClass?.id === cls.id;
+                            return (
+                              <button
+                                key={cls.id}
+                                type="button"
+                                onClick={() =>
+                                  setCellModal({
+                                    ...cellModal,
+                                    classId: cls.id,
+                                    subjectId: resolveDefaultSubjectForTeacher(cls, selectedTeacher),
+                                  })
+                                }
+                                className={`rounded-xl border px-2.5 py-1 text-[11px] font-extrabold transition ${
+                                  active
+                                    ? 'bg-purple-700 border-purple-700 text-white'
+                                    : isHr
+                                    ? 'bg-amber-50 border-amber-300 text-amber-950'
+                                    : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-purple-50'
+                                }`}
+                              >
+                                {isHr ? `⭐ ${cls.name}` : cls.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                       <AppSelect
                         value={cellModal.classId}
                         onChange={(clsId) => {
@@ -1070,10 +1410,13 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                           setCellModal({
                             ...cellModal,
                             classId: clsId,
-                            subjectId: pickedCls?.subjects[0]?.id || '',
+                            subjectId: pickedCls
+                              ? resolveDefaultSubjectForTeacher(pickedCls, selectedTeacher)
+                              : '',
                           });
                         }}
                         title="ជ្រើសថ្នាក់រៀន"
+                        searchable={db.classes.length > 6}
                         options={db.classes.map((c) => ({
                           value: c.id,
                           label: c.name,
@@ -1085,16 +1428,21 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                   )}
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">មុខវិជ្ជា *</label>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">មុខវិជ្ជា / សកម្មភាព *</label>
                     <AppSelect
                       value={cellModal.subjectId}
                       onChange={(v) => setCellModal({ ...cellModal, subjectId: v })}
-                      title="មុខវិជ្ជា"
+                      title="មុខវិជ្ជា / សកម្មភាព"
                       searchable={targetCls.subjects.length > 6}
                       options={targetCls.subjects.map((s) => ({
                         value: s.id,
                         label: s.name,
-                        subLabel: s.shortName,
+                        subLabel: s.isScheduleOnly
+                          ? `${s.shortName || s.name} • មិនប្រឡង (កាលវិភាគ)`
+                          : s.shortName,
+                        group: s.isScheduleOnly
+                          ? 'មុខវិជ្ជាបន្ថែម (មិនប្រឡង)'
+                          : 'មុខវិជ្ជាសិក្សា (ប្រឡង)',
                       }))}
                       className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
                     />
@@ -1102,7 +1450,7 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
 
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      គ្រូបង្រៀន
+                      គ្រូបង្រៀន (បង្ហាញតូចពីក្រោម បើមាន)
                     </label>
                     {db.teachers.length > 0 ? (
                       <div className="space-y-1.5">
@@ -1122,6 +1470,7 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                           }}
                           title="ជ្រើសគ្រូបង្រៀន"
                           options={[
+                            { value: '__none__', label: '— មិនបង្ហាញឈ្មោះគ្រូ —' },
                             ...db.teachers.map((t) => ({
                               value: t.id,
                               label: t.fullName,

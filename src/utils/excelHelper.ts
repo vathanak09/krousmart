@@ -736,8 +736,8 @@ export function downloadMonthlyScoreExcelTemplate(
 ) {
   const activeStudents = students.filter((s) => s.status === 'កំពុងសិក្សា');
   const subjectList = includeAll20Columns
-    ? classroom.subjects
-    : classroom.subjects.filter((s) => s.maxScore > 0);
+    ? classroom.subjects.filter((s) => !s.isScheduleOnly)
+    : classroom.subjects.filter((s) => !s.isScheduleOnly && s.maxScore > 0);
 
   const rows = activeStudents.map((stu, idx) => {
     const meta = existingMeta?.[stu.id];
@@ -1268,8 +1268,8 @@ export function exportPeriodScoreSheetToExcel(
   semesterRowsMap?: Map<string, SemesterStudentRow>
 ) {
   const subjectsToExport = visibleSubjectIds
-    ? classroom.subjects.filter((s) => visibleSubjectIds.includes(s.id))
-    : classroom.subjects.filter((s) => s.maxScore > 0 || stats.activeSubjectIds.includes(s.id));
+    ? classroom.subjects.filter((s) => !s.isScheduleOnly && visibleSubjectIds.includes(s.id))
+    : classroom.subjects.filter((s) => !s.isScheduleOnly && (s.maxScore > 0 || stats.activeSubjectIds.includes(s.id)));
 
   const rows = results.map((r) => {
     const row: Record<string, string | number> = {

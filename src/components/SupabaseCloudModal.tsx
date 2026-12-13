@@ -125,30 +125,22 @@ export const SupabaseCloudModal: React.FC<SupabaseCloudModalProps> = ({
                 </div>
                 <span
                   className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold shrink-0 ${
-                    realtimeStatus === 'live'
-                      ? 'bg-emerald-600 text-white'
-                      : realtimeStatus === 'error'
+                    realtimeStatus === 'error'
                       ? 'bg-rose-100 text-rose-800 border border-rose-200'
-                      : 'bg-amber-100 text-amber-800'
+                      : 'bg-emerald-600 text-white'
                   }`}
                 >
-                  <Radio className={`h-3 w-3 ${realtimeStatus === 'live' ? 'animate-pulse' : ''}`} />
-                  {realtimeStatus === 'live'
-                    ? 'Real-time Live'
-                    : realtimeStatus === 'error'
-                    ? 'Real-time Error'
-                    : 'កំពុងភ្ជាប់ RT'}
+                  <Radio className="h-3 w-3" />
+                  {realtimeStatus === 'error' ? 'Sync Error' : 'Cloud Diff Sync'}
                 </span>
               </div>
               <p className="text-xs text-slate-700">
                 អ៊ីមែល៖ <strong>{user.email}</strong>
               </p>
               <p className="text-[11px] text-slate-600 leading-relaxed">
-                {realtimeStatus === 'live'
-                  ? 'ទិន្នន័យធ្វើបច្ចុប្បន្នភាពដោយស្វ័យប្រវត្តិភ្លាមៗ (Real-time) រវាងគ្រប់កុំព្យូទ័រ និងទូរស័ព្ទដែលចូលគណនីនេះ។'
-                  : realtimeStatus === 'error'
-                  ? 'មិនទាន់អាចភ្ជាប់ Real-time Stream បានទេ។ សូមប្រាកដថាអ្នកបានរត់ Migration 006_enable_supabase_realtime.sql ក្នុង Supabase SQL Editor។'
-                  : 'កំពុងភ្ជាប់បណ្ដាញ Real-time ទៅកាន់ Supabase PostgreSQL...'}
+                {realtimeStatus === 'error'
+                  ? 'មានបញ្ហាបណ្ដោះអាសន្នក្នុងការភ្ជាប់ Supabase Cloud។ សូមចុចពិនិត្យម្ដងទៀត។'
+                  : 'ប្រព័ន្ធរក្សាទុកស្វ័យប្រវត្តិ (Diff Sync) និងបិទ Realtime Stream ដើម្បីកាត់បន្ថយ Egress មកជិតសូន្យ។ ចុច «ទាញទិន្នន័យចុងក្រោយពី Cloud» ពេលត្រូវការអាប់ដេតពីឧបករណ៍ផ្សេង។'}
               </p>
               {lastRealtimeSyncAt && (
                 <p className="text-[10px] text-slate-500">

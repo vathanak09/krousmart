@@ -51,11 +51,14 @@ import {
 } from './utils/routes';
 import { ProtectedRoute, RoleRoute } from './components/auth/ProtectedRoute';
 import {
-  applyCloudRealtimeEvents,
-  CloudRealtimeEvent,
+  clearCloudSyncMemory,
   CloudRealtimeStatus,
   fetchCloudDatabase,
-  subscribeToCloudRealtime,
+  fetchCloudSyncHeader,
+  fetchMissingCloudTables,
+  fetchScopedClassUpdate,
+  getCloudSessionMeta,
+  seedCloudSyncBaseline,
   switchActiveCloudAcademicYear,
   syncDatabaseToCloud,
 } from './utils/supabaseSync';
@@ -121,6 +124,66 @@ const getPendingSyncKey = (userId?: string | null, yearId?: string | null) =>
       ? `krou_smart_pending_sync_${userId}_y_${yearId}`
       : `krou_smart_pending_sync_${userId}`
     : '';
+
+interface LocalCloudCacheMeta {
+  cloudUpdatedAt: string;
+  loadedTables: string[];
+  verifiedAt: number;
+}
+
+const CLOUD_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+
+const TAB_REQUIRED_TABLES: Record<ActiveTab, string[]> = {
+  dashboard: ['attendance_records', 'class_score_sheets', 'teaching_logs'],
+  attendance: ['attendance_records', 'class_daily_logs'],
+  students: ['attendance_records', 'behavior_logs', 'class_score_sheets'],
+  teaching: ['teaching_logs'],
+  gradebook: ['attendance_records', 'class_score_sheets'],
+  reports: [
+    'attendance_records',
+    'class_score_sheets',
+    'student_prior_transcripts',
+    'homeroom_narrative_reports',
+  ],
+  settings: ['attendance_records', 'class_score_sheets', 'teaching_logs'],
+};
+
+const getCloudMetaStorageKey = (userId?: string | null, yearId?: string | null) =>
+  userId
+    ? `krou_smart_cloud_meta_${userId}_y_${normalizeAcademicYearId(yearId || '2026-2027')}`
+    : '';
+
+const readCloudCacheMeta = (userId?: string | null, yearId?: string | null): LocalCloudCacheMeta | null => {
+  const key = getCloudMetaStorageKey(userId, yearId);
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalCloudCacheMeta>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      cloudUpdatedAt: String(parsed.cloudUpdatedAt || ''),
+      loadedTables: Array.isArray(parsed.loadedTables) ? parsed.loadedTables.map(String) : [],
+      verifiedAt: typeof parsed.verifiedAt === 'number' ? parsed.verifiedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+};
+
+const writeCloudCacheMeta = (
+  userId: string | null | undefined,
+  yearId: string | null | undefined,
+  meta: LocalCloudCacheMeta
+) => {
+  const key = getCloudMetaStorageKey(userId, yearId);
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(meta));
+  } catch {
+    // ignore
+  }
+};
 
 function hasNonUiDatabaseChange(a: AppDatabase | null, b: AppDatabase): boolean {
   if (!a) return true;
@@ -335,12 +398,17 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const lastHydratedRef = useRef<AppDatabase | null>(null);
   const lastCloudBasisRef = useRef<AppDatabase | null>(null);
   const pendingCloudSnapshotRef = useRef<AppDatabase | null>(null);
-  const pendingRealtimeEventsRef = useRef<CloudRealtimeEvent[]>([]);
   const isPushingCloudRef = useRef(false);
   const hydratedUserIdRef = useRef<string | null>(null);
-  const rtPullTimerRef = useRef<number | null>(null);
+  const initialCloudHydratedRef = useRef(false);
+  const lastHeaderCheckAtRef = useRef(0);
+  const activeTabRef = useRef<ActiveTab>(activeTab);
   const dbRef = useRef<AppDatabase | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
 
   useEffect(() => {
     dbRef.current = db;
@@ -389,8 +457,15 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       setCloudSyncing(true);
       setSaveStatus('saving');
       try {
-        await syncDatabaseToCloud(userId, snapshot, options);
+        const res = await syncDatabaseToCloud(userId, snapshot, options);
         pendingCloudSnapshotRef.current = null;
+        if (res.cloudUpdatedAt) {
+          writeCloudCacheMeta(userId, snapshot.activeAcademicYearId, {
+            cloudUpdatedAt: res.cloudUpdatedAt,
+            loadedTables: res.loadedTables,
+            verifiedAt: Date.now(),
+          });
+        }
         try {
           const pendingYearKey = getPendingSyncKey(userId, snapshot.activeAcademicYearId);
           const pendingLegacyKey = getPendingSyncKey(userId);
@@ -415,15 +490,18 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     []
   );
 
-  // 1 & 2. Unified startup + Supabase Cloud hydration (prevents overwriting unsaved local edits on fast refresh)
+  // 1 & 2. Unified startup + Cache-Version-Gated Cloud hydration (0 data-table egress on unchanged F5 reloads)
   useEffect(() => {
     if (!cloudUser) {
       hydratedUserIdRef.current = null;
+      initialCloudHydratedRef.current = false;
+      clearCloudSyncMemory();
       setCloudRealtimeStatus('disconnected');
       return;
     }
     if (hydratedUserIdRef.current === cloudUser.id && dbRef.current) return;
     hydratedUserIdRef.current = cloudUser.id;
+    initialCloudHydratedRef.current = false;
 
     let active = true;
     const savedYearId = getSavedActiveYearId(cloudUser.id);
@@ -459,23 +537,87 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     (async () => {
       setCloudSyncing(true);
       try {
-        const cloudDb = await fetchCloudDatabase(
-          cloudUser.id,
-          hasPendingLocalSync ? localParsed?.activeAcademicYearId : undefined
-        );
-        if (!active) return;
+        const neededTablesForCurrentTab = TAB_REQUIRED_TABLES[activeTabRef.current] || [];
 
         if (hasPendingLocalSync && localParsed) {
           await pushDbToCloudNow(cloudUser.id, localParsed, { forceFull: true });
-        } else if (cloudDb) {
+          return;
+        }
+
+        // Fast ~150-byte cloud version gate before pulling full tables
+        const cacheMeta = localParsed
+          ? readCloudCacheMeta(cloudUser.id, localParsed.activeAcademicYearId)
+          : null;
+        if (
+          localParsed &&
+          cacheMeta?.cloudUpdatedAt &&
+          cacheMeta.loadedTables.length > 0 &&
+          Date.now() - cacheMeta.verifiedAt < CLOUD_CACHE_TTL_MS
+        ) {
+          const header = await fetchCloudSyncHeader(cloudUser.id);
+          if (!active) return;
+          const headerYear = header?.activeAcademicYearId || localParsed.activeAcademicYearId;
+          if (
+            header &&
+            header.updatedAt &&
+            header.updatedAt === cacheMeta.cloudUpdatedAt &&
+            headerYear === localParsed.activeAcademicYearId
+          ) {
+            seedCloudSyncBaseline(
+              cloudUser.id,
+              localParsed.activeAcademicYearId,
+              localParsed,
+              header.updatedAt,
+              cacheMeta.loadedTables
+            );
+            const { db: withTabTables, fetchedTables } = await fetchMissingCloudTables(
+              cloudUser.id,
+              localParsed,
+              neededTablesForCurrentTab
+            );
+            if (!active) return;
+            if (fetchedTables.length > 0) {
+              applyHydratedDb(withTabTables, cloudUser.id);
+            }
+            const nextMeta = getCloudSessionMeta(cloudUser.id, localParsed.activeAcademicYearId);
+            writeCloudCacheMeta(cloudUser.id, localParsed.activeAcademicYearId, {
+              cloudUpdatedAt: header.updatedAt,
+              loadedTables: nextMeta?.loadedTables || cacheMeta.loadedTables,
+              verifiedAt: Date.now(),
+            });
+            setCloudSyncError(null);
+            setSaveStatus('saved');
+            lastHeaderCheckAtRef.current = Date.now();
+            setLastRealtimeSyncAt(new Date().toISOString());
+            return;
+          }
+        }
+
+        // Cloud version changed or cache cold: fetch ONLY core + active tab's tables
+        const cloudDb = await fetchCloudDatabase(cloudUser.id, undefined, {
+          tables: neededTablesForCurrentTab,
+          fallbackBaseDb: localParsed,
+        });
+        if (!active) return;
+
+        if (cloudDb) {
           const preferredClassId = dbRef.current?.activeClassId || localParsed?.activeClassId;
           const hydratedCloud =
             preferredClassId && cloudDb.classes.some((c) => c.id === preferredClassId)
               ? { ...cloudDb, activeClassId: preferredClassId }
               : cloudDb;
           applyHydratedDb(hydratedCloud, cloudUser.id);
+          const sessionMeta = getCloudSessionMeta(cloudUser.id, hydratedCloud.activeAcademicYearId);
+          if (sessionMeta?.cloudUpdatedAt) {
+            writeCloudCacheMeta(cloudUser.id, hydratedCloud.activeAcademicYearId, {
+              cloudUpdatedAt: sessionMeta.cloudUpdatedAt,
+              loadedTables: sessionMeta.loadedTables,
+              verifiedAt: Date.now(),
+            });
+          }
           setCloudSyncError(null);
           setSaveStatus('saved');
+          lastHeaderCheckAtRef.current = Date.now();
           setLastRealtimeSyncAt(new Date().toISOString());
         } else if (
           localParsed &&
@@ -495,7 +637,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         setCloudSyncError(msg);
         setSaveStatus('error');
       } finally {
-        if (active) setCloudSyncing(false);
+        if (active) {
+          initialCloudHydratedRef.current = true;
+          setCloudSyncing(false);
+        }
       }
     })();
 
@@ -504,79 +649,128 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     };
   }, [cloudUser?.id, applyHydratedDb, pushDbToCloudNow]);
 
-  // 2b. Supabase Realtime Subscription (applies row payloads directly without full 15-table refetches)
+  // 2a. Lazy-load missing tables on tab change or when opening the Academic Year transition modal
+  const ensureCloudTablesLoaded = useCallback(
+    async (requiredTables: string[]) => {
+      if (!cloudUser || !initialCloudHydratedRef.current || !dbRef.current) return;
+      if (isPushingCloudRef.current || pendingCloudSnapshotRef.current) return;
+      try {
+        const curDb = dbRef.current;
+        const { db: nextDb, fetchedTables } = await fetchMissingCloudTables(
+          cloudUser.id,
+          curDb,
+          requiredTables
+        );
+        if (fetchedTables.length === 0 || !dbRef.current) return;
+        const preservedActiveClassId =
+          dbRef.current.activeClassId &&
+          nextDb.classes.some((c) => c.id === dbRef.current!.activeClassId)
+            ? dbRef.current.activeClassId
+            : nextDb.activeClassId;
+        applyHydratedDb({ ...nextDb, activeClassId: preservedActiveClassId }, cloudUser.id);
+        const sessionMeta = getCloudSessionMeta(cloudUser.id, nextDb.activeAcademicYearId);
+        const existingLocalMeta = readCloudCacheMeta(cloudUser.id, nextDb.activeAcademicYearId);
+        writeCloudCacheMeta(cloudUser.id, nextDb.activeAcademicYearId, {
+          cloudUpdatedAt:
+            sessionMeta?.cloudUpdatedAt || existingLocalMeta?.cloudUpdatedAt || '',
+          loadedTables: sessionMeta?.loadedTables || existingLocalMeta?.loadedTables || [],
+          verifiedAt: Date.now(),
+        });
+      } catch (err) {
+        console.error('Lazy cloud table load error:', err);
+      }
+    },
+    [cloudUser, applyHydratedDb]
+  );
+
+  useEffect(() => {
+    if (!cloudUser || !db?.activeAcademicYearId || !initialCloudHydratedRef.current) return;
+    const req = TAB_REQUIRED_TABLES[activeTab] || [];
+    if (req.length > 0) {
+      void ensureCloudTablesLoaded(req);
+    }
+  }, [activeTab, cloudUser, db?.activeAcademicYearId, ensureCloudTablesLoaded]);
+
+  useEffect(() => {
+    if (yearModalOpen && cloudUser && initialCloudHydratedRef.current) {
+      void ensureCloudTablesLoaded(['attendance_records', 'class_score_sheets']);
+    }
+  }, [yearModalOpen, cloudUser, ensureCloudTablesLoaded]);
+
+  // 2b. Lightweight tab-focus cloud check (replaces Realtime WebSocket to eliminate Realtime Egress)
   useEffect(() => {
     if (!cloudUser) {
       setCloudRealtimeStatus('disconnected');
-      pendingRealtimeEventsRef.current = [];
       return;
     }
+    setCloudRealtimeStatus('disconnected');
     let active = true;
 
-    const flushRealtimeBatch = async () => {
-      if (!active || !dbRef.current) return;
-      const pendingYearKey = getPendingSyncKey(
-        cloudUser.id,
-        dbRef.current.activeAcademicYearId
-      );
+    const checkCloudUpdateOnFocus = async () => {
+      if (!active || document.visibilityState !== 'visible') return;
+      if (!initialCloudHydratedRef.current || !dbRef.current) return;
+      if (isPushingCloudRef.current || pendingCloudSnapshotRef.current) return;
+      if (Date.now() - lastHeaderCheckAtRef.current < 90_000) return;
+
+      const curDb = dbRef.current;
+      const pendingYearKey = getPendingSyncKey(cloudUser.id, curDb.activeAcademicYearId);
       const pendingLegacyKey = getPendingSyncKey(cloudUser.id);
       if (
-        isPushingCloudRef.current ||
-        pendingCloudSnapshotRef.current ||
         (pendingYearKey && localStorage.getItem(pendingYearKey)) ||
         (pendingLegacyKey && localStorage.getItem(pendingLegacyKey))
       ) {
-        rtPullTimerRef.current = window.setTimeout(() => void flushRealtimeBatch(), 1200);
         return;
       }
 
-      const batch = pendingRealtimeEventsRef.current.splice(0);
-      if (batch.length === 0) return;
-
+      lastHeaderCheckAtRef.current = Date.now();
       try {
-        const { db: patchedDb, changed } = await applyCloudRealtimeEvents(
-          cloudUser.id,
-          dbRef.current,
-          batch
-        );
-        if (!active || !changed) return;
+        const header = await fetchCloudSyncHeader(cloudUser.id);
+        if (!active || !header?.updatedAt) return;
+        const localMeta = readCloudCacheMeta(cloudUser.id, curDb.activeAcademicYearId);
+        if (
+          localMeta?.cloudUpdatedAt === header.updatedAt &&
+          (!header.activeAcademicYearId ||
+            header.activeAcademicYearId === curDb.activeAcademicYearId)
+        ) {
+          return;
+        }
 
-        const normalized = normalizeDatabase(patchedDb);
+        const remoteDb = await fetchCloudDatabase(cloudUser.id, curDb.activeAcademicYearId, {
+          tables: TAB_REQUIRED_TABLES[activeTabRef.current],
+          fallbackBaseDb: curDb,
+        });
+        if (!active || !remoteDb || !dbRef.current) return;
         const preservedActiveClassId =
           dbRef.current.activeClassId &&
-          normalized.classes.some((c) => c.id === dbRef.current!.activeClassId)
+          remoteDb.classes.some((c) => c.id === dbRef.current!.activeClassId)
             ? dbRef.current.activeClassId
-            : normalized.activeClassId;
-        const merged = { ...normalized, activeClassId: preservedActiveClassId };
-        applyHydratedDb(merged, cloudUser.id);
+            : remoteDb.activeClassId;
+        const applied = applyHydratedDb(
+          { ...remoteDb, activeClassId: preservedActiveClassId },
+          cloudUser.id
+        );
+        const sessionMeta = getCloudSessionMeta(cloudUser.id, applied.activeAcademicYearId);
+        if (sessionMeta?.cloudUpdatedAt) {
+          writeCloudCacheMeta(cloudUser.id, applied.activeAcademicYearId, {
+            cloudUpdatedAt: sessionMeta.cloudUpdatedAt,
+            loadedTables: sessionMeta.loadedTables,
+            verifiedAt: Date.now(),
+          });
+        }
         setCloudSyncError(null);
         setSaveStatus('saved');
         setLastRealtimeSyncAt(new Date().toISOString());
-        setRealtimeToastMsg('🔄 បានទទួលទិន្នន័យថ្មីពី Supabase Real-time');
+        setRealtimeToastMsg('🔄 បានទទួលទិន្នន័យថ្មីពី Supabase Cloud');
         window.setTimeout(() => setRealtimeToastMsg(''), 2400);
-      } catch (err) {
-        console.error('Supabase Realtime patch error:', err);
+      } catch {
+        // Ignore transient background focus checks
       }
     };
 
-    const unsubscribe = subscribeToCloudRealtime(
-      cloudUser.id,
-      (event) => {
-        if (!active) return;
-        pendingRealtimeEventsRef.current.push(event);
-        if (rtPullTimerRef.current) window.clearTimeout(rtPullTimerRef.current);
-        rtPullTimerRef.current = window.setTimeout(() => void flushRealtimeBatch(), 450);
-      },
-      (status) => {
-        if (active) setCloudRealtimeStatus(status);
-      }
-    );
-
+    document.addEventListener('visibilitychange', checkCloudUpdateOnFocus);
     return () => {
       active = false;
-      pendingRealtimeEventsRef.current = [];
-      if (rtPullTimerRef.current) window.clearTimeout(rtPullTimerRef.current);
-      unsubscribe();
+      document.removeEventListener('visibilitychange', checkCloudUpdateOnFocus);
     };
   }, [cloudUser?.id, applyHydratedDb]);
 
@@ -672,6 +866,14 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         }
         pendingCloudSnapshotRef.current = null;
         applyHydratedDb(remoteDb, cloudUser.id);
+        const sessionMeta = getCloudSessionMeta(cloudUser.id, remoteDb.activeAcademicYearId);
+        if (sessionMeta?.cloudUpdatedAt) {
+          writeCloudCacheMeta(cloudUser.id, remoteDb.activeAcademicYearId, {
+            cloudUpdatedAt: sessionMeta.cloudUpdatedAt,
+            loadedTables: sessionMeta.loadedTables,
+            verifiedAt: Date.now(),
+          });
+        }
         setCloudSyncError(null);
         setSaveStatus('saved');
         setLastRealtimeSyncAt(new Date().toISOString());
@@ -913,9 +1115,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       const hasTargetPending = Boolean(pendingTargetKey && localStorage.getItem(pendingTargetKey));
 
       let cloudTarget: AppDatabase | null = null;
-      if (cloudUser) {
+      if (cloudUser && !hasTargetPending) {
         try {
-          cloudTarget = await fetchCloudDatabase(cloudUser.id, targetYearId);
+          cloudTarget = await fetchCloudDatabase(cloudUser.id, targetYearId, {
+            tables: TAB_REQUIRED_TABLES[activeTabRef.current],
+            fallbackBaseDb: localTargetParsed,
+          });
         } catch {
           cloudTarget = null;
         }
@@ -1777,7 +1982,27 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       }
 
       const curDb = dbRef.current;
-      const cloudData = await fetchCloudDatabase(cloudUser.id, curDb?.activeAcademicYearId);
+      const targetClassId = curDb?.activeClassId;
+      if (curDb && targetClassId) {
+        const scoped = await fetchScopedClassUpdate(
+          cloudUser.id,
+          curDb.activeAcademicYearId,
+          targetClassId,
+          curDb
+        );
+        if (!scoped) {
+          return { ok: false, sheetsCount: 0, source: 'Supabase Cloud' };
+        }
+        applyHydratedDb(scoped.db, cloudUser.id);
+        setCloudSyncError(null);
+        setSaveStatus('saved');
+        return { ok: true, sheetsCount: scoped.sheetsCount, source: 'Supabase Cloud' };
+      }
+
+      const cloudData = await fetchCloudDatabase(cloudUser.id, curDb?.activeAcademicYearId, {
+        tables: ['class_score_sheets'],
+        fallbackBaseDb: curDb,
+      });
       if (!cloudData) {
         return { ok: false, sheetsCount: 0, source: 'Supabase Cloud' };
       }
@@ -2013,26 +2238,22 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 className={`h-2 w-2 rounded-full shrink-0 ${
                   !cloudUser
                     ? 'bg-amber-400'
-                    : cloudRealtimeStatus === 'live'
-                    ? 'bg-emerald-500 animate-pulse'
-                    : cloudRealtimeStatus === 'error'
+                    : saveStatus === 'error' || cloudSyncError
                     ? 'bg-rose-500'
-                    : 'bg-amber-400'
+                    : 'bg-emerald-500'
                 }`}
                 title={
-                  cloudRealtimeStatus === 'live'
-                    ? 'Realtime Live'
-                    : cloudRealtimeStatus === 'error'
-                    ? 'Realtime Error'
-                    : 'Connecting'
+                  !cloudUser
+                    ? 'Disconnected'
+                    : saveStatus === 'error' || cloudSyncError
+                    ? 'Cloud Sync Error'
+                    : 'Cloud Diff Sync Ready'
                 }
               />
             </button>
           )}
           <div className="flex items-center justify-between px-1 text-[11px] text-slate-500">
-            <span>
-              {cloudUser && cloudRealtimeStatus === 'live' ? 'Real-time DB៖' : 'Database៖'}
-            </span>
+            <span>{cloudUser ? 'Cloud Sync៖' : 'Database៖'}</span>
             {saveStatus === 'error' || cloudSyncError ? (
               <button
                 type="button"

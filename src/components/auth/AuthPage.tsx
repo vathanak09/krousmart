@@ -123,7 +123,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 </span>
               </div>
               <p className="text-xs text-indigo-100 mt-0.5 truncate">
-                ប្រព័ន្ធគ្រប់គ្រងបន្ទុកថ្នាក់វិទ្យាល័យ • Cloud & Real-time
+                ប្រព័ន្ធគ្រប់គ្រងបន្ទុកថ្នាក់វិទ្យាល័យ • Cloud Sync
               </p>
             </div>
           </div>

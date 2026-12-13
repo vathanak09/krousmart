@@ -48,22 +48,46 @@ export interface CloudRealtimeEvent {
   oldRow?: Record<string, unknown>;
 }
 
-export const REALTIME_CLOUD_TABLES = [
-  'teacher_profiles',
-  'school_academic_years',
-  'classrooms',
-  'students',
+export interface CloudSyncHeader {
+  updatedAt: string;
+  activeAcademicYearId: string;
+}
+
+export interface CloudSessionMeta {
+  cloudUpdatedAt: string;
+  loadedTables: string[];
+}
+
+export interface CloudSyncResult {
+  wroteAnything: boolean;
+  cloudUpdatedAt: string;
+  loadedTables: string[];
+}
+
+/**
+ * Supabase Realtime streams are intentionally disabled (0 GB Realtime egress).
+ * Devices stay in sync via ~150-byte `fetchCloudSyncHeader` version checks and on-demand pulls.
+ */
+export const REALTIME_CLOUD_TABLES = [] as const;
+
+const OPTIONAL_YEAR_TABLES = [
   'teaching_logs',
   'attendance_records',
   'assignments',
   'assignment_submissions',
   'class_score_sheets',
-  'school_teacher_accounts',
-  'class_access_accounts',
   'behavior_logs',
   'class_daily_logs',
   'student_prior_transcripts',
   'homeroom_narrative_reports',
+] as const;
+
+const CORE_LOADED_TABLES = [
+  'school_academic_years',
+  'school_teacher_accounts',
+  'classrooms',
+  'students',
+  'class_access_accounts',
 ] as const;
 
 const YEAR_SCOPED_TABLES = new Set([
@@ -88,6 +112,28 @@ interface SyncSignatureState {
 
 const lastCloudIdsByUser = new Map<string, Record<string, Set<string>>>();
 const lastSyncedStateByUser = new Map<string, SyncSignatureState>();
+const loadedTablesByUser = new Map<string, Set<string>>();
+const cloudMetaByUser = new Map<string, CloudSessionMeta>();
+
+export function getCloudSessionMeta(userId: string, yearId: string): CloudSessionMeta | null {
+  return cloudMetaByUser.get(getSnapshotKey(userId, yearId)) || null;
+}
+
+export function clearCloudSyncMemory(userId?: string): void {
+  if (!userId) {
+    lastCloudIdsByUser.clear();
+    lastSyncedStateByUser.clear();
+    loadedTablesByUser.clear();
+    cloudMetaByUser.clear();
+    return;
+  }
+  const prefix = `${userId}::`;
+  for (const map of [lastCloudIdsByUser, lastSyncedStateByUser, loadedTablesByUser, cloudMetaByUser]) {
+    for (const k of Array.from(map.keys())) {
+      if (k.startsWith(prefix)) map.delete(k);
+    }
+  }
+}
 
 function getSnapshotKey(userId: string, yearId: string): string {
   return `${userId}::${normalizeAcademicYearId(yearId)}`;
@@ -905,10 +951,51 @@ function snapshotDatabaseCloudIds(db: AppDatabase, yearId: string): Record<strin
   };
 }
 
-function recordSyncedState(userId: string, yearId: string, db: AppDatabase): void {
+function recordSyncedState(
+  userId: string,
+  yearId: string,
+  db: AppDatabase,
+  options?: { loadedTables?: Iterable<string>; cloudUpdatedAt?: string }
+): void {
   const key = getSnapshotKey(userId, yearId);
   lastCloudIdsByUser.set(key, snapshotDatabaseCloudIds(db, yearId));
   lastSyncedStateByUser.set(key, buildSyncSignatureState(userId, yearId, db));
+
+  let loadedSet = loadedTablesByUser.get(key);
+  if (options?.loadedTables) {
+    loadedSet = new Set(options.loadedTables);
+    loadedTablesByUser.set(key, loadedSet);
+  } else if (!loadedSet) {
+    loadedSet = new Set([...CORE_LOADED_TABLES, ...OPTIONAL_YEAR_TABLES]);
+    loadedTablesByUser.set(key, loadedSet);
+  }
+
+  const prevMeta = cloudMetaByUser.get(key);
+  cloudMetaByUser.set(key, {
+    cloudUpdatedAt:
+      options?.cloudUpdatedAt !== undefined
+        ? options.cloudUpdatedAt
+        : prevMeta?.cloudUpdatedAt || '',
+    loadedTables: Array.from(loadedSet),
+  });
+}
+
+/**
+ * Seeds diff-sync and lazy-load tracking directly from validated localStorage cache
+ * when `fetchCloudSyncHeader` proves no remote changes occurred (0 data-table egress).
+ */
+export function seedCloudSyncBaseline(
+  userId: string,
+  yearId: string,
+  db: AppDatabase,
+  cloudUpdatedAt: string,
+  loadedTables: string[]
+): void {
+  const cleanYear = normalizeAcademicYearId(yearId || db.activeAcademicYearId);
+  recordSyncedState(userId, cleanYear, db, {
+    cloudUpdatedAt,
+    loadedTables: loadedTables.length > 0 ? loadedTables : [...CORE_LOADED_TABLES],
+  });
 }
 
 function filterChangedItems<T extends { id: string }>(
@@ -923,21 +1010,26 @@ function filterChangedItems<T extends { id: string }>(
 
 /**
  * Deletes only rows that were previously fetched/synced for this user and explicitly removed locally.
+ * Skips any deferred lazy-load table not yet hydrated so unloaded server rows are never wiped.
  */
 async function deleteRemovedCloudRows(
   userId: string,
   yearId: string,
-  currentSnapshots: Record<string, Set<string>>
-): Promise<void> {
-  if (!supabase) return;
+  currentSnapshots: Record<string, Set<string>>,
+  allowedTables?: Set<string>
+): Promise<boolean> {
+  if (!supabase) return false;
   const prevSnapshots = lastCloudIdsByUser.get(getSnapshotKey(userId, yearId));
-  if (!prevSnapshots) return;
+  if (!prevSnapshots) return false;
 
+  let deletedAny = false;
   const deleteTasks = Object.entries(prevSnapshots).map(async ([table, prevIds]) => {
+    if (allowedTables && !allowedTables.has(table)) return;
     const nextIds = currentSnapshots[table] || new Set<string>();
     const removed = Array.from(prevIds).filter((id) => !nextIds.has(id));
     if (removed.length === 0) return;
 
+    deletedAny = true;
     if (YEAR_SCOPED_TABLES.has(table)) {
       const { error } = await supabase!
         .from(table)
@@ -964,71 +1056,22 @@ async function deleteRemovedCloudRows(
   if (failed) {
     throw failed.reason instanceof Error ? failed.reason : new Error(String(failed.reason));
   }
+  return deletedAny;
 }
 
 // ==================== REALTIME SUBSCRIPTION & INCREMENTAL PATCHING ====================
 
 /**
- * Subscribes to real-time Postgres changes across all Krou.Smart tables scoped to `userId`.
+ * Realtime WebSocket streaming is intentionally disabled to prevent Postgres CDC egress spikes.
+ * Sync relies on lightweight version-header checks, incremental diff pushes, and explicit pulls.
  */
 export function subscribeToCloudRealtime(
-  userId: string,
-  onRemoteChange: (event: CloudRealtimeEvent) => void,
+  _userId: string,
+  _onRemoteChange: (event: CloudRealtimeEvent) => void,
   onStatusChange?: (status: CloudRealtimeStatus) => void
 ): () => void {
-  if (!supabase) {
-    onStatusChange?.('disconnected');
-    return () => {};
-  }
-
-  onStatusChange?.('connecting');
-  let channel = supabase.channel(`krou-smart-rt-${userId}-${Date.now()}`);
-
-  for (const table of REALTIME_CLOUD_TABLES) {
-    channel = channel.on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table,
-        filter: `teacher_id=eq.${userId}`,
-      },
-      (payload) => {
-        const eventTypeRaw = String(payload.eventType || 'UPDATE').toUpperCase();
-        const eventType: CloudRealtimeEvent['eventType'] =
-          eventTypeRaw === 'INSERT' || eventTypeRaw === 'DELETE' ? eventTypeRaw : 'UPDATE';
-        onRemoteChange({
-          table,
-          eventType,
-          newRow:
-            payload.new && typeof payload.new === 'object'
-              ? (payload.new as Record<string, unknown>)
-              : undefined,
-          oldRow:
-            payload.old && typeof payload.old === 'object'
-              ? (payload.old as Record<string, unknown>)
-              : undefined,
-        });
-      }
-    );
-  }
-
-  channel.subscribe((status) => {
-    if (status === 'SUBSCRIBED') {
-      onStatusChange?.('live');
-    } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-      onStatusChange?.('error');
-    } else if (status === 'CLOSED') {
-      onStatusChange?.('disconnected');
-    }
-  });
-
-  return () => {
-    if (supabase) {
-      void supabase.removeChannel(channel);
-    }
-    onStatusChange?.('disconnected');
-  };
+  onStatusChange?.('disconnected');
+  return () => {};
 }
 
 function upsertById<T extends { id: string }>(list: T[], nextItem: T): T[] {
@@ -1160,6 +1203,7 @@ export async function applyCloudRealtimeEvents(
   const yearId = normalizeAcademicYearId(currentDb.activeAcademicYearId || currentDb.settings.academicYear);
   const snapshotKey = getSnapshotKey(userId, yearId);
   const prevState = lastSyncedStateByUser.get(snapshotKey);
+  const loadedSet = loadedTablesByUser.get(snapshotKey);
   let nextDb: AppDatabase = { ...currentDb };
   let changed = false;
   const fallbackTables = new Set<string>();
@@ -1167,6 +1211,13 @@ export async function applyCloudRealtimeEvents(
 
   for (const ev of events) {
     const { table, eventType, newRow, oldRow } = ev;
+    if (
+      loadedSet &&
+      (OPTIONAL_YEAR_TABLES as readonly string[]).includes(table) &&
+      !loadedSet.has(table)
+    ) {
+      continue;
+    }
 
     if (eventType === 'DELETE') {
       const deletedId = oldRow?.id ? String(oldRow.id) : '';
@@ -1454,6 +1505,45 @@ export async function applyCloudRealtimeEvents(
   return { db: nextDb, changed };
 }
 
+/**
+ * Ultra-lightweight (~150 bytes) version header check on `teacher_profiles`
+ * so page reloads with unchanged cloud state avoid re-fetching all data tables.
+ */
+export async function fetchCloudSyncHeader(userId: string): Promise<CloudSyncHeader | null> {
+  if (!supabase) return null;
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (!session?.access_token) return null;
+
+  const { data, error } = await supabase
+    .from('teacher_profiles')
+    .select('active_academic_year_id, updated_at')
+    .eq('teacher_id', userId)
+    .maybeSingle();
+
+  if (error && (error.code === '42703' || error.message?.includes('active_academic_year_id'))) {
+    const fb = await supabase
+      .from('teacher_profiles')
+      .select('updated_at')
+      .eq('teacher_id', userId)
+      .maybeSingle();
+    if (fb.error || !fb.data) return null;
+    return {
+      updatedAt: String(fb.data.updated_at || ''),
+      activeAcademicYearId: '',
+    };
+  }
+  if (error || !data) return null;
+
+  return {
+    updatedAt: String(data.updated_at || ''),
+    activeAcademicYearId: data.active_academic_year_id
+      ? normalizeAcademicYearId(String(data.active_academic_year_id))
+      : '',
+  };
+}
+
 export async function switchActiveCloudAcademicYear(
   userId: string,
   yearId: string,
@@ -1474,9 +1564,17 @@ export async function switchActiveCloudAcademicYear(
   }
 }
 
+export interface FetchCloudDatabaseOptions {
+  /** Optional subset of OPTIONAL_YEAR_TABLES to fetch now; omitted lazy tables keep fallback/empty slices until opened. */
+  tables?: string[];
+  /** Existing cached database used to preserve unloaded lazy table slices in memory without losing local cache. */
+  fallbackBaseDb?: AppDatabase | null;
+}
+
 export async function fetchCloudDatabase(
   userId: string,
-  requestedYearId?: string
+  requestedYearId?: string,
+  options?: FetchCloudDatabaseOptions
 ): Promise<AppDatabase | null> {
   if (!supabase) return null;
   const {
@@ -1517,6 +1615,10 @@ export async function fetchCloudDatabase(
     });
   }
 
+  const requestedSet = options?.tables ? new Set(options.tables) : null;
+  const shouldLoad = (table: string) => !requestedSet || requestedSet.has(table);
+  const emptyRes = { data: [] as Record<string, unknown>[], error: null };
+
   const [
     classesRes,
     studentsRes,
@@ -1528,19 +1630,37 @@ export async function fetchCloudDatabase(
   ] = await Promise.all([
     fetchYearRows('classrooms', userId, resolvedActiveYearId, 'created_at', true),
     fetchYearRows('students', userId, resolvedActiveYearId, 'created_at', true),
-    fetchYearRows('teaching_logs', userId, resolvedActiveYearId, 'taught_date', false),
-    fetchYearRows('attendance_records', userId, resolvedActiveYearId, 'att_date', false),
-    fetchYearRows('assignments', userId, resolvedActiveYearId, 'due_date', false),
-    fetchYearRows('assignment_submissions', userId, resolvedActiveYearId),
-    fetchYearRows('class_score_sheets', userId, resolvedActiveYearId),
+    shouldLoad('teaching_logs')
+      ? fetchYearRows('teaching_logs', userId, resolvedActiveYearId, 'taught_date', false)
+      : Promise.resolve(emptyRes),
+    shouldLoad('attendance_records')
+      ? fetchYearRows('attendance_records', userId, resolvedActiveYearId, 'att_date', false)
+      : Promise.resolve(emptyRes),
+    shouldLoad('assignments')
+      ? fetchYearRows('assignments', userId, resolvedActiveYearId, 'due_date', false)
+      : Promise.resolve(emptyRes),
+    shouldLoad('assignment_submissions')
+      ? fetchYearRows('assignment_submissions', userId, resolvedActiveYearId)
+      : Promise.resolve(emptyRes),
+    shouldLoad('class_score_sheets')
+      ? fetchYearRows('class_score_sheets', userId, resolvedActiveYearId)
+      : Promise.resolve(emptyRes),
   ]);
 
   const [accRes, behRes, dailyRes, priorRes, hrRes] = await Promise.all([
     fetchYearRows('class_access_accounts', userId, resolvedActiveYearId),
-    fetchYearRows('behavior_logs', userId, resolvedActiveYearId, 'log_date', false),
-    fetchYearRows('class_daily_logs', userId, resolvedActiveYearId, 'log_date', false),
-    fetchYearRows('student_prior_transcripts', userId, resolvedActiveYearId),
-    fetchYearRows('homeroom_narrative_reports', userId, resolvedActiveYearId),
+    shouldLoad('behavior_logs')
+      ? fetchYearRows('behavior_logs', userId, resolvedActiveYearId, 'log_date', false)
+      : Promise.resolve(emptyRes),
+    shouldLoad('class_daily_logs')
+      ? fetchYearRows('class_daily_logs', userId, resolvedActiveYearId, 'log_date', false)
+      : Promise.resolve(emptyRes),
+    shouldLoad('student_prior_transcripts')
+      ? fetchYearRows('student_prior_transcripts', userId, resolvedActiveYearId)
+      : Promise.resolve(emptyRes),
+    shouldLoad('homeroom_narrative_reports')
+      ? fetchYearRows('homeroom_narrative_reports', userId, resolvedActiveYearId)
+      : Promise.resolve(emptyRes),
   ]);
 
   assertNoSupabaseError(classesRes.error, 'classrooms');
@@ -1554,32 +1674,48 @@ export async function fetchCloudDatabase(
     return null;
   }
 
+  const fb =
+    options?.fallbackBaseDb &&
+    normalizeAcademicYearId(options.fallbackBaseDb.activeAcademicYearId) === resolvedActiveYearId
+      ? options.fallbackBaseDb
+      : null;
+
   const classes: Classroom[] = classRows.map((row, idx) => mapClassroomRow(row, idx));
   const validClassIdSet = new Set(classes.map((c) => c.id));
   const teachers: TeacherAccount[] = (!teachersRes.error && teachersRes.data ? teachersRes.data : []).map((row) =>
     mapTeacherRow(row, validClassIdSet, resolvedActiveYearId)
   );
   const students: Student[] = (studentsRes.data || []).map(mapStudentRow);
-  const teachingLogs: TeachingLog[] = (logsRes.data || []).map(mapTeachingLogRow);
-  const attendanceRecords: AttendanceRecord[] = (attRes.data || []).map(mapAttendanceRow);
-  const assignments: Assignment[] = (asgRes.data || []).map(mapAssignmentRow);
-  const submissions: AssignmentSubmission[] = (subRes.data || []).map(mapSubmissionRow);
-  const scoreSheets: ClassScoreSheet[] = (sheetsRes.data || []).map(mapScoreSheetRow);
+  const teachingLogs: TeachingLog[] = shouldLoad('teaching_logs')
+    ? (logsRes.data || []).map(mapTeachingLogRow)
+    : fb?.teachingLogs || [];
+  const attendanceRecords: AttendanceRecord[] = shouldLoad('attendance_records')
+    ? (attRes.data || []).map(mapAttendanceRow)
+    : fb?.attendanceRecords || [];
+  const assignments: Assignment[] = shouldLoad('assignments')
+    ? (asgRes.data || []).map(mapAssignmentRow)
+    : fb?.assignments || [];
+  const submissions: AssignmentSubmission[] = shouldLoad('assignment_submissions')
+    ? (subRes.data || []).map(mapSubmissionRow)
+    : fb?.submissions || [];
+  const scoreSheets: ClassScoreSheet[] = shouldLoad('class_score_sheets')
+    ? (sheetsRes.data || []).map(mapScoreSheetRow)
+    : fb?.scoreSheets || [];
   const accessAccounts: ClassAccessAccount[] = (!accRes.error && accRes.data ? accRes.data : []).map(
     mapAccessAccountRow
   );
-  const behaviorLogs: BehaviorLog[] = (!behRes.error && behRes.data ? behRes.data : []).map(
-    mapBehaviorLogRow
-  );
-  const classDailyLogs: ClassDailyLog[] = (!dailyRes.error && dailyRes.data ? dailyRes.data : []).map(
-    mapClassDailyLogRow
-  );
-  const priorTranscripts: PriorYearTranscript[] = (!priorRes.error && priorRes.data ? priorRes.data : []).map(
-    mapPriorTranscriptRow
-  );
-  const homeroomReports: HomeroomNarrativeReport[] = (!hrRes.error && hrRes.data ? hrRes.data : []).map(
-    mapHomeroomReportRow
-  );
+  const behaviorLogs: BehaviorLog[] = shouldLoad('behavior_logs')
+    ? (!behRes.error && behRes.data ? behRes.data : []).map(mapBehaviorLogRow)
+    : fb?.behaviorLogs || [];
+  const classDailyLogs: ClassDailyLog[] = shouldLoad('class_daily_logs')
+    ? (!dailyRes.error && dailyRes.data ? dailyRes.data : []).map(mapClassDailyLogRow)
+    : fb?.classDailyLogs || [];
+  const priorTranscripts: PriorYearTranscript[] = shouldLoad('student_prior_transcripts')
+    ? (!priorRes.error && priorRes.data ? priorRes.data : []).map(mapPriorTranscriptRow)
+    : fb?.priorTranscripts || [];
+  const homeroomReports: HomeroomNarrativeReport[] = shouldLoad('homeroom_narrative_reports')
+    ? (!hrRes.error && hrRes.data ? hrRes.data : []).map(mapHomeroomReportRow)
+    : fb?.homeroomReports || [];
 
   const activeYearMeta = academicYears.find((y) => y.id === resolvedActiveYearId);
   const candidateActiveClass =
@@ -1627,8 +1763,163 @@ export async function fetchCloudDatabase(
     homeroomReports,
   };
 
-  recordSyncedState(userId, resolvedActiveYearId, result);
+  const loadedTables = [
+    ...CORE_LOADED_TABLES,
+    ...OPTIONAL_YEAR_TABLES.filter((t) => shouldLoad(t)),
+  ];
+  recordSyncedState(userId, resolvedActiveYearId, result, {
+    loadedTables,
+    cloudUpdatedAt: String(prof?.updated_at || ''),
+  });
   return result;
+}
+
+/**
+ * Lazy-loads only the requested optional tables not yet hydrated for `(userId, yearId)`.
+ */
+export async function fetchMissingCloudTables(
+  userId: string,
+  currentDb: AppDatabase,
+  requiredTables: string[]
+): Promise<{ db: AppDatabase; fetchedTables: string[] }> {
+  if (!supabase || requiredTables.length === 0) {
+    return { db: currentDb, fetchedTables: [] };
+  }
+  const yearId = normalizeAcademicYearId(currentDb.activeAcademicYearId || currentDb.settings.academicYear);
+  const key = getSnapshotKey(userId, yearId);
+  const loadedSet = loadedTablesByUser.get(key) || new Set<string>(CORE_LOADED_TABLES);
+  const missing = Array.from(new Set(requiredTables)).filter((t) => !loadedSet.has(t));
+  if (missing.length === 0) {
+    return { db: currentDb, fetchedTables: [] };
+  }
+
+  let nextDb: AppDatabase = { ...currentDb };
+  const results = await Promise.all(
+    missing.map(async (tbl) => ({
+      table: tbl,
+      patched: await fetchSingleTableSlice(tbl, userId, yearId, nextDb),
+    }))
+  );
+
+  for (const { table, patched } of results) {
+    switch (table) {
+      case 'teaching_logs':
+        nextDb.teachingLogs = patched.teachingLogs;
+        break;
+      case 'attendance_records':
+        nextDb.attendanceRecords = patched.attendanceRecords;
+        break;
+      case 'assignments':
+        nextDb.assignments = patched.assignments;
+        break;
+      case 'assignment_submissions':
+        nextDb.submissions = patched.submissions;
+        break;
+      case 'class_score_sheets':
+        nextDb.scoreSheets = patched.scoreSheets;
+        break;
+      case 'behavior_logs':
+        nextDb.behaviorLogs = patched.behaviorLogs;
+        break;
+      case 'class_daily_logs':
+        nextDb.classDailyLogs = patched.classDailyLogs;
+        break;
+      case 'student_prior_transcripts':
+        nextDb.priorTranscripts = patched.priorTranscripts;
+        break;
+      case 'homeroom_narrative_reports':
+        nextDb.homeroomReports = patched.homeroomReports;
+        break;
+      default:
+        break;
+    }
+    loadedSet.add(table);
+  }
+
+  recordSyncedState(userId, yearId, nextDb, { loadedTables: loadedSet });
+  return { db: nextDb, fetchedTables: missing };
+}
+
+/**
+ * Class-scoped pull used by "ទាញទិន្នន័យថ្នាក់ពី DB" — fetches ONLY the target classroom's
+ * row, students, and score sheets instead of downloading all 15 school tables.
+ */
+export async function fetchScopedClassUpdate(
+  userId: string,
+  requestedYearId: string | undefined,
+  classId: string,
+  currentDb: AppDatabase
+): Promise<{ db: AppDatabase; sheetsCount: number } | null> {
+  if (!supabase || !classId) return null;
+  const yearId = normalizeAcademicYearId(
+    requestedYearId || currentDb.activeAcademicYearId || currentDb.settings.academicYear
+  );
+
+  const fetchScopedByClass = async (table: 'students' | 'class_score_sheets') => {
+    const first = await supabase!
+      .from(table)
+      .select('*')
+      .eq('teacher_id', userId)
+      .eq('academic_year_id', yearId)
+      .eq('class_id', classId);
+    if (!first.error || !isMissingYearColumnError(first.error)) return first;
+    return await supabase!
+      .from(table)
+      .select('*')
+      .eq('teacher_id', userId)
+      .eq('class_id', classId);
+  };
+
+  const [clsRes, stuRes, sheetsRes] = await Promise.all([
+    supabase
+      .from('classrooms')
+      .select('*')
+      .eq('teacher_id', userId)
+      .eq('id', classId)
+      .maybeSingle(),
+    fetchScopedByClass('students'),
+    fetchScopedByClass('class_score_sheets'),
+  ]);
+
+  if (clsRes.error && clsRes.error.code !== 'PGRST116') {
+    assertNoSupabaseError(clsRes.error, 'classrooms scoped fetch');
+  }
+  assertNoSupabaseError(stuRes.error, 'students scoped fetch');
+  assertNoSupabaseError(sheetsRes.error, 'class_score_sheets scoped fetch');
+
+  const clsRow = clsRes.data as Record<string, unknown> | null;
+  const stuRows = (stuRes.data || []) as Record<string, unknown>[];
+  const sheetRows = (sheetsRes.data || []) as Record<string, unknown>[];
+
+  const existingIdx = currentDb.classes.findIndex((c) => c.id === classId);
+  const nextClasses = clsRow
+    ? upsertById(
+        currentDb.classes,
+        mapClassroomRow(clsRow, existingIdx >= 0 ? existingIdx : currentDb.classes.length)
+      )
+    : currentDb.classes;
+
+  const classStudents = stuRows.map(mapStudentRow);
+  const nextStudents = [
+    ...currentDb.students.filter((s) => s.classId !== classId),
+    ...classStudents,
+  ];
+
+  const classSheets = sheetRows.map(mapScoreSheetRow);
+  const nextScoreSheets = [
+    ...currentDb.scoreSheets.filter((s) => s.classId !== classId),
+    ...classSheets,
+  ];
+
+  const nextDb: AppDatabase = {
+    ...currentDb,
+    classes: nextClasses,
+    students: nextStudents,
+    scoreSheets: nextScoreSheets,
+  };
+
+  recordSyncedState(userId, yearId, nextDb);
+  return { db: nextDb, sheetsCount: classSheets.length };
 }
 
 /**
@@ -1639,8 +1930,10 @@ export async function syncDatabaseToCloud(
   userId: string,
   db: AppDatabase,
   options?: { forceFull?: boolean }
-): Promise<void> {
-  if (!supabase) return;
+): Promise<CloudSyncResult> {
+  if (!supabase) {
+    return { wroteAnything: false, cloudUpdatedAt: '', loadedTables: [] };
+  }
   const {
     data: { session },
   } = await supabase.auth.getSession();
@@ -1653,12 +1946,21 @@ export async function syncDatabaseToCloud(
   const snapshotKey = getSnapshotKey(userId, yearId);
   const forceFull = Boolean(options?.forceFull);
   const prevState = !forceFull ? lastSyncedStateByUser.get(snapshotKey) : undefined;
+  const loadedSet = forceFull
+    ? new Set<string>([...CORE_LOADED_TABLES, ...OPTIONAL_YEAR_TABLES])
+    : new Set<string>(
+        loadedTablesByUser.get(snapshotKey) || [...CORE_LOADED_TABLES, ...OPTIONAL_YEAR_TABLES]
+      );
   const nextState = buildSyncSignatureState(userId, yearId, db);
   const slices = getDedupedValidSlices(db, yearId, nowIso);
   const currentSnapshots = snapshotDatabaseCloudIds(db, yearId);
 
+  let wroteProfile = false;
+  let wroteOtherTables = false;
+
   // 1. teacher_profiles (upsert only if settings/activeYear changed)
   if (forceFull || !prevState || prevState.profileSig !== nextState.profileSig) {
+    wroteProfile = true;
     const { error: profErr } = await supabase.from('teacher_profiles').upsert(
       {
         teacher_id: userId,
@@ -1992,9 +2294,56 @@ export async function syncDatabaseToCloud(
     throw new Error(failures[0]);
   }
 
-  await deleteRemovedCloudRows(userId, yearId, currentSnapshots);
-  lastCloudIdsByUser.set(snapshotKey, currentSnapshots);
-  lastSyncedStateByUser.set(snapshotKey, nextState);
+  const deletedAny = await deleteRemovedCloudRows(
+    userId,
+    yearId,
+    currentSnapshots,
+    forceFull ? undefined : loadedSet
+  );
+
+  if (
+    changedYears.length > 0 ||
+    changedClasses.length > 0 ||
+    changedStudents.length > 0 ||
+    changedAssignments.length > 0 ||
+    changedSubmissions.length > 0 ||
+    changedLogs.length > 0 ||
+    changedAtt.length > 0 ||
+    changedSheets.length > 0 ||
+    changedTeachers.length > 0 ||
+    changedAccounts.length > 0 ||
+    changedBehavior.length > 0 ||
+    changedDaily.length > 0 ||
+    changedPrior.length > 0 ||
+    changedReports.length > 0 ||
+    deletedAny
+  ) {
+    wroteOtherTables = true;
+  }
+
+  // Bump teacher_profiles.updated_at by 1 lightweight field whenever any table wrote/deleted rows
+  // so refresh version checks (`fetchCloudSyncHeader`) remain accurate without downloading full tables.
+  if (wroteOtherTables && !wroteProfile) {
+    await supabase
+      .from('teacher_profiles')
+      .update({ updated_at: nowIso })
+      .eq('teacher_id', userId);
+  }
+
+  const wroteAnything = wroteProfile || wroteOtherTables;
+  const prevMeta = cloudMetaByUser.get(snapshotKey);
+  const cloudUpdatedAt = wroteAnything ? nowIso : prevMeta?.cloudUpdatedAt || '';
+
+  recordSyncedState(userId, yearId, db, {
+    loadedTables: loadedSet,
+    cloudUpdatedAt,
+  });
+
+  return {
+    wroteAnything,
+    cloudUpdatedAt,
+    loadedTables: Array.from(loadedSet),
+  };
 }
 
 export async function uploadFileToSupabaseStorage(

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Building2,
+  CalendarDays,
   Check,
   CheckCircle2,
   Cloud,
@@ -84,6 +85,7 @@ interface SettingsViewProps {
   onOpenRoleModal: () => void;
   onOpenCloudModal?: () => void;
   onOpenReports?: () => void;
+  onOpenTimetable?: (classId?: string, teacherId?: string) => void;
   onImportFullBackup: (backup: AppDatabase) => void;
   onClearAllData: () => void;
 }
@@ -113,6 +115,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenRoleModal,
   onOpenCloudModal,
   onOpenReports,
+  onOpenTimetable,
   onImportFullBackup,
   onClearAllData,
 }) => {
@@ -213,12 +216,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       fullName: '',
       phone: '',
       email: '',
-      accessCode: `TCH-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
-      pin: generateSixDigitPin(),
-      homeroomClassId: activeClass?.id || '',
+      accessCode: '',
+      pin: '',
+      hasAppAccount: false,
+      homeroomClassId: '',
       teachingClassIds: [],
       teachingSubjects: '',
-      assignedClassIds: activeClass ? [activeClass.id] : [],
+      scheduleCode: '',
+      extraHours: 0,
+      assignedClassIds: [],
       active: true,
       createdAt: new Date().toISOString(),
     });
@@ -227,6 +233,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleSaveTeacherSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTeacher || !editingTeacher.fullName.trim()) return;
+    const hasAcc = editingTeacher.hasAppAccount === true;
     const hrId = editingTeacher.homeroomClassId || '';
     const teachIds = (editingTeacher.teachingClassIds || []).filter((id) => id !== hrId);
     const unionIds = [...(hrId ? [hrId] : []), ...teachIds];
@@ -234,14 +241,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onSaveTeacherAccount({
       ...editingTeacher,
       fullName: editingTeacher.fullName.trim(),
-      accessCode: editingTeacher.accessCode.trim().toUpperCase(),
-      pin: editingTeacher.pin.trim() || generateSixDigitPin(),
+      hasAppAccount: hasAcc,
+      accessCode: hasAcc
+        ? editingTeacher.accessCode.trim().toUpperCase() ||
+          `TCH-${Math.random().toString(36).slice(2, 5).toUpperCase()}`
+        : '',
+      pin: hasAcc ? editingTeacher.pin.trim() || generateSixDigitPin() : '',
+      scheduleCode: (editingTeacher.scheduleCode || '').trim().toUpperCase(),
+      extraHours: Math.max(0, Number(editingTeacher.extraHours) || 0),
       homeroomClassId: hrId,
       teachingClassIds: teachIds,
       assignedClassIds: unionIds,
     });
     setEditingTeacher(null);
-    triggerToast('បានរក្សាទុកគណនីគ្រូបង្រៀនរួចរាល់!');
+    triggerToast(
+      hasAcc ? 'បានរក្សាទុកព័ត៌មាន និងគណនីគ្រូរួចរាល់!' : 'បានរក្សាទុកព័ត៌មានគ្រូបង្រៀនរួចរាល់!'
+    );
   };
 
   const toggleTeachingClassInAdminModal = (classId: string) => {
@@ -305,6 +320,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       gradingScale: preset.gradingScale,
       subjects: preset.subjects.map((s) => ({ ...s })),
     });
+  };
+
+  const resolveUpperSecondaryPresetId = (
+    gradeLevel: string,
+    track: 'science' | 'social'
+  ): string => {
+    if (gradeLevel === 'ថ្នាក់ទី ១១') {
+      return track === 'social' ? 'hssp_g11_soc' : 'hssp_g11_sci';
+    }
+    return track === 'social' ? 'hssp_g12_soc' : 'hssp_g12_sci';
   };
 
   const handleAddSubject = () => {
@@ -514,7 +539,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }`}
             >
               <Crown className="h-4 w-4" />
-              គ្រូបង្រៀន & ដើរតួ ({db.teachers.length})
+              គ្រូបង្រៀនក្នុងសាលា ({db.teachers.length})
             </button>
 
             <button
@@ -1194,24 +1219,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
-      {/* ==================== ADMIN TAB: TEACHERS + 1-TAP ACT AS TEACHER ==================== */}
+      {/* ==================== ADMIN TAB: SCHOOL TEACHERS DIRECTORY + OPTIONAL APP ACCOUNTS ==================== */}
       {subTab === 'teachers' && isAdmin && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-gradient-to-br from-purple-900 to-indigo-900 p-4 text-white shadow-md">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-sm font-extrabold">
-                គណនីគ្រូបង្រៀន ({db.teachers.length} រូប) • បន្ទុកថ្នាក់ & ថ្នាក់បង្រៀន
+                បញ្ជីគ្រូបង្រៀនក្នុងសាលា ({db.teachers.length} រូប) • បន្ទុកថ្នាក់ & កាលវិភាគ
               </h2>
               <p className="text-xs text-purple-100 mt-0.5">
-                កំណត់ថ្នាក់ទទួលបន្ទុក ១ ថ្នាក់ និងថ្នាក់បង្រៀន ៣–៤ ថ្នាក់ជូនគ្រូម្នាក់ៗ ឬចុច «ដើរតួជាគ្រូ»
+                រក្សាទុកព័ត៌មានគ្រូទទួលបន្ទុកថ្នាក់ និងម៉ោងបង្រៀនជាព័ត៌មានសាលា (មិនចាំបាច់មានគណនីចូល App ក៏បាន ឬបើកកូដ/PIN តាមតម្រូវការ)
               </p>
             </div>
             <button
               type="button"
               onClick={openNewTeacher}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-extrabold text-indigo-950"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-extrabold text-indigo-950 shrink-0"
             >
-              <Plus className="h-4 w-4" /> បន្ថែមគណនីគ្រូ
+              <Plus className="h-4 w-4" /> បន្ថែមគ្រូបង្រៀន
             </button>
           </div>
 
@@ -1219,26 +1244,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-3">
               <Users className="h-8 w-8 mx-auto text-slate-300" />
               <p className="text-sm font-bold text-slate-700">
-                មិនទាន់មានគណនីគ្រូបង្រៀននៅឡើយទេ
+                មិនទាន់មានបញ្ជីគ្រូបង្រៀននៅឡើយទេ
               </p>
               <p className="text-xs text-slate-500">
-                ចុច «បន្ថែមគណនីគ្រូ» ដើម្បីបង្កើតគណនីគ្រូបន្ទុកថ្នាក់ និងគ្រូបង្រៀនពិតប្រាកដ។
+                ចុច «បន្ថែមគ្រូបង្រៀន» ដើម្បីបញ្ចូលឈ្មោះគ្រូ ថ្នាក់ទទួលបន្ទុក មុខវិជ្ជា និងម៉ោងកាលវិភាគ (ដោយមិនចាំបាច់បង្កើតគណនី App ក៏បាន)។
               </p>
               <button
                 type="button"
                 onClick={openNewTeacher}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-purple-700 px-4 py-2 text-xs font-extrabold text-white"
               >
-                <Plus className="h-4 w-4" /> បន្ថែមគណនីគ្រូដំបូង
+                <Plus className="h-4 w-4" /> បន្ថែមគ្រូបង្រៀនដំបូង
               </button>
             </div>
           ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {db.teachers.map((tch) => {
-              const hrCls = db.classes.find((c) => c.id === tch.homeroomClassId);
+              const hrCls =
+                db.classes.find((c) => c.id === tch.homeroomClassId) ||
+                db.classes.find((c) => c.homeroomTeacherId === tch.id);
               const teachList = db.classes.filter(
-                (c) => (tch.teachingClassIds || []).includes(c.id) && c.id !== tch.homeroomClassId
+                (c) => (tch.teachingClassIds || []).includes(c.id) && c.id !== hrCls?.id
               );
+              const hasAccount =
+                tch.hasAppAccount !== false && Boolean(tch.accessCode.trim() && tch.pin.trim());
+              const scheduledHoursCount = db.classes.reduce((sum, cls) => {
+                const count = (cls.timetable || []).filter(
+                  (slot) =>
+                    slot.teacherId === tch.id ||
+                    (tch.fullName && slot.teacherName?.trim() === tch.fullName.trim())
+                ).length;
+                return sum + count;
+              }, 0);
               return (
                 <div
                   key={tch.id}
@@ -1246,29 +1283,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <ShieldCheck className="h-4 w-4 text-indigo-600 shrink-0" />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <ShieldCheck
+                          className={`h-4 w-4 shrink-0 ${
+                            hasAccount ? 'text-indigo-600' : 'text-slate-400'
+                          }`}
+                        />
                         <h3 className="text-sm font-extrabold text-slate-900 truncate">{tch.fullName}</h3>
+                        {tch.scheduleCode && (
+                          <span className="rounded-md bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-mono font-bold text-slate-700">
+                            {tch.scheduleCode}
+                          </span>
+                        )}
                       </div>
-                      <p className="text-xs text-slate-500 mt-0.5">
+                      <p className="text-xs text-slate-500 mt-0.5 break-words">
                         {tch.teachingSubjects ? `${tch.teachingSubjects} • ` : ''}
-                        ទូរស័ព្ទ៖ {tch.phone || '—'} • កូដ <strong className="font-mono">{tch.accessCode}</strong> • PIN{' '}
-                        <strong className="font-mono">{tch.pin}</strong>
+                        ទូរស័ព្ទ៖ {tch.phone || '—'}
+                        {hasAccount ? (
+                          <>
+                            {' '}
+                            • កូដ <strong className="font-mono">{tch.accessCode}</strong> • PIN{' '}
+                            <strong className="font-mono">{tch.pin}</strong>
+                          </>
+                        ) : null}
                       </p>
+                      {(scheduledHoursCount > 0 || (tch.extraHours || 0) > 0) && (
+                        <p className="text-[11px] font-bold text-indigo-700 mt-0.5">
+                          ម៉ោងបង្រៀន {scheduledHoursCount} • ម៉ោងថែម {tch.extraHours || 0}
+                        </p>
+                      )}
                     </div>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0 ${
-                        tch.active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                        hasAccount
+                          ? tch.active
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-slate-100 text-slate-500'
+                          : 'bg-sky-50 text-sky-700 border border-sky-200'
                       }`}
                     >
-                      {tch.active ? 'សកម្ម' : 'ផ្អាក'}
+                      {hasAccount ? (tch.active ? 'មានគណនី App' : 'ផ្អាក') : 'ព័ត៌មានគ្រូ'}
                     </span>
                   </div>
 
                   <div className="flex flex-wrap gap-1.5">
                     {hrCls && (
                       <span className="inline-flex items-center gap-1 rounded-lg bg-amber-100 border border-amber-200 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-950">
-                        ⭐ បន្ទុក៖ {hrCls.name}
+                        ⭐ បន្ទុកថ្នាក់៖ {hrCls.name}
                       </span>
                     )}
                     {teachList.map((c) => (
@@ -1282,24 +1343,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {onOpenTimetable && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenTimetable(hrCls?.id, tch.id)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-800 hover:bg-indigo-100"
+                      >
+                        <CalendarDays className="h-3.5 w-3.5" /> កាលវិភាគ
+                      </button>
+                    )}
+                    {hasAccount && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onActAsTeacher(tch)}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-purple-700 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-purple-800"
+                        >
+                          <Crown className="h-3.5 w-3.5" /> ដើរតួជាគ្រូនេះ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => copyTeacherInvite(tch)}
+                          className="rounded-xl bg-sky-50 border border-sky-200 p-2 text-sky-800"
+                          title="ចម្លងផ្ញើ Telegram"
+                        >
+                          {copiedId === tch.id ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
-                      onClick={() => onActAsTeacher(tch)}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-purple-700 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-purple-800"
-                    >
-                      <Crown className="h-3.5 w-3.5" /> ដើរតួជាគ្រូនេះ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => copyTeacherInvite(tch)}
-                      className="rounded-xl bg-sky-50 border border-sky-200 p-2 text-sky-800"
-                      title="ចម្លងផ្ញើ Telegram"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditingTeacher({ ...tch })}
+                      onClick={() =>
+                        setEditingTeacher({
+                          ...tch,
+                          hasAppAccount:
+                            tch.hasAppAccount ?? Boolean(tch.accessCode?.trim() && tch.pin?.trim()),
+                        })
+                      }
                       className="rounded-xl border border-slate-200 bg-white p-2 text-slate-600"
                       title="កែប្រែ"
                     >
@@ -1308,7 +1392,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        if (window.confirm(`លុបគណនីគ្រូ "${tch.fullName}" មែនទេ?`)) {
+                        if (window.confirm(`លុបព័ត៌មានគ្រូ "${tch.fullName}" មែនទេ?`)) {
                           onDeleteTeacherAccount(tch.id);
                         }
                       }}
@@ -1379,19 +1463,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <h3 className="text-base font-extrabold text-slate-900">{cls.name}</h3>
+                        {cls.track === 'science' && (
+                          <span className="rounded-md bg-emerald-100 border border-emerald-200 px-2 py-0.5 text-[10px] font-extrabold text-emerald-900">
+                            SC • វិទ្យាសាស្ត្រពិត
+                          </span>
+                        )}
+                        {cls.track === 'social' && (
+                          <span className="rounded-md bg-amber-100 border border-amber-200 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
+                            SS • វិ.សង្គម
+                          </span>
+                        )}
                         <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                           {cls.classCode}
                         </span>
                       </div>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        {TRACK_LABEL_MAP[cls.track]} • សិស្ស <strong>{stuCount}</strong> នាក់ • ប្រធាន/អនុ {ldrCount}/៣
+                        {cls.gradeLevel} • {TRACK_LABEL_MAP[cls.track]} • សិស្ស <strong>{stuCount}</strong> នាក់ • ប្រធាន/អនុ {ldrCount}/៣
                       </p>
                       <p className="text-[11px] text-indigo-700 font-semibold mt-0.5 truncate">
-                        គ្រូបន្ទុក៖ {cls.homeroomTeacher}
+                        គ្រូបន្ទុក៖ {cls.homeroomTeacher || 'មិនទាន់កំណត់'}
                         {teachingTeachers.length > 0 ? ` • គ្រូបង្រៀនបន្ថែម ${teachingTeachers.length} រូប` : ''}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
                       {!isActive && (
                         <button
                           type="button"
@@ -1399,6 +1493,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white"
                         >
                           ជ្រើស
+                        </button>
+                      )}
+                      {onOpenTimetable && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectActiveClass(cls.id);
+                            onOpenTimetable(cls.id);
+                          }}
+                          className="rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-extrabold text-indigo-800"
+                          title="កាលវិភាគថ្នាក់រៀន"
+                        >
+                          កាលវិភាគ
                         </button>
                       )}
                       <button
@@ -1642,7 +1749,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
-      {/* ==================== MODAL: ADD/EDIT TEACHER ACCOUNT (ADMIN) ==================== */}
+      {/* ==================== MODAL: ADD/EDIT TEACHER INFO & OPTIONAL ACCOUNT (ADMIN) ==================== */}
       {editingTeacher && isAdmin && (
         <div
           className="ks-modal-backdrop no-print"
@@ -1655,9 +1762,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="ks-modal-sheet max-w-md rounded-t-3xl sm:rounded-3xl bg-white p-4 sm:p-5 shadow-2xl space-y-3.5"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-                <KeyRound className="h-4 w-4 text-purple-600" />
-                គណនីគ្រូបង្រៀន (បន្ទុកថ្នាក់ & ថ្នាក់បង្រៀន)
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2 min-w-0">
+                <KeyRound className="h-4 w-4 text-purple-600 shrink-0" />
+                <span className="truncate">ព័ត៌មានគ្រូបង្រៀន (បន្ទុកថ្នាក់ & កាលវិភាគ)</span>
               </h3>
               <button type="button" onClick={() => setEditingTeacher(null)}>
                 <X className="h-5 w-5 text-slate-400" />
@@ -1672,7 +1779,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   required
                   value={editingTeacher.fullName}
                   onChange={(e) => setEditingTeacher({ ...editingTeacher, fullName: e.target.value })}
-                  placeholder="បញ្ចូលឈ្មោះគ្រូបង្រៀន..."
+                  placeholder="ឧ. សំរិត វឌ្ឍនៈ"
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
                 />
               </div>
@@ -1684,45 +1791,123 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onChange={(e) =>
                     setEditingTeacher({ ...editingTeacher, teachingSubjects: e.target.value })
                   }
-                  placeholder="ឧ. គណិតវិទ្យា"
+                  placeholder="ឧ. ភាសាអង់គ្លេស, គណិតវិទ្យា"
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                 />
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">លេខទូរស័ព្ទ</label>
-              <input
-                type="tel"
-                value={editingTeacher.phone}
-                onChange={(e) => setEditingTeacher({ ...editingTeacher, phone: e.target.value })}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="sm:col-span-1">
+                <label className="block text-xs font-bold text-slate-700 mb-1">លេខទូរស័ព្ទ</label>
+                <input
+                  type="tel"
+                  value={editingTeacher.phone}
+                  onChange={(e) => setEditingTeacher({ ...editingTeacher, phone: e.target.value })}
+                  placeholder="012..."
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">កូដចូលប្រើ</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">កូដកាលវិភាគ</label>
                 <input
                   type="text"
-                  value={editingTeacher.accessCode}
+                  value={editingTeacher.scheduleCode || ''}
                   onChange={(e) =>
-                    setEditingTeacher({ ...editingTeacher, accessCode: e.target.value.toUpperCase() })
+                    setEditingTeacher({
+                      ...editingTeacher,
+                      scheduleCode: e.target.value.toUpperCase(),
+                    })
                   }
+                  placeholder="ឧ. E10ABCD"
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono font-bold uppercase"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">PIN ៦ ខ្ទង់</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">ម៉ោងថែម</label>
                 <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={editingTeacher.pin}
-                  onChange={(e) => setEditingTeacher({ ...editingTeacher, pin: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono font-bold tracking-widest"
+                  type="number"
+                  min={0}
+                  max={40}
+                  value={editingTeacher.extraHours ?? 0}
+                  onChange={(e) =>
+                    setEditingTeacher({
+                      ...editingTeacher,
+                      extraHours: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  placeholder="0"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-center"
                 />
               </div>
+            </div>
+
+            {/* Optional App Login Account Switch */}
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-slate-800">
+                    បង្កើតគណនីចូល App (ស្រេចចិត្ត)
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {editingTeacher.hasAppAccount
+                      ? 'បើក៖ គ្រូអាចចូលប្រើកម្មវិធីដោយប្រើកូដ & PIN ៦ ខ្ទង់'
+                      : 'បិទ៖ រក្សាទុកជាព័ត៌មានគ្រូក្នុងសាលាប៉ុណ្ណោះ (មិនចាំបាច់មានគណនី App)'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextEnabled = !(editingTeacher.hasAppAccount === true);
+                    setEditingTeacher({
+                      ...editingTeacher,
+                      hasAppAccount: nextEnabled,
+                      accessCode: nextEnabled
+                        ? editingTeacher.accessCode ||
+                          `TCH-${Math.random().toString(36).slice(2, 5).toUpperCase()}`
+                        : '',
+                      pin: nextEnabled ? editingTeacher.pin || generateSixDigitPin() : '',
+                    });
+                  }}
+                  className={`rounded-xl px-3 py-1.5 text-[11px] font-extrabold shrink-0 transition ${
+                    editingTeacher.hasAppAccount
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-white border border-slate-300 text-slate-700'
+                  }`}
+                >
+                  {editingTeacher.hasAppAccount ? 'កំពុងបើក' : 'បើកគណនី'}
+                </button>
+              </div>
+
+              {editingTeacher.hasAppAccount && (
+                <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-slate-200">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">កូដចូលប្រើ</label>
+                    <input
+                      type="text"
+                      value={editingTeacher.accessCode}
+                      onChange={(e) =>
+                        setEditingTeacher({
+                          ...editingTeacher,
+                          accessCode: e.target.value.toUpperCase(),
+                        })
+                      }
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono font-bold uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">PIN ៦ ខ្ទង់</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={editingTeacher.pin}
+                      onChange={(e) => setEditingTeacher({ ...editingTeacher, pin: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono font-bold tracking-widest"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div>
@@ -1788,7 +1973,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="submit"
               className="w-full rounded-2xl bg-purple-700 py-3 text-sm font-extrabold text-white shadow-md"
             >
-              រក្សាទុកគណនីគ្រូបង្រៀន
+              រក្សាទុកព័ត៌មានគ្រូបង្រៀន
             </button>
           </form>
         </div>
@@ -1866,13 +2051,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">ឈ្មោះថ្នាក់ *</label>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  ឈ្មោះថ្នាក់ (ឧ. 7A, 10C) *
+                </label>
                 <input
                   type="text"
                   required
                   value={editingClass.name}
                   onChange={(e) => setEditingClass({ ...editingClass, name: e.target.value })}
-                  placeholder="ឧ. ថ្នាក់ទី ១២B"
+                  placeholder="ឧ. 7A, 10C, 11A, 12A"
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
                 />
               </div>
@@ -1880,14 +2067,72 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">កម្រិតថ្នាក់</label>
                 <AppSelect
                   value={editingClass.gradeLevel}
-                  onChange={(val) => setEditingClass({ ...editingClass, gradeLevel: val })}
+                  onChange={(val) => {
+                    const isNewCls = !db.classes.some((c) => c.id === editingClass.id);
+                    const isUpper = val === 'ថ្នាក់ទី ១១' || val === 'ថ្នាក់ទី ១២';
+                    if (isUpper) {
+                      const nextTrack: 'science' | 'social' =
+                        editingClass.track === 'social' ? 'social' : 'science';
+                      const presetId = resolveUpperSecondaryPresetId(val, nextTrack);
+                      const preset = SUBJECT_PRESETS.find((p) => p.id === presetId);
+                      setSelectedPresetId(presetId);
+                      setEditingClass({
+                        ...editingClass,
+                        gradeLevel: val,
+                        track: nextTrack,
+                        ...(isNewCls && preset
+                          ? {
+                              englishDeduction: preset.englishDeduction,
+                              gradingScale: preset.gradingScale,
+                              subjects: preset.subjects.map((s) => ({ ...s })),
+                            }
+                          : {}),
+                      });
+                    } else if (val === 'ថ្នាក់ទី ១០') {
+                      const preset = SUBJECT_PRESETS.find((p) => p.id === 'hssp_g10');
+                      setSelectedPresetId('hssp_g10');
+                      setEditingClass({
+                        ...editingClass,
+                        gradeLevel: val,
+                        track: 'general_10',
+                        ...(isNewCls && preset
+                          ? {
+                              englishDeduction: preset.englishDeduction,
+                              gradingScale: preset.gradingScale,
+                              subjects: preset.subjects.map((s) => ({ ...s })),
+                            }
+                          : {}),
+                      });
+                    } else {
+                      const lowerId =
+                        val === 'ថ្នាក់ទី ៩'
+                          ? 'lower_g9'
+                          : val === 'ថ្នាក់ទី ៨'
+                          ? 'lower_g8'
+                          : 'lower_g7';
+                      const preset = SUBJECT_PRESETS.find((p) => p.id === lowerId);
+                      setSelectedPresetId(lowerId);
+                      setEditingClass({
+                        ...editingClass,
+                        gradeLevel: val,
+                        track: 'lower_sec',
+                        ...(isNewCls && preset
+                          ? {
+                              englishDeduction: preset.englishDeduction,
+                              gradingScale: preset.gradingScale,
+                              subjects: preset.subjects.map((s) => ({ ...s })),
+                            }
+                          : {}),
+                      });
+                    }
+                  }}
                   title="កម្រិតថ្នាក់"
                   options={GRADE_LEVELS_7_TO_12.map((g) => ({ value: g, label: g }))}
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">ផ្នែក</label>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">ផ្នែក / ប្រភេទ</label>
                 <AppSelect
                   value={editingClass.track}
                   onChange={(val) =>
@@ -1897,13 +2142,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   options={[
                     { value: 'lower_sec', label: 'ថ្នាក់ទី ៧–៩' },
                     { value: 'general_10', label: 'ថ្នាក់ទី ១០ ទូទៅ' },
-                    { value: 'science', label: 'ថ្នាក់វិទ្យាសាស្ត្រ (១១–១២)' },
-                    { value: 'social', label: 'ថ្នាក់វិទ្យាសាស្ត្រសង្គម (១១–១២)' },
+                    { value: 'science', label: 'SC — វិទ្យាសាស្ត្រពិត (១១–១២)' },
+                    { value: 'social', label: 'SS — វិ.សង្គម (១១–១២)' },
                     { value: 'custom', label: 'ផ្សេងៗ' },
                   ]}
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold"
                 />
               </div>
+            </div>
+
+            {(editingClass.gradeLevel === 'ថ្នាក់ទី ១១' ||
+              editingClass.gradeLevel === 'ថ្នាក់ទី ១២' ||
+              editingClass.track === 'science' ||
+              editingClass.track === 'social') && (
+              <div className="rounded-2xl border border-indigo-100 bg-indigo-50/60 p-3 space-y-2">
+                <span className="block text-[11px] font-extrabold text-indigo-950">
+                  ប្រភេទថ្នាក់ទី ១១–១២ (ជ្រើស ១ ក្នុងចំណោម ២)៖
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const presetId = resolveUpperSecondaryPresetId(
+                        editingClass.gradeLevel,
+                        'science'
+                      );
+                      const preset = SUBJECT_PRESETS.find((p) => p.id === presetId);
+                      const isNewCls = !db.classes.some((c) => c.id === editingClass.id);
+                      setSelectedPresetId(presetId);
+                      setEditingClass({
+                        ...editingClass,
+                        track: 'science',
+                        ...(isNewCls && preset
+                          ? {
+                              englishDeduction: preset.englishDeduction,
+                              gradingScale: preset.gradingScale,
+                              subjects: preset.subjects.map((s) => ({ ...s })),
+                            }
+                          : {}),
+                      });
+                    }}
+                    className={`rounded-xl border px-3 py-2 text-left text-xs font-extrabold transition ${
+                      editingClass.track === 'science'
+                        ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    SC (វិទ្យាសាស្ត្រពិត)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const presetId = resolveUpperSecondaryPresetId(
+                        editingClass.gradeLevel,
+                        'social'
+                      );
+                      const preset = SUBJECT_PRESETS.find((p) => p.id === presetId);
+                      const isNewCls = !db.classes.some((c) => c.id === editingClass.id);
+                      setSelectedPresetId(presetId);
+                      setEditingClass({
+                        ...editingClass,
+                        track: 'social',
+                        ...(isNewCls && preset
+                          ? {
+                              englishDeduction: preset.englishDeduction,
+                              gradingScale: preset.gradingScale,
+                              subjects: preset.subjects.map((s) => ({ ...s })),
+                            }
+                          : {}),
+                      });
+                    }}
+                    className={`rounded-xl border px-3 py-2 text-left text-xs font-extrabold transition ${
+                      editingClass.track === 'social'
+                        ? 'border-amber-500 bg-amber-500 text-white shadow-xs'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    SS (វិ.សង្គម)
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">កូដថ្នាក់</label>
                 <input
@@ -1917,14 +2238,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">គ្រូបន្ទុកថ្នាក់</label>
-                <input
-                  type="text"
-                  value={editingClass.homeroomTeacher}
-                  onChange={(e) =>
-                    setEditingClass({ ...editingClass, homeroomTeacher: e.target.value })
-                  }
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                />
+                {db.teachers.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <AppSelect
+                      value={editingClass.homeroomTeacherId || ''}
+                      onChange={(val) => {
+                        const picked = db.teachers.find((t) => t.id === val);
+                        setEditingClass({
+                          ...editingClass,
+                          homeroomTeacherId: val || undefined,
+                          homeroomTeacher: picked ? picked.fullName : editingClass.homeroomTeacher,
+                        });
+                      }}
+                      title="ជ្រើសគ្រូបន្ទុកថ្នាក់"
+                      options={[
+                        { value: '', label: '— បញ្ចូលឈ្មោះផ្ទាល់ —' },
+                        ...db.teachers.map((t) => ({
+                          value: t.id,
+                          label: t.fullName,
+                          subLabel: t.teachingSubjects || undefined,
+                        })),
+                      ]}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold"
+                    />
+                    {!editingClass.homeroomTeacherId && (
+                      <input
+                        type="text"
+                        value={editingClass.homeroomTeacher}
+                        onChange={(e) =>
+                          setEditingClass({ ...editingClass, homeroomTeacher: e.target.value })
+                        }
+                        placeholder="ឈ្មោះគ្រូបន្ទុក..."
+                        className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <input
+                    type="text"
+                    value={editingClass.homeroomTeacher}
+                    onChange={(e) =>
+                      setEditingClass({ ...editingClass, homeroomTeacher: e.target.value })
+                    }
+                    placeholder="ឈ្មោះគ្រូបន្ទុក..."
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  />
+                )}
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">មាត្រដ្ឋានពិន្ទុ</label>

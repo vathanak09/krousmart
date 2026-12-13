@@ -113,6 +113,8 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
       const matched = db.teachers.find(
         (t) =>
           t.active &&
+          t.hasAppAccount !== false &&
+          Boolean(t.accessCode.trim() && t.pin.trim()) &&
           t.accessCode.trim().toUpperCase() === cleanCode &&
           t.pin.trim() === cleanPin
       );
@@ -141,7 +143,9 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
   };
 
   const activeLeaders = db.accessAccounts.filter((a) => a.active && a.role === 'class_leader');
-  const activeTeachers = db.teachers.filter((t) => t.active);
+  const activeTeachers = db.teachers.filter(
+    (t) => t.active && t.hasAppAccount !== false && Boolean(t.accessCode.trim() && t.pin.trim())
+  );
 
   const content = (
     <div className="ks-modal-card max-w-md mx-auto bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-100 flex flex-col">

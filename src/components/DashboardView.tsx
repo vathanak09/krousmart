@@ -339,21 +339,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             </div>
 
-            {db.teachers.filter((t) => t.active).length === 0 ? (
+            {db.teachers.filter(
+              (t) => t.active && t.hasAppAccount !== false && Boolean(t.accessCode.trim() && t.pin.trim())
+            ).length === 0 ? (
               <div className="rounded-xl bg-white/10 border border-white/15 px-3 py-3 text-xs text-indigo-100 flex items-center justify-between gap-2">
-                <span>មិនទាន់មានគណនីគ្រូបង្រៀននៅឡើយទេ។</span>
+                <span>មិនទាន់មានគណនីគ្រូបង្រៀនដែលបើកការចូលប្រើ App នៅឡើយទេ។</span>
                 <button
                   type="button"
                   onClick={() => onNavigate('settings')}
                   className="rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-indigo-950 shrink-0"
                 >
-                  + បង្កើតគ្រូ
+                  + បញ្ជីគ្រូ
                 </button>
               </div>
             ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
               {db.teachers
-                .filter((t) => t.active)
+                .filter(
+                  (t) =>
+                    t.active &&
+                    t.hasAppAccount !== false &&
+                    Boolean(t.accessCode.trim() && t.pin.trim())
+                )
                 .map((tch) => {
                   const hrCls = db.classes.find((c) => c.id === tch.homeroomClassId);
                   const teachCnt = (tch.teachingClassIds || []).filter(

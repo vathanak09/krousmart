@@ -69,11 +69,21 @@ export function normalizeTeacherAccount(
     ...finalTeaching,
   ];
 
+  const hasExplicitAppAcc = typeof t.hasAppAccount === 'boolean';
+  const hasAppAccount = hasExplicitAppAcc
+    ? t.hasAppAccount!
+    : Boolean((t.accessCode || '').trim() && (t.pin || '').trim());
+
   return {
     ...t,
+    hasAppAccount,
+    accessCode: t.accessCode || '',
+    pin: t.pin || '',
     homeroomClassId,
     teachingClassIds: finalTeaching,
     teachingSubjects: t.teachingSubjects || '',
+    scheduleCode: t.scheduleCode || '',
+    extraHours: typeof t.extraHours === 'number' ? t.extraHours : 0,
     assignedClassIds,
   };
 }

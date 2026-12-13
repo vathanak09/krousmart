@@ -61,9 +61,12 @@ import {
   normalizeTeacherAccount,
 } from './utils/seedData';
 import { DashboardView } from './components/DashboardView';
-import { AttendanceView } from './components/AttendanceView';
+import { AttendanceSlotTarget, AttendanceView } from './components/AttendanceView';
 import { StudentsView } from './components/StudentsView';
-import { TeachingAndAttendanceView } from './components/TeachingAndAttendanceView';
+import {
+  TeachingAndAttendanceView,
+  TimetableViewRequest,
+} from './components/TeachingAndAttendanceView';
 import { GradebookAndReportsView } from './components/GradebookAndReportsView';
 import { ReportsHubView, ReportSectionKey } from './components/ReportsHubView';
 import { SettingsView } from './components/SettingsView';
@@ -116,6 +119,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       : getRouteDefByPath(currentPath).tab
   );
   const [initialReportKey, setInitialReportKey] = useState<ReportSectionKey>('tracking_book');
+  const [timetableRequest, setTimetableRequest] = useState<TimetableViewRequest | null>(null);
+  const [attendanceTarget, setAttendanceTarget] = useState<AttendanceSlotTarget | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('saved');
@@ -132,6 +137,41 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       onNavigatePath(getPathForTab(tab));
     },
     [onNavigatePath]
+  );
+
+  const handleOpenTimetable = useCallback(
+    (classId?: string, teacherId?: string) => {
+      if (classId) {
+        setDb((prev) => (prev ? { ...prev, activeClassId: classId } : prev));
+      }
+      setTimetableRequest({
+        subTab: 'timetable',
+        teacherId,
+        key: Date.now(),
+      });
+      navigateToTab('teaching');
+    },
+    [navigateToTab]
+  );
+
+  const handleTakeAttendanceFromTimetable = useCallback(
+    (target: {
+      classId: string;
+      date: string;
+      session: 'ព្រឹក' | 'រសៀល';
+      periodSlot: string;
+      subjectId: string;
+    }) => {
+      if (target.classId) {
+        setDb((prev) => (prev ? { ...prev, activeClassId: target.classId } : prev));
+      }
+      setAttendanceTarget({
+        ...target,
+        key: Date.now(),
+      });
+      navigateToTab('attendance');
+    },
+    [navigateToTab]
   );
 
   // Default to Admin so school owner immediately has full control & 1-tap Act-as-Teacher
@@ -714,7 +754,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   ) => {
     setDb((prev) => {
       if (!prev) return prev;
-      const exists = prev.classes.some((c) => c.id === classroom.id);
+      const prevCls = prev.classes.find((c) => c.id === classroom.id);
+      const exists = Boolean(prevCls);
       const nextClasses = exists
         ? prev.classes.map((c) => (c.id === classroom.id ? classroom : c))
         : [...prev.classes, classroom];
@@ -725,6 +766,30 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       };
       if (session.role === 'teacher' && teacherRole) {
         nextDb = applyTeacherClassRole(nextDb, session.accountId, classroom.id, teacherRole);
+      } else if (prevCls?.homeroomTeacherId !== classroom.homeroomTeacherId) {
+        const validSet = new Set(nextClasses.map((c) => c.id));
+        const clearedTeachers = nextDb.teachers.map((t) => {
+          if (t.homeroomClassId === classroom.id && t.id !== classroom.homeroomTeacherId) {
+            return normalizeTeacherAccount(
+              {
+                ...t,
+                homeroomClassId: '',
+                assignedClassIds: [...(t.teachingClassIds || [])],
+              },
+              validSet
+            );
+          }
+          return t;
+        });
+        nextDb = { ...nextDb, teachers: clearedTeachers };
+        if (classroom.homeroomTeacherId) {
+          nextDb = applyTeacherClassRole(
+            nextDb,
+            classroom.homeroomTeacherId,
+            classroom.id,
+            'homeroom'
+          );
+        }
       }
       return nextDb;
     });
@@ -1632,6 +1697,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   db={db}
                   activeClass={activeClass}
                   session={session}
+                  initialTarget={attendanceTarget}
+                  onOpenTimetable={() => handleOpenTimetable(activeClass.id)}
                   onSaveAttendanceRecord={handleSaveAttendanceRecord}
                   onDeleteAttendanceRecord={handleDeleteAttendanceRecord}
                   onSaveClassDailyLog={handleSaveClassDailyLog}
@@ -1658,9 +1725,11 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   db={db}
                   activeClass={activeClass}
                   session={session}
+                  initialViewRequest={timetableRequest}
                   onSaveTeachingLog={handleSaveTeachingLog}
                   onDeleteTeachingLog={handleDeleteTeachingLog}
                   onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
+                  onTakeAttendanceForSlot={handleTakeAttendanceFromTimetable}
                 />
               )}
 
@@ -1730,6 +1799,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     onOpenRoleModal={() => setRoleModalOpen(true)}
                     onOpenCloudModal={() => setCloudModalOpen(true)}
                     onOpenReports={() => navigateToTab('reports')}
+                    onOpenTimetable={handleOpenTimetable}
                     onImportFullBackup={(backup) => setDb(normalizeDatabase(backup))}
                     onClearAllData={() => {
                       const emptyDb = createEmptyDatabase();

@@ -41,10 +41,11 @@ export interface SubjectConfig {
 export interface TimetableSlot {
   id: string;
   dayOfWeek: 1 | 2 | 3 | 4 | 5 | 6; // 1=ចន្ទ ... 6=សៅរ៍
-  periodIndex: number; // 1..6
-  timeLabel: string;
+  periodIndex: number; // 1..8 (1-4: 7h-11h Morning, 5-8: 1h-6h Afternoon)
+  timeLabel: string; // '7h-8h' | '8h-9h' | '9h-10h' | '10h-11h' | '1h-2h' | '2h-3h' | '3h-4h' | '5h-6h'
   session: 'ព្រឹក' | 'រសៀល';
   subjectId: string;
+  teacherId?: string;
   teacherName: string;
 }
 
@@ -53,14 +54,20 @@ export interface TeacherAccount {
   fullName: string;
   phone: string;
   email?: string;
-  accessCode: string; // e.g. TCH-12A
-  pin: string; // 6-digit PIN for mobile login
+  /** True if teacher can log into the app with Access Code & PIN; false for school directory info only */
+  hasAppAccount?: boolean;
+  accessCode: string; // e.g. TCH-12A (optional when hasAppAccount is false)
+  pin: string; // 6-digit PIN for mobile login (optional when hasAppAccount is false)
   /** 1 designated Homeroom Class (ថ្នាក់ទទួលបន្ទុក) — primary focus for administrative documents */
   homeroomClassId?: string;
   /** Additional classes taught by this teacher (e.g. 3–4 teaching classes with full operational features) */
   teachingClassIds?: string[];
   /** Specialty subjects taught (e.g. គណិតវិទ្យា, រូបវិទ្យា) */
   teachingSubjects?: string;
+  /** Short schedule header code (e.g. E10ABCD) */
+  scheduleCode?: string;
+  /** Extra / overtime teaching hours per week (e.g. ម៉ោងថែម 3) */
+  extraHours?: number;
   /** Union of homeroomClassId + teachingClassIds for access checks */
   assignedClassIds: string[];
   active: boolean;
@@ -293,6 +300,7 @@ export interface AttendanceRecord {
   session: 'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ';
   periodSlot?: string;
   subjectId?: string;
+  teacherName?: string;
   entries: Record<string, AttendanceEntry>;
   recordedByRole?: UserRole;
   recordedByName?: string;

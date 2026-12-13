@@ -324,7 +324,7 @@ export const SUBJECT_PRESETS: SubjectPreset[] = [
   },
   {
     id: 'hssp_g11_sci',
-    label: 'ថ្នាក់ទី ១១ វិទ្យាសាស្ត្រ (សរុប ៧២៥ • មេគុណ ១៤.៥ • ដកអង់គ្លេស ០)',
+    label: 'ថ្នាក់ទី ១១ SC • វិទ្យាសាស្ត្រពិត (សរុប ៧២៥ • មេគុណ ១៤.៥)',
     description: 'ខ្មែរ 75, គណិត 125, រូប/គីមី/ជីវៈ 75, ប្រវត្តិ/IT/សីល/ផែនដី/ភូមិ/បរទេស 50',
     track: 'science',
     defaultGradeLevel: 'ថ្នាក់ទី ១១',
@@ -348,7 +348,7 @@ export const SUBJECT_PRESETS: SubjectPreset[] = [
   },
   {
     id: 'hssp_g11_soc',
-    label: 'ថ្នាក់ទី ១១ វិទ្យាសាស្ត្រសង្គម (សរុប ៧២៥ • មេគុណ ១៤.៥ • ដកអង់គ្លេស ០)',
+    label: 'ថ្នាក់ទី ១១ SS • វិ.សង្គម (សរុប ៧២៥ • មេគុណ ១៤.៥)',
     description: 'ខ្មែរ 125, គណិត/ប្រវត្តិ/សីល/ភូមិ 75, រូប/គីមី/ជីវៈ/IT/ផែនដី/បរទេស 50',
     track: 'social',
     defaultGradeLevel: 'ថ្នាក់ទី ១១',
@@ -372,7 +372,7 @@ export const SUBJECT_PRESETS: SubjectPreset[] = [
   },
   {
     id: 'hssp_g12_sci',
-    label: 'ថ្នាក់ទី ១២ វិទ្យាសាស្ត្រ (សរុប ៦៧៥ • មេគុណ ១៣.៥ • ENG - 25)',
+    label: 'ថ្នាក់ទី ១២ SC • វិទ្យាសាស្ត្រពិត (សរុប ៦៧៥ • មេគុណ ១៣.៥ • ENG - 25)',
     description: 'ខ្មែរ 75, គណិត 125, រូប/គីមី/ជីវៈ 75, ប្រវត្តិ/IT/សីល/ផែនដី/ភូមិ 50 • អង់គ្លេស 50 (ដក 25)',
     track: 'science',
     defaultGradeLevel: 'ថ្នាក់ទី ១២',
@@ -396,7 +396,7 @@ export const SUBJECT_PRESETS: SubjectPreset[] = [
   },
   {
     id: 'hssp_g12_soc',
-    label: 'ថ្នាក់ទី ១២ វិទ្យាសាស្ត្រសង្គម (សរុប ៦៧៥ • មេគុណ ១៣.៥ • ENG - 25)',
+    label: 'ថ្នាក់ទី ១២ SS • វិ.សង្គម (សរុប ៦៧៥ • មេគុណ ១៣.៥ • ENG - 25)',
     description: 'ខ្មែរ 125, គណិត/ប្រវត្តិ/សីល/ភូមិ 75, រូប/គីមី/ជីវៈ/IT/ផែនដី 50 • អង់គ្លេស 50 (ដក 25)',
     track: 'social',
     defaultGradeLevel: 'ថ្នាក់ទី ១២',
@@ -423,8 +423,8 @@ export const SUBJECT_PRESETS: SubjectPreset[] = [
 export const TRACK_LABEL_MAP: Record<HighSchoolTrack, string> = {
   lower_sec: 'កម្រិតបឋមភូមិ (៧–៩)',
   general_10: 'ថ្នាក់ទី ១០ ទូទៅ',
-  science: 'ថ្នាក់វិទ្យាសាស្ត្រ',
-  social: 'ថ្នាក់វិទ្យាសាស្ត្រសង្គម',
+  science: 'SC (វិទ្យាសាស្ត្រពិត)',
+  social: 'SS (វិ.សង្គម)',
   custom: 'ថ្នាក់កំណត់ផ្ទាល់ខ្លួន',
 };
 
@@ -443,14 +443,71 @@ export const SCORE_PERIODS: ScorePeriodDef[] = [
   { id: 'sem2_exam', label: 'ប្រឡងឆមាសទី ២', shortLabel: 'ប្រឡងឆមាស ២', semester: 2, kind: 'semester_exam' },
 ];
 
+export interface TimetablePeriodRowDef {
+  periodIndex: number;
+  timeLabel: string;
+  session: 'ព្រឹក' | 'រសៀល';
+  slotId: string;
+}
+
+/**
+ * Exact 8 weekly timetable hour rows matching the school schedule table:
+ * Morning (ព្រឹក): 7h-8h, 8h-9h, 9h-10h, 10h-11h
+ * Afternoon (រសៀល): 1h-2h, 2h-3h, 3h-4h, 5h-6h
+ */
+export const TIMETABLE_PERIOD_ROWS: TimetablePeriodRowDef[] = [
+  { periodIndex: 1, timeLabel: '7h-8h', session: 'ព្រឹក', slotId: '7h-8h' },
+  { periodIndex: 2, timeLabel: '8h-9h', session: 'ព្រឹក', slotId: '8h-9h' },
+  { periodIndex: 3, timeLabel: '9h-10h', session: 'ព្រឹក', slotId: '9h-10h' },
+  { periodIndex: 4, timeLabel: '10h-11h', session: 'ព្រឹក', slotId: '10h-11h' },
+  { periodIndex: 5, timeLabel: '1h-2h', session: 'រសៀល', slotId: '1h-2h' },
+  { periodIndex: 6, timeLabel: '2h-3h', session: 'រសៀល', slotId: '2h-3h' },
+  { periodIndex: 7, timeLabel: '3h-4h', session: 'រសៀល', slotId: '3h-4h' },
+  { periodIndex: 8, timeLabel: '5h-6h', session: 'រសៀល', slotId: '5h-6h' },
+];
+
 export const PERIOD_SLOTS = [
   { id: 'session', label: 'ពេញពេល (ព្រឹក/រសៀល)', short: 'ពេញពេល' },
-  { id: 'ម៉ោងទី ១', label: 'ម៉ោងទី ១ (07:00-08:00 / 13:00-14:00)', short: 'ម៉ោង ១' },
-  { id: 'ម៉ោងទី ២', label: 'ម៉ោងទី ២ (08:00-09:00 / 14:00-15:00)', short: 'ម៉ោង ២' },
-  { id: 'ម៉ោងទី ៣', label: 'ម៉ោងទី ៣ (09:15-10:15 / 15:15-16:15)', short: 'ម៉ោង ៣' },
-  { id: 'ម៉ោងទី ៤', label: 'ម៉ោងទី ៤ (10:15-11:15 / 16:15-17:15)', short: 'ម៉ោង ៤' },
-  { id: 'ម៉ោងទី ៥', label: 'ម៉ោងទី ៥ (ម៉ោងបន្ថែម)', short: 'ម៉ោង ៥' },
+  { id: '7h-8h', label: '7h-8h (ម៉ោងទី ១ • ព្រឹក)', short: '7h-8h' },
+  { id: '8h-9h', label: '8h-9h (ម៉ោងទី ២ • ព្រឹក)', short: '8h-9h' },
+  { id: '9h-10h', label: '9h-10h (ម៉ោងទី ៣ • ព្រឹក)', short: '9h-10h' },
+  { id: '10h-11h', label: '10h-11h (ម៉ោងទី ៤ • ព្រឹក)', short: '10h-11h' },
+  { id: '1h-2h', label: '1h-2h (ម៉ោងទី ១ • រសៀល)', short: '1h-2h' },
+  { id: '2h-3h', label: '2h-3h (ម៉ោងទី ២ • រសៀល)', short: '2h-3h' },
+  { id: '3h-4h', label: '3h-4h (ម៉ោងទី ៣ • រសៀល)', short: '3h-4h' },
+  { id: '5h-6h', label: '5h-6h (ម៉ោងទី ៤ • រសៀល)', short: '5h-6h' },
 ] as const;
+
+/** Maps ISO YYYY-MM-DD date to Khmer timetable day (1=ចន្ទ..6=សៅរ៍, or null for Sunday) */
+export function getKhmerDayFromIsoDate(isoDate: string): (1 | 2 | 3 | 4 | 5 | 6) | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((isoDate || '').trim());
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const jsDay = d.getDay(); // 0=Sun, 1=Mon .. 6=Sat
+  if (jsDay === 0) return null;
+  return jsDay as 1 | 2 | 3 | 4 | 5 | 6;
+}
+
+/** Matches a TimetableSlot to a canonical TIMETABLE_PERIOD_ROWS entry */
+export function resolveTimetableRowForSlot(slot: {
+  periodIndex?: number;
+  timeLabel?: string;
+  session?: 'ព្រឹក' | 'រសៀល';
+}): TimetablePeriodRowDef {
+  const lbl = (slot.timeLabel || '').replace(/\s+/g, '').toLowerCase();
+  const byLabel = TIMETABLE_PERIOD_ROWS.find(
+    (r) => r.timeLabel.replace(/\s+/g, '').toLowerCase() === lbl
+  );
+  if (byLabel) return byLabel;
+  if (typeof slot.periodIndex === 'number') {
+    if (slot.session === 'រសៀល' && slot.periodIndex >= 1 && slot.periodIndex <= 4) {
+      return TIMETABLE_PERIOD_ROWS[slot.periodIndex + 3];
+    }
+    const byIndex = TIMETABLE_PERIOD_ROWS.find((r) => r.periodIndex === slot.periodIndex);
+    if (byIndex) return byIndex;
+  }
+  return slot.session === 'រសៀល' ? TIMETABLE_PERIOD_ROWS[4] : TIMETABLE_PERIOD_ROWS[0];
+}
 
 export const DAYS_OF_WEEK_KH: Array<{ id: 1 | 2 | 3 | 4 | 5 | 6; label: string; short: string }> = [
   { id: 1, label: 'ថ្ងៃចន្ទ', short: 'ចន្ទ' },

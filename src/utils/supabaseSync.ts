@@ -224,20 +224,31 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
     notes: String(row.notes || ''),
   }));
 
-  const teachers: TeacherAccount[] = (!teachersRes.error && teachersRes.data ? teachersRes.data : []).map((row) => ({
-    id: String(row.id),
-    fullName: String(row.full_name || ''),
-    phone: String(row.phone || ''),
-    email: String(row.email || ''),
-    accessCode: String(row.access_code || ''),
-    pin: String(row.pin_code || ''),
-    homeroomClassId: typeof row.homeroom_class_id === 'string' ? row.homeroom_class_id : undefined,
-    teachingClassIds: Array.isArray(row.teaching_class_ids) ? row.teaching_class_ids : undefined,
-    teachingSubjects: String(row.teaching_subjects || ''),
-    assignedClassIds: Array.isArray(row.assigned_class_ids) ? row.assigned_class_ids : [],
-    active: row.active !== false,
-    createdAt: String(row.created_at || ''),
-  }));
+  const teachers: TeacherAccount[] = (!teachersRes.error && teachersRes.data ? teachersRes.data : []).map((row) => {
+    const accessCode = String(row.access_code || '');
+    const pin = String(row.pin_code || '');
+    const hasAppAccount =
+      typeof row.has_app_account === 'boolean'
+        ? row.has_app_account
+        : Boolean(accessCode.trim() && pin.trim());
+    return {
+      id: String(row.id),
+      fullName: String(row.full_name || ''),
+      phone: String(row.phone || ''),
+      email: String(row.email || ''),
+      hasAppAccount,
+      accessCode,
+      pin,
+      homeroomClassId: typeof row.homeroom_class_id === 'string' ? row.homeroom_class_id : undefined,
+      teachingClassIds: Array.isArray(row.teaching_class_ids) ? row.teaching_class_ids : undefined,
+      teachingSubjects: String(row.teaching_subjects || ''),
+      scheduleCode: String(row.schedule_code || ''),
+      extraHours: typeof row.extra_hours === 'number' ? row.extra_hours : 0,
+      assignedClassIds: Array.isArray(row.assigned_class_ids) ? row.assigned_class_ids : [],
+      active: row.active !== false,
+      createdAt: String(row.created_at || ''),
+    };
+  });
 
   const students: Student[] = (studentsRes.data || []).map((row) => ({
     id: String(row.id),
@@ -741,18 +752,43 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
         )
       : Promise.resolve(),
     validAtt.length > 0
-      ? supabase.from('attendance_records').upsert(
-          validAtt.map((r) => ({
-            teacher_id: userId,
-            id: r.id,
-            class_id: r.classId,
-            att_date: r.date,
-            session: r.session,
-            entries: r.entries,
-            updated_at: nowIso,
-          })),
-          { onConflict: 'teacher_id,id' }
-        )
+      ? (async () => {
+          const { error } = await supabase.from('attendance_records').upsert(
+            validAtt.map((r) => ({
+              teacher_id: userId,
+              id: r.id,
+              class_id: r.classId,
+              att_date: r.date,
+              session: r.session,
+              period_slot: r.periodSlot || 'session',
+              subject_id: r.subjectId || '',
+              entries: r.entries,
+              recorded_by_role: r.recordedByRole || 'teacher',
+              recorded_by_name: r.recordedByName || '',
+              recorded_at: r.recordedAt || nowIso,
+              approval_status: r.approvalStatus || 'approved',
+              approved_by: r.approvedBy || '',
+              approved_at: r.approvedAt || null,
+              class_note: r.classNote || '',
+              updated_at: nowIso,
+            })),
+            { onConflict: 'teacher_id,id' }
+          );
+          if (error) {
+            await supabase.from('attendance_records').upsert(
+              validAtt.map((r) => ({
+                teacher_id: userId,
+                id: r.id,
+                class_id: r.classId,
+                att_date: r.date,
+                session: r.session,
+                entries: r.entries,
+                updated_at: nowIso,
+              })),
+              { onConflict: 'teacher_id,id' }
+            );
+          }
+        })()
       : Promise.resolve(),
     validSheets.length > 0
       ? (async () => {
@@ -799,11 +835,14 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
               full_name: t.fullName,
               phone: t.phone,
               email: t.email || '',
-              access_code: t.accessCode,
-              pin_code: t.pin,
+              has_app_account: t.hasAppAccount !== false,
+              access_code: t.accessCode || '',
+              pin_code: t.pin || '',
               homeroom_class_id: t.homeroomClassId || '',
               teaching_class_ids: t.teachingClassIds || [],
               teaching_subjects: t.teachingSubjects || '',
+              schedule_code: t.scheduleCode || '',
+              extra_hours: t.extraHours || 0,
               assigned_class_ids: t.assignedClassIds,
               active: t.active,
               updated_at: nowIso,
@@ -811,21 +850,41 @@ export async function syncDatabaseToCloud(userId: string, db: AppDatabase): Prom
             { onConflict: 'teacher_id,id' }
           );
           if (error) {
-            await supabase.from('school_teacher_accounts').upsert(
+            const { error: v5Err } = await supabase.from('school_teacher_accounts').upsert(
               db.teachers.map((t) => ({
                 teacher_id: userId,
                 id: t.id,
                 full_name: t.fullName,
                 phone: t.phone,
                 email: t.email || '',
-                access_code: t.accessCode,
-                pin_code: t.pin,
+                access_code: t.accessCode || '',
+                pin_code: t.pin || '',
+                homeroom_class_id: t.homeroomClassId || '',
+                teaching_class_ids: t.teachingClassIds || [],
+                teaching_subjects: t.teachingSubjects || '',
                 assigned_class_ids: t.assignedClassIds,
                 active: t.active,
                 updated_at: nowIso,
               })),
               { onConflict: 'teacher_id,id' }
             );
+            if (v5Err) {
+              await supabase.from('school_teacher_accounts').upsert(
+                db.teachers.map((t) => ({
+                  teacher_id: userId,
+                  id: t.id,
+                  full_name: t.fullName,
+                  phone: t.phone,
+                  email: t.email || '',
+                  access_code: t.accessCode || '',
+                  pin_code: t.pin || '',
+                  assigned_class_ids: t.assignedClassIds,
+                  active: t.active,
+                  updated_at: nowIso,
+                })),
+                { onConflict: 'teacher_id,id' }
+              );
+            }
           }
         })()
       : Promise.resolve(),

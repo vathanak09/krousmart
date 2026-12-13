@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   CalendarCheck,
   CheckCheck,
   CheckCircle2,
@@ -28,25 +29,49 @@ import {
 import {
   APPROVAL_STATUS_MAP,
   ATTENDANCE_STATUS_MAP,
+  DAYS_OF_WEEK_KH,
+  getKhmerDayFromIsoDate,
   getStudentPrimaryContactPhone,
   PERIOD_SLOTS,
+  resolveTimetableRowForSlot,
 } from '../utils/constants';
 import { calculateAttendanceSummaries } from '../utils/grading';
+
+export interface AttendanceSlotTarget {
+  classId?: string;
+  date: string;
+  session: 'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ';
+  periodSlot: string;
+  subjectId?: string;
+  key: number;
+}
 
 interface AttendanceViewProps {
   db: AppDatabase;
   activeClass: Classroom;
   session: ActiveSession;
+  initialTarget?: AttendanceSlotTarget | null;
+  onOpenTimetable?: () => void;
   onSaveAttendanceRecord: (record: AttendanceRecord) => void;
   onDeleteAttendanceRecord: (recordId: string) => void;
   onSaveClassDailyLog: (log: ClassDailyLog) => void;
   onDeleteClassDailyLog: (logId: string) => void;
 }
 
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export const AttendanceView: React.FC<AttendanceViewProps> = ({
   db,
   activeClass,
   session,
+  initialTarget,
+  onOpenTimetable,
   onSaveAttendanceRecord,
   onDeleteAttendanceRecord,
   onSaveClassDailyLog,
@@ -55,13 +80,32 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const isManager = session.role === 'admin' || session.role === 'teacher';
 
   const [subTab, setSubTab] = useState<'take' | 'history' | 'journal'>('take');
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const [attDate, setAttDate] = useState<string>(todayIso);
-  const [attSession, setAttSession] = useState<'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ'>('ព្រឹក');
-  const [periodSlot, setPeriodSlot] = useState<string>('session');
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string>(
-    activeClass.subjects[0]?.id || ''
+  const todayIso = getLocalTodayIso();
+  const [attDate, setAttDate] = useState<string>(initialTarget?.date || todayIso);
+  const [attSession, setAttSession] = useState<'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ'>(
+    initialTarget?.session || 'ព្រឹក'
   );
+  const [periodSlot, setPeriodSlot] = useState<string>(initialTarget?.periodSlot || 'session');
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>(
+    initialTarget?.subjectId || activeClass.subjects[0]?.id || ''
+  );
+
+  useEffect(() => {
+    if (!initialTarget) return;
+    setSubTab('take');
+    setAttDate(initialTarget.date);
+    setAttSession(initialTarget.session);
+    setPeriodSlot(initialTarget.periodSlot);
+    if (initialTarget.subjectId) {
+      setSelectedSubjectId(initialTarget.subjectId);
+    }
+  }, [
+    initialTarget?.key,
+    initialTarget?.date,
+    initialTarget?.session,
+    initialTarget?.periodSlot,
+    initialTarget?.subjectId,
+  ]);
   const [classNote, setClassNote] = useState<string>('');
   const [expandedNoteStudentId, setExpandedNoteStudentId] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string>('');
@@ -204,6 +248,27 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     showToast(`បានកំណត់ «មករៀនទាំងអស់» (${classStudents.length} នាក់)`);
   };
 
+  const attDayOfWeek = useMemo(() => getKhmerDayFromIsoDate(attDate), [attDate]);
+
+  const scheduledSlotsForDate = useMemo(() => {
+    if (!attDayOfWeek) return [];
+    return (activeClass.timetable || [])
+      .filter((slot) => slot.dayOfWeek === attDayOfWeek)
+      .map((slot) => ({
+        slot,
+        row: resolveTimetableRowForSlot(slot),
+      }))
+      .sort((a, b) => a.row.periodIndex - b.row.periodIndex);
+  }, [activeClass.timetable, attDayOfWeek]);
+
+  const activeScheduledSlot = useMemo(
+    () =>
+      scheduledSlotsForDate.find(
+        ({ row }) => row.slotId === periodSlot && row.session === attSession
+      )?.slot,
+    [scheduledSlotsForDate, periodSlot, attSession]
+  );
+
   const handleSaveAttendance = (approvalStatus: 'submitted' | 'approved') => {
     const nowIso = new Date().toISOString();
     const record: AttendanceRecord = {
@@ -213,6 +278,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       session: attSession,
       periodSlot,
       subjectId: periodSlot !== 'session' ? selectedSubjectId : undefined,
+      teacherName:
+        periodSlot !== 'session'
+          ? activeScheduledSlot?.teacherName || existingRecord?.teacherName || undefined
+          : undefined,
       entries: resolvedEntries,
       recordedByRole: session.role,
       recordedByName: session.displayName,
@@ -387,7 +456,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 <label className="block text-[10px] font-bold text-slate-500 mb-1">ពេល / ម៉ោងទី</label>
                 <AppSelect
                   value={periodSlot}
-                  onChange={setPeriodSlot}
+                  onChange={(val) => {
+                    setPeriodSlot(val);
+                    const matched = scheduledSlotsForDate.find((item) => item.row.slotId === val);
+                    if (matched) {
+                      setAttSession(matched.row.session);
+                      setSelectedSubjectId(matched.slot.subjectId);
+                    }
+                  }}
                   title="ពេល / ម៉ោងទី"
                   options={PERIOD_SLOTS.map((p) => ({
                     value: p.id,
@@ -412,6 +488,112 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
                   />
                 </div>
+              )}
+            </div>
+
+            {/* Scheduled Timetable Quick-Pick Strip Connected to Timetable */}
+            <div className="pt-2 border-t border-slate-100 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-indigo-950">
+                  <Calendar className="h-3.5 w-3.5 text-indigo-600" />
+                  ម៉ោងតាមកាលវិភាគ (
+                  {attDayOfWeek
+                    ? DAYS_OF_WEEK_KH.find((d) => d.id === attDayOfWeek)?.label
+                    : 'ថ្ងៃអាទិត្យ'}
+                  )
+                </span>
+                {onOpenTimetable && (
+                  <button
+                    type="button"
+                    onClick={onOpenTimetable}
+                    className="text-[11px] font-bold text-indigo-600 hover:underline"
+                  >
+                    បើកតារាងកាលវិភាគ →
+                  </button>
+                )}
+              </div>
+
+              {!attDayOfWeek ? (
+                <p className="text-[11px] text-slate-500">
+                  ថ្ងៃអាទិត្យ (មិនមានម៉ោងសិក្សាក្នុងកាលវិភាគ ចន្ទ–សៅរ៍)
+                </p>
+              ) : scheduledSlotsForDate.length === 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
+                  <span>មិនទាន់មានម៉ោងក្នុងកាលវិភាគសម្រាប់ថ្ងៃនេះទេ។</span>
+                  {onOpenTimetable && (
+                    <button
+                      type="button"
+                      onClick={onOpenTimetable}
+                      className="font-extrabold text-indigo-600 hover:underline"
+                    >
+                      + កំណត់កាលវិភាគ
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {scheduledSlotsForDate.map(({ slot, row }) => {
+                    const isSelected = periodSlot === row.slotId && attSession === row.session;
+                    const existingForSlot = db.attendanceRecords.find(
+                      (r) =>
+                        r.classId === activeClass.id &&
+                        r.date === attDate &&
+                        r.session === row.session &&
+                        (r.periodSlot || 'session') === row.slotId
+                    );
+                    const subName =
+                      subjectMap.get(slot.subjectId) ||
+                      activeClass.subjects.find((s) => s.id === slot.subjectId)?.name ||
+                      slot.subjectId;
+                    return (
+                      <button
+                        key={slot.id}
+                        type="button"
+                        onClick={() => {
+                          setAttSession(row.session);
+                          setPeriodSlot(row.slotId);
+                          setSelectedSubjectId(slot.subjectId);
+                        }}
+                        className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-left text-[11px] font-bold transition max-w-full ${
+                          isSelected
+                            ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/60'
+                        }`}
+                      >
+                        <span className="font-mono font-extrabold shrink-0">{row.timeLabel}</span>
+                        <span className="truncate max-w-[110px]">{subName}</span>
+                        {slot.teacherName && (
+                          <span
+                            className={`hidden sm:inline truncate max-w-[85px] text-[10px] ${
+                              isSelected ? 'text-indigo-100' : 'text-slate-500'
+                            }`}
+                          >
+                            ({slot.teacherName})
+                          </span>
+                        )}
+                        {existingForSlot && (
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 text-[9px] font-extrabold shrink-0 ${
+                              existingForSlot.approvalStatus === 'submitted'
+                                ? 'bg-amber-400 text-amber-950'
+                                : isSelected
+                                ? 'bg-white/20 text-white'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {existingForSlot.approvalStatus === 'submitted' ? 'រង់ចាំ' : '✓'}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {activeScheduledSlot && activeScheduledSlot.teacherName && (
+                <p className="text-[11px] text-indigo-700 font-semibold">
+                  👨‍🏫 គ្រូបង្រៀនតាមកាលវិភាគ៖ <strong>{activeScheduledSlot.teacherName}</strong>
+                </p>
               )}
             </div>
 
@@ -637,10 +819,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           <p className="text-xs font-extrabold text-slate-900">
                             {rec.date} • ពេល{rec.session}
                             {rec.periodSlot && rec.periodSlot !== 'session' ? ` • ${rec.periodSlot}` : ''}
-                            {rec.subjectId ? ` (${subjectMap.get(rec.subjectId) || ''})` : ''}
+                            {rec.subjectId ? ` (${subjectMap.get(rec.subjectId) || rec.subjectId})` : ''}
                           </p>
                           <p className="text-[11px] text-slate-500 mt-0.5">
                             ផ្ញើដោយ៖ <strong>{rec.recordedByName}</strong>
+                            {rec.teacherName ? ` • គ្រូ៖ ${rec.teacherName}` : ''}
                           </p>
                         </div>
                         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
@@ -751,6 +934,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         <span className="text-xs font-bold text-slate-800">
                           {rec.date} • {rec.session}
                           {rec.periodSlot && rec.periodSlot !== 'session' ? ` (${rec.periodSlot})` : ''}
+                          {rec.subjectId ? ` • ${subjectMap.get(rec.subjectId) || rec.subjectId}` : ''}
                         </span>
                         <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${stBadge.badge}`}>
                           {stBadge.label}
@@ -758,6 +942,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       </div>
                       <p className="text-[11px] text-slate-500 mt-0.5">
                         ច្បាប់ {pCnt} • អត់ {aCnt} • ដោយ {rec.recordedByName}
+                        {rec.teacherName ? ` • គ្រូ៖ ${rec.teacherName}` : ''}
                       </p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">

@@ -512,11 +512,19 @@ create policy "student_media_owner_update" on storage.objects
     and (storage.foldername(name))[1] = (select auth.uid())::text
   );
 
-drop policy if exists "student_media_owner_delete" on storage.objects;
+  drop policy if exists "student_media_owner_delete" on storage.objects;
 create policy "student_media_owner_delete" on storage.objects
   for delete to authenticated
   using (
     bucket_id = 'student-media'
     and (storage.foldername(name))[1] = (select auth.uid())::text
   );
+
+
+-- ==================== 008_teacher_directory_and_schedule.sql ====================
+-- Migration 008: School Teacher Directory (optional app login) & Schedule metadata
+alter table public.school_teacher_accounts
+  add column if not exists has_app_account boolean not null default true,
+  add column if not exists schedule_code text not null default '',
+  add column if not exists extra_hours integer not null default 0;
 

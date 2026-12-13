@@ -233,29 +233,109 @@ export interface SchoolStudentImportResult {
   skippedNoClassCount: number;
 }
 
+export interface StudentFieldDiff {
+  label: string;
+  oldValue: string;
+  newValue: string;
+}
+
+export interface StudentImportConflict {
+  id: string;
+  studentCode: string;
+  incomingStudent: Student;
+  targetClassName: string;
+  existingStudent?: Student;
+  existingClassName?: string;
+  duplicateInFile: boolean;
+  reason: 'existing_same_class' | 'existing_other_class' | 'duplicate_in_file';
+  diffs: StudentFieldDiff[];
+}
+
+export interface AnalyzedStudentImport {
+  newStudents: Student[];
+  conflicts: StudentImportConflict[];
+  newClassesToCreate: Classroom[];
+  classSummary: Array<{ className: string; count: number; created: boolean }>;
+  skippedNoClassCount: number;
+  totalParsedRows: number;
+}
+
 const GENERIC_SHEET_NAMES = new Set(
   ['បញ្ជីឈ្មោះសិស្ស', 'sheet1', 'sheet2', 'students', 'student', 'data'].map(normKey)
 );
 
+function computeStudentDiffs(
+  oldStu: Student,
+  newStu: Student,
+  oldClassName: string,
+  newClassName: string
+): StudentFieldDiff[] {
+  const fields: Array<[string, string, string]> = [
+    ['គោត្តនាម និងនាម', oldStu.fullNameKh, newStu.fullNameKh],
+    ['ភេទ', oldStu.gender, newStu.gender],
+    ['ថ្ងៃខែឆ្នាំកំណើត', formatIsoDobToDmy(oldStu.dob) || oldStu.dob, formatIsoDobToDmy(newStu.dob) || newStu.dob],
+    ['ថ្នាក់ទី(បច្ចុប្បន្ន)', oldClassName, newClassName],
+    ['មកពីថ្នាក់', oldStu.previousGrade || '', newStu.previousGrade || ''],
+    ['មកពីសាលា', oldStu.previousSchool || '', newStu.previousSchool || ''],
+    ['ទីកន្លែងកំណើត', oldStu.pob || '', newStu.pob || ''],
+    ['ទីលំនៅបច្ចុប្បន្ន', oldStu.address || '', newStu.address || ''],
+    ['ទូរស័ព្ទសិស្ស', oldStu.studentPhone || '', newStu.studentPhone || ''],
+    ['ឈ្មោះឪពុក', oldStu.fatherName || '', newStu.fatherName || ''],
+    ['ទូរស័ព្ទឪពុក', oldStu.fatherPhone || '', newStu.fatherPhone || ''],
+    ['ឈ្មោះម្ដាយ', oldStu.motherName || '', newStu.motherName || ''],
+    ['ទូរស័ព្ទម្ដាយ', oldStu.motherPhone || '', newStu.motherPhone || ''],
+    ['ឈ្មោះអាណាព្យាបាល', oldStu.guardianName || '', newStu.guardianName || ''],
+    ['ទូរស័ព្ទអាណាព្យាបាល', oldStu.guardianPhone || '', newStu.guardianPhone || ''],
+    ['ផ្សេងៗ', oldStu.otherNotes || '', newStu.otherNotes || ''],
+    ['តួនាទីក្នុងថ្នាក់', oldStu.role, newStu.role],
+  ];
+  return fields
+    .filter(([, oldVal, newVal]) => oldVal.trim() !== newVal.trim())
+    .map(([label, oldValue, newValue]) => ({ label, oldValue, newValue }));
+}
+
+export function mergeStudentForUpdate(existing: Student, incoming: Student): Student {
+  const keepExistingRealPhoto =
+    Boolean(existing.photoUrl) && !existing.photoUrl.startsWith('data:image/svg+xml');
+  return {
+    ...existing,
+    ...incoming,
+    id: existing.id,
+    bemisCode: incoming.bemisCode || existing.bemisCode || '',
+    fullNameEn: incoming.fullNameEn || existing.fullNameEn || '',
+    photoUrl: keepExistingRealPhoto ? existing.photoUrl : incoming.photoUrl,
+    status: existing.status || 'កំពុងសិក្សា',
+    conductGrade: existing.conductGrade || incoming.conductGrade || 'ល្អណាស់',
+    healthNotes: existing.healthNotes || incoming.healthNotes || '',
+    behaviorNotes: existing.behaviorNotes || incoming.behaviorNotes || '',
+  };
+}
+
 /**
- * School-wide OR Single-Class Excel Student Importer:
- * Reads 28 exact Khmer columns, groups by ថ្នាក់ទី(បច្ចុប្បន្ន), and auto-creates missing classrooms!
+ * Analyzes an Excel upload against existing classrooms & existing students (keyed by អត្តលេខ):
+ * - Auto-detects target classroom from ថ្នាក់ទី(បច្ចុប្បន្ន) and prepares missing classes
+ * - Separates clean new students from existing/duplicate studentCode conflicts for side-by-side review
  */
-export async function parseSchoolStudentsAndClassesFromExcel(
+export async function analyzeSchoolStudentExcelImport(
   file: File,
   existingClasses: Classroom[],
+  existingStudents: Student[],
   settings: SchoolSettings,
-  existingStudentCount: number,
-  fallbackClassId?: string
-): Promise<SchoolStudentImportResult> {
+  options?: {
+    fallbackClassId?: string;
+  }
+): Promise<AnalyzedStudentImport> {
+  const fallbackClassId = options?.fallbackClassId;
   const buffer = await file.arrayBuffer();
   const wb = XLSX.read(buffer, { type: 'array' });
 
   const classByToken = new Map<string, Classroom>();
+  const classNameById = new Map<string, string>();
   const usedCodes = new Set<string>();
   const createdClassIdSet = new Set<string>();
 
   existingClasses.forEach((c) => {
+    classNameById.set(c.id, c.name);
     classByToken.set(normKey(c.name), c);
     classByToken.set(normClassToken(c.name), c);
     if (c.classCode) {
@@ -265,10 +345,22 @@ export async function parseSchoolStudentsAndClassesFromExcel(
     }
   });
 
+  const existingByCode = new Map<string, Student[]>();
+  existingStudents.forEach((s) => {
+    const k = normKey(s.studentCode);
+    if (!k) return;
+    const arr = existingByCode.get(k) || [];
+    arr.push(s);
+    existingByCode.set(k, arr);
+  });
+
+  const seenInExcelByCode = new Map<string, { student: Student; className: string }>();
   const newClassesToCreate: Classroom[] = [];
-  const studentsToAdd: Student[] = [];
+  const newStudents: Student[] = [];
+  const conflicts: StudentImportConflict[] = [];
   const countByClassId = new Map<string, number>();
   let skippedNoClassCount = 0;
+  let totalParsedRows = 0;
 
   for (const sheetName of wb.SheetNames) {
     const ws = wb.Sheets[sheetName];
@@ -296,6 +388,7 @@ export async function parseSchoolStudentsAndClassesFromExcel(
         'Name',
       ]);
       if (!nameKh) return;
+      totalParsedRows += 1;
 
       const explicitCurrentClass = readRowCell(row, [
         'ថ្នាក់ទី(បច្ចុប្បន្ន)',
@@ -325,6 +418,7 @@ export async function parseSchoolStudentsAndClassesFromExcel(
           );
           newClassesToCreate.push(targetClass);
           createdClassIdSet.add(targetClass.id);
+          classNameById.set(targetClass.id, targetClass.name);
           classByToken.set(keyA, targetClass);
           classByToken.set(keyB, targetClass);
           classByToken.set(normClassToken(targetClass.name), targetClass);
@@ -339,11 +433,9 @@ export async function parseSchoolStudentsAndClassesFromExcel(
       }
 
       const gender = normalizeStudentGender(readRowCell(row, ['ភេទ', 'Gender']));
-
-      const globalIdx = existingStudentCount + studentsToAdd.length;
-      const code =
-        readRowCell(row, ['អត្តលេខ', 'Code', 'ID']) ||
-        `ST-${String(globalIdx + 1).padStart(3, '0')}`;
+      const globalIdx = existingStudents.length + newStudents.length + conflicts.length;
+      const explicitCode = readRowCell(row, ['អត្តលេខ', 'Code', 'ID']);
+      const code = explicitCode || `ST-${String(globalIdx + 1).padStart(3, '0')}`;
 
       const roleRaw = readRowCell(row, ['តួនាទីក្នុងថ្នាក់', 'តួនាទី']) || 'សិស្សធម្មតា';
       const validRoles: Student['role'][] = [
@@ -413,7 +505,7 @@ export async function parseSchoolStudentsAndClassesFromExcel(
           ? 'ផ្ទេរចូល'
           : 'ឡើងថ្នាក់';
 
-      studentsToAdd.push({
+      const incomingStudent: Student = {
         id: `stu_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
         classId: targetClass.id,
         studentCode: code,
@@ -459,8 +551,56 @@ export async function parseSchoolStudentsAndClassesFromExcel(
         healthNotes: '',
         behaviorNotes: '',
         status: 'កំពុងសិក្សា',
-      });
+      };
 
+      const explicitKey = explicitCode ? normKey(explicitCode) : '';
+      const dupSeen = explicitKey ? seenInExcelByCode.get(explicitKey) : undefined;
+      const existingList = explicitKey ? existingByCode.get(explicitKey) : undefined;
+      const existingMatch =
+        existingList?.find((m) => m.classId === targetClass!.id) || existingList?.[0];
+
+      if (dupSeen) {
+        conflicts.push({
+          id: `cfl_${Date.now()}_${conflicts.length}_${Math.random().toString(36).slice(2, 5)}`,
+          studentCode: code,
+          incomingStudent,
+          targetClassName: targetClass.name,
+          existingStudent: dupSeen.student,
+          existingClassName: dupSeen.className,
+          duplicateInFile: true,
+          reason: 'duplicate_in_file',
+          diffs: computeStudentDiffs(dupSeen.student, incomingStudent, dupSeen.className, targetClass.name),
+        });
+        return;
+      }
+
+      if (explicitKey) {
+        seenInExcelByCode.set(explicitKey, {
+          student: incomingStudent,
+          className: targetClass.name,
+        });
+      }
+
+      if (existingMatch) {
+        const oldClassName = classNameById.get(existingMatch.classId) || '—';
+        conflicts.push({
+          id: `cfl_${Date.now()}_${conflicts.length}_${Math.random().toString(36).slice(2, 5)}`,
+          studentCode: code,
+          incomingStudent,
+          targetClassName: targetClass.name,
+          existingStudent: existingMatch,
+          existingClassName: oldClassName,
+          duplicateInFile: false,
+          reason:
+            existingMatch.classId === targetClass.id
+              ? 'existing_same_class'
+              : 'existing_other_class',
+          diffs: computeStudentDiffs(existingMatch, incomingStudent, oldClassName, targetClass.name),
+        });
+        return;
+      }
+
+      newStudents.push(incomingStudent);
       countByClassId.set(targetClass.id, (countByClassId.get(targetClass.id) || 0) + 1);
     });
   }
@@ -475,10 +615,62 @@ export async function parseSchoolStudentsAndClassesFromExcel(
     }));
 
   return {
-    studentsToAdd,
+    newStudents,
+    conflicts,
     newClassesToCreate,
     classSummary,
     skippedNoClassCount,
+    totalParsedRows,
+  };
+}
+
+/**
+ * School-wide OR Single-Class Excel Student Importer (simple non-interactive wrapper):
+ */
+export async function parseSchoolStudentsAndClassesFromExcel(
+  file: File,
+  existingClasses: Classroom[],
+  settings: SchoolSettings,
+  existingStudentCount: number,
+  fallbackClassId?: string
+): Promise<SchoolStudentImportResult> {
+  const placeholderExisting: Student[] = Array.from({ length: existingStudentCount }).map(
+    (_, i) =>
+      ({
+        id: `__count_${i}`,
+        classId: '',
+        studentCode: '',
+        fullNameKh: '',
+        fullNameEn: '',
+        gender: 'ស្រី',
+        dob: '',
+        pob: '',
+        address: '',
+        photoUrl: '',
+        role: 'សិស្សធម្មតា',
+        fatherName: '',
+        fatherJob: '',
+        motherName: '',
+        motherJob: '',
+        guardianPhone: '',
+        telegram: '',
+        healthNotes: '',
+        behaviorNotes: '',
+        status: 'កំពុងសិក្សា',
+      }) as Student
+  );
+  const res = await analyzeSchoolStudentExcelImport(
+    file,
+    existingClasses,
+    placeholderExisting,
+    settings,
+    { fallbackClassId }
+  );
+  return {
+    studentsToAdd: res.newStudents,
+    newClassesToCreate: res.newClassesToCreate,
+    classSummary: res.classSummary,
+    skippedNoClassCount: res.skippedNoClassCount,
   };
 }
 

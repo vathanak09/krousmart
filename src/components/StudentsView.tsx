@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  CheckCircle2,
   Copy,
   Download,
   Edit3,
@@ -48,10 +49,12 @@ import {
   SOCIAL_STATUS_OPTIONS,
 } from '../utils/constants';
 import {
+  AnalyzedStudentImport,
+  analyzeSchoolStudentExcelImport,
   downloadStudentExcelTemplate,
   exportStudentsToExcel,
-  parseSchoolStudentsAndClassesFromExcel,
 } from '../utils/excelHelper';
+import { StudentImportConflictModal } from './StudentImportConflictModal';
 import { calculatePeriodResults } from '../utils/grading';
 import { processAndUploadImage } from '../utils/imageHelper';
 import { OfficialSchoolHeader } from './OfficialSchoolHeader';
@@ -60,11 +63,15 @@ import { AppCombobox, AppDatePicker, AppSelect } from './ui/SystemControls';
 
 interface StudentsViewProps {
   db: AppDatabase;
-  activeClass: Classroom;
+  activeClass?: Classroom;
   session: ActiveSession;
   onSaveStudent: (student: Student) => void;
   onBulkAddStudents: (students: Student[]) => void;
-  onBulkImportStudentsAndClasses?: (newClasses: Classroom[], newStudents: Student[]) => void;
+  onBulkImportStudentsAndClasses?: (
+    newClasses: Classroom[],
+    newStudents: Student[],
+    updatedStudents?: Student[]
+  ) => void;
   onDeleteStudent: (studentId: string) => void;
   onUpdateClassroom: (classroom: Classroom) => void;
   onSaveBehaviorLog: (log: BehaviorLog) => void;
@@ -92,11 +99,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   onSaveBehaviorLog,
   onDeleteBehaviorLog,
 }) => {
-  const isHomeroom = session.role === 'admin' || session.role === 'teacher';
+  const isAdmin = session.role === 'admin';
+  const isTeacher = session.role === 'teacher';
+  const isHomeroom = isAdmin || isTeacher;
   const isPresident = session.role === 'class_leader';
 
   const [subTab, setSubTab] = useState<'directory' | 'seating'>('directory');
-  const [displayMode, setDisplayMode] = useState<'cards' | 'table'>('cards');
+  const [displayMode, setDisplayMode] = useState<'cards' | 'table'>(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'table' : 'cards'
+  );
+  const [selectedScopeClassId, setSelectedScopeClassId] = useState<string>('all');
+  const [pendingImport, setPendingImport] = useState<AnalyzedStudentImport | null>(null);
+  const [importFeedback, setImportFeedback] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [genderFilter, setGenderFilter] = useState<'all' | StudentGender>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | StudentStatus>('កំពុងសិក្សា');
@@ -125,9 +139,67 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   // Seating chart selection
   const [selectedSeatKey, setSelectedSeatKey] = useState<string | null>(null);
 
-  const classStudents = useMemo(
-    () => db.students.filter((s) => s.classId === activeClass.id),
-    [db.students, activeClass.id]
+  const classMap = useMemo(
+    () => new Map(db.classes.map((c) => [c.id, c])),
+    [db.classes]
+  );
+
+  const allowedClasses = useMemo(() => {
+    if (isAdmin) return db.classes;
+    if (isPresident) {
+      const targetId = session.assignedClassIds[0] || activeClass?.id;
+      return db.classes.filter((c) => c.id === targetId);
+    }
+    const currentTch = db.teachers.find((t) => t.id === session.accountId);
+    const allowedIds = new Set<string>([
+      ...session.assignedClassIds,
+      ...(currentTch?.homeroomClassId ? [currentTch.homeroomClassId] : []),
+      ...(currentTch?.teachingClassIds || []),
+      ...(currentTch?.assignedClassIds || []),
+    ]);
+    const list = db.classes.filter(
+      (c) => allowedIds.has(c.id) || c.homeroomTeacherId === session.accountId
+    );
+    if (list.length === 0 && activeClass) return [activeClass];
+    return list;
+  }, [isAdmin, isPresident, db.classes, db.teachers, session, activeClass]);
+
+  const effectiveScopeClassId = useMemo(() => {
+    if (isPresident) return allowedClasses[0]?.id || activeClass?.id || '';
+    if (
+      selectedScopeClassId !== 'all' &&
+      allowedClasses.some((c) => c.id === selectedScopeClassId)
+    ) {
+      return selectedScopeClassId;
+    }
+    return 'all';
+  }, [isPresident, allowedClasses, activeClass?.id, selectedScopeClassId]);
+
+  const scopedClassIdsSet = useMemo(
+    () => new Set(allowedClasses.map((c) => c.id)),
+    [allowedClasses]
+  );
+
+  const scopedAllStudents = useMemo(
+    () => db.students.filter((s) => scopedClassIdsSet.has(s.classId)),
+    [db.students, scopedClassIdsSet]
+  );
+
+  const classStudents = useMemo(() => {
+    if (effectiveScopeClassId === 'all') return scopedAllStudents;
+    return scopedAllStudents.filter((s) => s.classId === effectiveScopeClassId);
+  }, [scopedAllStudents, effectiveScopeClassId]);
+
+  const seatingClass = useMemo(() => {
+    if (effectiveScopeClassId !== 'all') {
+      return classMap.get(effectiveScopeClassId) || activeClass || allowedClasses[0];
+    }
+    return activeClass || allowedClasses[0];
+  }, [effectiveScopeClassId, classMap, activeClass, allowedClasses]);
+
+  const seatingStudents = useMemo(
+    () => (seatingClass ? db.students.filter((s) => s.classId === seatingClass.id) : []),
+    [db.students, seatingClass]
   );
 
   const filteredStudents = useMemo(() => {
@@ -136,16 +208,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       if (genderFilter !== 'all' && s.gender !== genderFilter) return false;
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase();
+      const clsName = (classMap.get(s.classId)?.name || '').toLowerCase();
       return (
         s.fullNameKh.toLowerCase().includes(q) ||
         s.fullNameEn.toLowerCase().includes(q) ||
         s.studentCode.toLowerCase().includes(q) ||
+        clsName.includes(q) ||
         (s.bemisCode || '').toLowerCase().includes(q) ||
         (!isPresident &&
           getStudentPrimaryContactPhone(s).toLowerCase().includes(q))
       );
     });
-  }, [classStudents, statusFilter, genderFilter, searchQuery, isPresident]);
+  }, [classStudents, statusFilter, genderFilter, searchQuery, isPresident, classMap]);
 
   const startViewStudent = (stu: Student) => {
     setViewingStudent(stu);
@@ -176,13 +250,21 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   };
 
   const openCreateStudent = () => {
+    const defaultCls =
+      (effectiveScopeClassId !== 'all' ? classMap.get(effectiveScopeClassId) : undefined) ||
+      activeClass ||
+      allowedClasses[0];
+    if (!defaultCls) {
+      setImportFeedback('សូមបង្កើតថ្នាក់រៀន ឬនាំចូល Excel សិស្សសរុបជាមុនសិន មុនពេលបន្ថែមសិស្សដោយដៃ។');
+      return;
+    }
     const nextNum = classStudents.length + 1;
-    const prefix = activeClass.classCode.replace(/^KS-/, '') || 'ST';
+    const prefix = defaultCls.classCode.replace(/^KS-/, '') || 'ST';
     const code = `${prefix}-${String(nextNum).padStart(3, '0')}`;
     setShowGuardianFields(false);
     setEditingStudent({
       id: `stu_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      classId: activeClass.id,
+      classId: defaultCls.id,
       studentCode: code,
       bemisCode: '',
       fullNameKh: '',
@@ -325,43 +407,54 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
   const handleExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     try {
-      const result = await parseSchoolStudentsAndClassesFromExcel(
+      const fallbackClassId =
+        isAdmin || effectiveScopeClassId === 'all' ? undefined : effectiveScopeClassId;
+      const result = await analyzeSchoolStudentExcelImport(
         file,
         db.classes,
+        db.students,
         db.settings,
-        db.students.length,
-        activeClass.id
+        { fallbackClassId }
       );
-      if (result.studentsToAdd.length === 0) {
-        alert('រកមិនឃើញទិន្នន័យសិស្សនៅក្នុងឯកសារ Excel នេះទេ។');
+      if (result.totalParsedRows === 0) {
+        setImportFeedback('រកមិនឃើញទិន្នន័យសិស្សនៅក្នុងឯកសារ Excel នេះទេ។');
+        return;
+      }
+      if (result.conflicts.length > 0) {
+        setPendingImport(result);
+        return;
+      }
+      if (result.newStudents.length === 0) {
+        setImportFeedback(
+          result.skippedNoClassCount > 0
+            ? 'សូមបំពេញជួរឈរ "ថ្នាក់ទី(បច្ចុប្បន្ន)" ដូចជា 7A, 10C នៅក្នុង Excel ដើម្បីឲ្យប្រព័ន្ធបែងថ្នាក់ និងបង្កើតថ្នាក់ស្វ័យប្រវត្តិ!'
+            : 'មិនមានសិស្សថ្មីត្រូវបន្ថែមទេ។'
+        );
         return;
       }
       if (onBulkImportStudentsAndClasses) {
-        onBulkImportStudentsAndClasses(result.newClassesToCreate, result.studentsToAdd);
+        onBulkImportStudentsAndClasses(result.newClassesToCreate, result.newStudents, []);
       } else {
-        onBulkAddStudents(
-          result.studentsToAdd.map((s) => ({ ...s, classId: activeClass.id }))
-        );
+        onBulkAddStudents(result.newStudents);
       }
-      const summaryLines = result.classSummary
+      const summaryText = result.classSummary
         .map(
           (item) =>
-            `• ${item.className}: ${item.count} នាក់${item.created ? ' (បង្កើតថ្នាក់ថ្មីស្វ័យប្រវត្តិ)' : ''}`
+            `${item.className}: ${item.count} នាក់${item.created ? ' (ថ្នាក់ថ្មី)' : ''}`
         )
-        .join('\n');
-      alert(
-        `បាននាំចូលសិស្សសរុប ${result.studentsToAdd.length} នាក់${
+        .join(' • ');
+      setImportFeedback(
+        `បាននាំចូលសិស្សថ្មី ${result.newStudents.length} នាក់${
           result.newClassesToCreate.length > 0
             ? ` និងបង្កើតថ្នាក់ថ្មី ${result.newClassesToCreate.length} ថ្នាក់ស្វ័យប្រវត្តិ`
             : ''
-        }!\n\n${summaryLines}`
+        } (${summaryText})`
       );
     } catch {
-      alert('មានបញ្ហាក្នុងការអានឯកសារ Excel សូមពិនិត្យទម្រង់គំរូ 28 ជួរ។');
-    } finally {
-      e.target.value = '';
+      setImportFeedback('មានបញ្ហាក្នុងការអានឯកសារ Excel សូមពិនិត្យទម្រង់គំរូ 28 ជួរ។');
     }
   };
 
@@ -370,7 +463,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     if (!viewingStudent || !behForm.title.trim()) return;
     onSaveBehaviorLog({
       id: `beh_${Date.now()}`,
-      classId: activeClass.id,
+      classId: viewingStudent.classId,
       studentId: viewingStudent.id,
       date: new Date().toISOString().slice(0, 10),
       type: behForm.type,
@@ -383,20 +476,22 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
   // Seating chart helpers
   const autoArrangeSeats = () => {
-    const active = classStudents.filter((s) => s.status === 'កំពុងសិក្សា');
-    const rows = Math.max(3, Math.ceil(active.length / activeClass.seatingCols));
+    if (!seatingClass) return;
+    const active = seatingStudents.filter((s) => s.status === 'កំពុងសិក្សា');
+    const cols = seatingClass.seatingCols || 5;
+    const rows = Math.max(3, Math.ceil(active.length / cols));
     const map: Record<string, string> = {};
     active.forEach((stu, idx) => {
-      const r = Math.floor(idx / activeClass.seatingCols);
-      const c = idx % activeClass.seatingCols;
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
       map[`${r}-${c}`] = stu.id;
     });
-    onUpdateClassroom({ ...activeClass, seatingRows: rows, seatingMap: map });
+    onUpdateClassroom({ ...seatingClass, seatingRows: rows, seatingMap: map });
     setSelectedSeatKey(null);
   };
 
   const handleSeatClick = (seatKey: string) => {
-    if (!isHomeroom) return;
+    if (!isHomeroom || !seatingClass) return;
     if (!selectedSeatKey) {
       setSelectedSeatKey(seatKey);
       return;
@@ -405,84 +500,113 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       setSelectedSeatKey(null);
       return;
     }
-    const nextMap = { ...activeClass.seatingMap };
+    const nextMap = { ...seatingClass.seatingMap };
     const firstStu = nextMap[selectedSeatKey];
     const secondStu = nextMap[seatKey];
     if (secondStu) nextMap[selectedSeatKey] = secondStu;
     else delete nextMap[selectedSeatKey];
     if (firstStu) nextMap[seatKey] = firstStu;
     else delete nextMap[seatKey];
-    onUpdateClassroom({ ...activeClass, seatingMap: nextMap });
+    onUpdateClassroom({ ...seatingClass, seatingMap: nextMap });
     setSelectedSeatKey(null);
   };
 
   const assignStudentToSelectedSeat = (studentId: string) => {
-    if (!selectedSeatKey) return;
-    const nextMap = { ...activeClass.seatingMap };
+    if (!selectedSeatKey || !seatingClass) return;
+    const nextMap = { ...seatingClass.seatingMap };
     Object.keys(nextMap).forEach((k) => {
       if (nextMap[k] === studentId) delete nextMap[k];
     });
     if (studentId) nextMap[selectedSeatKey] = studentId;
     else delete nextMap[selectedSeatKey];
-    onUpdateClassroom({ ...activeClass, seatingMap: nextMap });
+    onUpdateClassroom({ ...seatingClass, seatingMap: nextMap });
     setSelectedSeatKey(null);
   };
 
   const studentById = useMemo(
-    () => new Map(classStudents.map((s) => [s.id, s])),
-    [classStudents]
+    () => new Map(seatingStudents.map((s) => [s.id, s])),
+    [seatingStudents]
   );
 
   const viewingInsights = useMemo(() => {
     if (!viewingStudent) return null;
-    const attRecords = db.attendanceRecords.filter((r) => r.classId === activeClass.id);
+    const studentClass = classMap.get(viewingStudent.classId);
+    const sameClassStudents = db.students.filter((s) => s.classId === viewingStudent.classId);
+    const attRecords = db.attendanceRecords.filter((r) => r.classId === viewingStudent.classId);
     const attCounts = { present: 0, permission: 0, absent: 0, late: 0 };
     attRecords.forEach((r) => {
       const st = r.entries[viewingStudent.id]?.status || 'present';
       attCounts[st] += 1;
     });
 
-    const periodScores = isPresident
-      ? []
-      : (SCORE_PERIODS.map((p) => {
-          const sheet = db.scoreSheets.find(
-            (s) => s.classId === activeClass.id && s.periodId === p.id
-          );
-          if (!sheet) return null;
-          const calc = calculatePeriodResults(activeClass, classStudents, sheet);
-          const row = calc.results.find((r) => r.student.id === viewingStudent.id);
-          if (!row || !row.hasAnyScore) return null;
-          return { period: p, row, scaleMax: calc.stats.scaleMax };
-        }).filter(Boolean) as Array<{
-          period: (typeof SCORE_PERIODS)[number];
-          row: ReturnType<typeof calculatePeriodResults>['results'][number];
-          scaleMax: number;
-        }>);
+    const periodScores =
+      isPresident || !studentClass
+        ? []
+        : (SCORE_PERIODS.map((p) => {
+            const sheet = db.scoreSheets.find(
+              (s) => s.classId === studentClass.id && s.periodId === p.id
+            );
+            if (!sheet) return null;
+            const calc = calculatePeriodResults(studentClass, sameClassStudents, sheet);
+            const row = calc.results.find((r) => r.student.id === viewingStudent.id);
+            if (!row || !row.hasAnyScore) return null;
+            return { period: p, row, scaleMax: calc.stats.scaleMax };
+          }).filter(Boolean) as Array<{
+            period: (typeof SCORE_PERIODS)[number];
+            row: ReturnType<typeof calculatePeriodResults>['results'][number];
+            scaleMax: number;
+          }>);
 
     const behaviorLogs = db.behaviorLogs
       .filter((b) => b.studentId === viewingStudent.id)
       .sort((a, b) => b.date.localeCompare(a.date));
 
     return { attCounts, periodScores, behaviorLogs };
-  }, [viewingStudent, db, activeClass, classStudents, isPresident]);
+  }, [viewingStudent, db, classMap, isPresident]);
 
   const activeCount = classStudents.filter((s) => s.status === 'កំពុងសិក្សា').length;
   const activeFemaleCount = classStudents.filter(
     (s) => s.status === 'កំពុងសិក្សា' && s.gender === 'ស្រី'
   ).length;
 
+  const currentScopeLabel =
+    effectiveScopeClassId === 'all'
+      ? isAdmin
+        ? 'គ្រប់ថ្នាក់ក្នុងសាលា'
+        : 'គ្រប់ថ្នាក់របស់ខ្ញុំ'
+      : classMap.get(effectiveScopeClassId)?.name || activeClass?.name || 'ថ្នាក់រៀន';
+
   return (
     <div className="space-y-4">
-      {/* Header & Mobile Action Row */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between no-print">
+      {importFeedback && (
+        <div className="flex items-start justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900 shadow-xs no-print">
+          <div className="flex items-start gap-2 min-w-0">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+            <span className="break-words">{importFeedback}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setImportFeedback('')}
+            className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100 shrink-0"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Header & Action Row */}
+      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between no-print">
         <div>
           <h1 className="font-moul text-base sm:text-lg text-slate-900">
-            បញ្ជីសិស្ស និងប្លង់តុ ({activeClass.name})
+            បញ្ជីសិស្ស និងប្លង់តុ ({currentScopeLabel})
           </h1>
           <p className="text-xs text-slate-500">
             កំពុងសិក្សា <strong className="text-slate-800">{activeCount} នាក់</strong> (ស្រី{' '}
             <strong className="text-pink-600">{activeFemaleCount}</strong>) • ផ្ទេរ/ឈប់{' '}
             <strong>{classStudents.length - activeCount}</strong>
+            {effectiveScopeClassId === 'all' && allowedClasses.length > 0 && (
+              <> • សរុប {allowedClasses.length} ថ្នាក់</>
+            )}
           </p>
         </div>
 
@@ -510,7 +634,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <>
               <button
                 onClick={openCreateStudent}
-                className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm active:scale-95 transition"
+                className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm active:scale-95 transition hover:bg-indigo-700"
               >
                 <UserPlus className="h-4 w-4" /> បន្ថែមសិស្ស
               </button>
@@ -523,21 +647,22 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               />
               <button
                 onClick={() => excelInputRef.current?.click()}
-                className="inline-flex items-center gap-1 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700"
-                title="បញ្ចូល Excel (បែងថ្នាក់ & បង្កើតថ្នាក់ស្វ័យប្រវត្តិ)"
+                className="inline-flex items-center gap-1.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-extrabold text-emerald-800 hover:bg-emerald-100 transition"
+                title="បញ្ចូលសិស្សរួមពី Excel (បែងថ្នាក់ & ផ្ទៀងផ្ទាត់អត្តលេខស្ទួន)"
               >
-                <Upload className="h-3.5 w-3.5" /> បន្ថែមសិស្ស Excel
+                <Upload className="h-3.5 w-3.5" />{' '}
+                {isAdmin ? 'Import សិស្សរួម (Excel)' : 'បន្ថែមសិស្ស Excel'}
               </button>
               <button
-                onClick={() => downloadStudentExcelTemplate(activeClass.name)}
-                className="inline-flex items-center gap-1 rounded-2xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600"
+                onClick={() => downloadStudentExcelTemplate(currentScopeLabel)}
+                className="inline-flex items-center gap-1 rounded-2xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 transition"
                 title="ទាញយកគំរូ Excel 28 Fields"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" /> គំរូ 28
               </button>
               <button
-                onClick={() => exportStudentsToExcel(filteredStudents, db.classes, activeClass.name)}
-                className="inline-flex items-center gap-1 rounded-2xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700"
+                onClick={() => exportStudentsToExcel(filteredStudents, db.classes, currentScopeLabel)}
+                className="inline-flex items-center gap-1 rounded-2xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 transition"
                 title="នាំចេញបញ្ជីសិស្ស Excel"
               >
                 <Download className="h-3.5 w-3.5" /> Export
@@ -546,6 +671,41 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Role-Based Class Filter Pills (Admin = All Classes / Per Class; Teacher = Own Classes; Class Leader = Hidden/Locked) */}
+      {!isPresident && allowedClasses.length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 no-print">
+          <button
+            type="button"
+            onClick={() => setSelectedScopeClassId('all')}
+            className={`rounded-xl px-3 py-1.5 text-xs font-extrabold whitespace-nowrap transition shrink-0 ${
+              effectiveScopeClassId === 'all'
+                ? 'bg-indigo-700 text-white shadow-xs'
+                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {isAdmin ? 'គ្រប់ថ្នាក់ទាំងអស់' : 'គ្រប់ថ្នាក់របស់ខ្ញុំ'} ({scopedAllStudents.length})
+          </button>
+          {allowedClasses.map((cls) => {
+            const cnt = scopedAllStudents.filter((s) => s.classId === cls.id).length;
+            const active = effectiveScopeClassId === cls.id;
+            return (
+              <button
+                key={cls.id}
+                type="button"
+                onClick={() => setSelectedScopeClassId(cls.id)}
+                className={`rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap transition shrink-0 ${
+                  active
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-indigo-50'
+                }`}
+              >
+                {cls.name} <span className="opacity-75">({cnt})</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* ==================== DIRECTORY SUB-TAB ==================== */}
       {subTab === 'directory' && (
@@ -615,17 +775,17 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             </div>
           </div>
 
-          {/* Cards View (Mobile Default) */}
+          {/* Empty State / Cards / PC Table */}
           {filteredStudents.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-2.5">
               <p className="text-sm font-bold text-slate-700">
                 {classStudents.length === 0
-                  ? `មិនទាន់មានសិស្សនៅក្នុង ${activeClass.name} ទេ`
+                  ? `មិនទាន់មានសិស្សនៅក្នុង ${currentScopeLabel} ទេ`
                   : 'រកមិនឃើញសិស្សដែលត្រូវនឹងការស្វែងរកទេ'}
               </p>
               <p className="text-xs text-slate-500">
                 {classStudents.length === 0 && isHomeroom
-                  ? 'ចុច «បន្ថែមសិស្ស» ឬ Import តាម «Excel» ដើម្បីបញ្ចូលបញ្ជីសិស្សពិត។'
+                  ? 'ចុច «បន្ថែមសិស្ស» ឬ Import Excel ដើម្បីបញ្ចូលសិស្ស និងបង្កើតថ្នាក់ស្វ័យប្រវត្តិ។'
                   : 'សូមសាកល្បងផ្លាស់ប្ដូរពាក្យស្វែងរក ឬតម្រងខាងលើ។'}
               </p>
             </div>
@@ -633,6 +793,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
               {filteredStudents.map((stu, idx) => {
                 const age = calculateAgeFromDob(stu.dob);
+                const stuClassName = classMap.get(stu.classId)?.name || '—';
                 return (
                   <div
                     key={stu.id}
@@ -650,11 +811,16 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1">
-                          <span className="text-[10px] font-bold text-slate-400">
-                            #{idx + 1} • {stu.studentCode}
-                          </span>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="rounded-md bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-800 shrink-0">
+                              {stuClassName}
+                            </span>
+                            <span className="text-[10px] font-bold text-slate-400 truncate">
+                              #{idx + 1} • {stu.studentCode}
+                            </span>
+                          </div>
                           <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0 ${
                               stu.status === 'កំពុងសិក្សា'
                                 ? 'bg-emerald-50 text-emerald-700'
                                 : 'bg-rose-100 text-rose-700'
@@ -723,76 +889,156 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               })}
             </div>
           ) : (
-            /* Table View (Desktop) */
-            <div className="rounded-2xl border border-slate-200 bg-white overflow-x-auto shadow-xs">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                    <th className="p-2.5 text-center">ល.រ</th>
-                    <th className="p-2.5 text-left">អត្តលេខ</th>
-                    <th className="p-2.5 text-left">គោត្តនាម-នាម</th>
-                    <th className="p-2.5 text-center">ភេទ</th>
-                    <th className="p-2.5 text-left">ថ្ងៃកំណើត</th>
-                    {!isPresident && <th className="p-2.5 text-left">ស្ថានភាពសង្គម</th>}
-                    {!isPresident && <th className="p-2.5 text-left">ទូរស័ព្ទអាណាព្យាបាល</th>}
-                    <th className="p-2.5 text-center">សកម្មភាព</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredStudents.map((stu, idx) => (
-                    <tr key={stu.id} className="hover:bg-slate-50/70">
-                      <td className="p-2.5 text-center text-slate-500">{idx + 1}</td>
-                      <td className="p-2.5 font-mono text-[11px]">{stu.studentCode}</td>
-                      <td className="p-2.5 font-bold text-slate-900">{stu.fullNameKh}</td>
-                      <td className="p-2.5 text-center">{stu.gender}</td>
-                      <td className="p-2.5">{formatIsoDobToDmy(stu.dob) || '—'}</td>
-                      {!isPresident && <td className="p-2.5">{stu.socialStatus || 'ធម្មតា'}</td>}
-                      {!isPresident && (
-                        <td className="p-2.5">{getStudentPrimaryContactPhone(stu) || '—'}</td>
-                      )}
-                      <td className="p-2.5 text-center">
-                        <div className="inline-flex gap-1">
-                          <button
-                            onClick={() => startViewStudent(stu)}
-                            className="rounded-lg bg-slate-100 px-2 py-1 font-bold text-slate-700"
-                          >
-                            មើល
-                          </button>
-                          {isHomeroom && (
-                            <button
-                              onClick={() => startEditStudent(stu)}
-                              className="rounded-lg bg-indigo-50 px-2 py-1 font-bold text-indigo-700"
-                            >
-                              កែ
-                            </button>
-                          )}
-                        </div>
-                      </td>
+            /* Table View (PC Ergonomic Sticky Header Table) */
+            <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+              <div className="overflow-auto max-h-[68vh]">
+                <table className="w-full text-xs border-collapse">
+                  <thead className="sticky top-0 z-10 bg-slate-100/95 backdrop-blur-xs border-b border-slate-200 text-slate-700">
+                    <tr>
+                      <th className="p-2.5 text-center w-12">ល.រ</th>
+                      <th className="p-2.5 text-center w-20">ថ្នាក់ទី</th>
+                      <th className="p-2.5 text-left">អត្តលេខ</th>
+                      <th className="p-2.5 text-left min-w-[190px]">គោត្តនាម និងនាម</th>
+                      <th className="p-2.5 text-center w-16">ភេទ</th>
+                      <th className="p-2.5 text-left whitespace-nowrap">ថ្ងៃកំណើត</th>
+                      {!isPresident && <th className="p-2.5 text-left min-w-[160px]">មកពីថ្នាក់ / សាលា</th>}
+                      {!isPresident && <th className="p-2.5 text-left whitespace-nowrap">ទូរស័ព្ទទំនាក់ទំនង</th>}
+                      <th className="p-2.5 text-left">តួនាទី</th>
+                      <th className="p-2.5 text-center w-36">សកម្មភាព</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredStudents.map((stu, idx) => {
+                      const clsName = classMap.get(stu.classId)?.name || '—';
+                      return (
+                        <tr
+                          key={stu.id}
+                          className={`hover:bg-indigo-50/40 transition ${
+                            stu.status !== 'កំពុងសិក្សា' ? 'bg-rose-50/30' : ''
+                          }`}
+                        >
+                          <td className="p-2.5 text-center text-slate-500 font-semibold">
+                            {idx + 1}
+                          </td>
+                          <td className="p-2.5 text-center">
+                            <span className="inline-block rounded-lg bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[11px] font-extrabold text-indigo-800 whitespace-nowrap">
+                              {clsName}
+                            </span>
+                          </td>
+                          <td className="p-2.5 font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                            {stu.studentCode}
+                          </td>
+                          <td className="p-2.5">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <img
+                                src={stu.photoUrl}
+                                alt={stu.fullNameKh}
+                                className="h-7 w-7 rounded-lg object-cover border border-slate-200 shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <p className="font-extrabold text-slate-900 truncate">
+                                  {stu.fullNameKh}
+                                </p>
+                                {stu.status !== 'កំពុងសិក្សា' && (
+                                  <span className="text-[10px] font-bold text-rose-600">
+                                    {stu.status}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="p-2.5 text-center">
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
+                                stu.gender === 'ស្រី'
+                                  ? 'bg-pink-50 text-pink-700'
+                                  : 'bg-sky-50 text-sky-700'
+                              }`}
+                            >
+                              {stu.gender}
+                            </span>
+                          </td>
+                          <td className="p-2.5 whitespace-nowrap">
+                            {formatIsoDobToDmy(stu.dob) || '—'}
+                          </td>
+                          {!isPresident && (
+                            <td className="p-2.5 text-slate-600 max-w-[200px] truncate">
+                              {stu.previousGrade ? `${stu.previousGrade} ` : ''}
+                              {stu.previousSchool ? `(${stu.previousSchool})` : stu.previousGrade ? '' : '—'}
+                            </td>
+                          )}
+                          {!isPresident && (
+                            <td className="p-2.5 font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                              {getStudentPrimaryContactPhone(stu) || '—'}
+                            </td>
+                          )}
+                          <td className="p-2.5 whitespace-nowrap text-slate-600">{stu.role}</td>
+                          <td className="p-2.5 text-center">
+                            <div className="inline-flex gap-1">
+                              <button
+                                type="button"
+                                onClick={() => startViewStudent(stu)}
+                                className="rounded-lg bg-slate-100 px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-200"
+                              >
+                                មើល
+                              </button>
+                              {isHomeroom && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditStudent(stu)}
+                                    className="rounded-lg bg-indigo-50 px-2.5 py-1 font-bold text-indigo-700 hover:bg-indigo-100"
+                                  >
+                                    កែ
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (window.confirm(`លុបសិស្ស "${stu.fullNameKh}" មែនទេ?`)) {
+                                        onDeleteStudent(stu.id);
+                                      }
+                                    }}
+                                    className="rounded-lg bg-rose-50 px-2 py-1 font-bold text-rose-600 hover:bg-rose-100"
+                                    title="លុប"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </div>
       )}
 
       {/* ==================== SEATING CHART SUB-TAB ==================== */}
-      {subTab === 'seating' && (
+      {subTab === 'seating' && !seatingClass && (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm font-bold text-slate-600">
+          មិនទាន់មានថ្នាក់រៀនសម្រាប់រៀបប្លង់តុនៅឡើយទេ។
+        </div>
+      )}
+      {subTab === 'seating' && seatingClass && (
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-4 print-area">
           <div className="print-only hidden">
             <OfficialSchoolHeader
               settings={db.settings}
-              title={`ប្លង់តុអង្គុយសិស្ស ${activeClass.name}`}
-              subtitle={`បន្ទប់ ${activeClass.roomNumber} • ឆ្នាំសិក្សា ${activeClass.academicYear}`}
+              title={`ប្លង់តុអង្គុយសិស្ស ${seatingClass.name}`}
+              subtitle={`បន្ទប់ ${seatingClass.roomNumber} • ឆ្នាំសិក្សា ${seatingClass.academicYear}`}
             />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 no-print">
             <p className="text-xs font-bold text-slate-600">
               {isHomeroom
-                ? 'ចុចលើតុ ២ ដើម្បីប្ដូរកន្លែងសិស្សគ្នា ឬចុច «រៀបស្វ័យប្រវត្តិ»'
-                : 'ប្លង់តុអង្គុយក្នុងថ្នាក់'}
+                ? `ប្លង់តុថ្នាក់ ${seatingClass.name}៖ ចុចលើតុ ២ ដើម្បីប្ដូរកន្លែងសិស្ស ឬចុច «រៀបស្វ័យប្រវត្តិ»`
+                : `ប្លង់តុអង្គុយក្នុងថ្នាក់ ${seatingClass.name}`}
             </p>
             <div className="flex items-center gap-2">
               {isHomeroom && (
@@ -820,7 +1066,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <div className="flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-xs no-print">
               <span className="font-bold text-amber-900">ជ្រើសសិស្សដាក់តុនេះ៖</span>
               <AppSelect
-                value={activeClass.seatingMap[selectedSeatKey] || ''}
+                value={seatingClass.seatingMap[selectedSeatKey] || ''}
                 onChange={(val) => assignStudentToSelectedSeat(val)}
                 title="ជ្រើសសិស្សដាក់តុ"
                 placeholder="— ទុកតុទំនេរ —"
@@ -828,7 +1074,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 allowClear
                 options={[
                   { value: '', label: '— ទុកតុទំនេរ —' },
-                  ...classStudents
+                  ...seatingStudents
                     .filter((s) => s.status === 'កំពុងសិក្សា')
                     .map((s) => ({ value: s.id, label: s.fullNameKh, subLabel: s.studentCode })),
                 ]}
@@ -847,13 +1093,13 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <div
               className="grid gap-2 min-w-[460px]"
               style={{
-                gridTemplateColumns: `repeat(${activeClass.seatingCols || 4}, minmax(0, 1fr))`,
+                gridTemplateColumns: `repeat(${seatingClass.seatingCols || 4}, minmax(0, 1fr))`,
               }}
             >
-              {Array.from({ length: activeClass.seatingRows || 4 }).map((_, r) =>
-                Array.from({ length: activeClass.seatingCols || 4 }).map((__, c) => {
+              {Array.from({ length: seatingClass.seatingRows || 4 }).map((_, r) =>
+                Array.from({ length: seatingClass.seatingCols || 4 }).map((__, c) => {
                   const key = `${r}-${c}`;
-                  const stuId = activeClass.seatingMap[key];
+                  const stuId = seatingClass.seatingMap[key];
                   const stu = stuId ? studentById.get(stuId) : null;
                   const isSel = selectedSeatKey === key;
                   return (
@@ -990,7 +1236,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </div>
 
                 <p>
-                  <strong>ថ្នាក់ទី(បច្ចុប្បន្ន)៖</strong> {activeClass.name}
+                  <strong>ថ្នាក់ទី(បច្ចុប្បន្ន)៖</strong>{' '}
+                  {classMap.get(viewingStudent.classId)?.name || activeClass?.name || '—'}
                   {viewingStudent.previousGrade ? ` • មកពីថ្នាក់៖ ${viewingStudent.previousGrade}` : ''}
                   {viewingStudent.previousSchool ? ` • មកពីសាលា៖ ${viewingStudent.previousSchool}` : ''}
                   {viewingStudent.enrollmentType ? ` (${viewingStudent.enrollmentType})` : ''}
@@ -1246,7 +1493,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <div className="shrink-0 flex items-center justify-between border-b border-slate-100 px-4 py-3.5 sm:px-5">
               <div className="min-w-0">
                 <h3 className="text-sm font-extrabold text-slate-900 truncate">
-                  ព័ត៌មានសិស្សវិទ្យាល័យ ({activeClass.name})
+                  ព័ត៌មានសិស្សវិទ្យាល័យ ({classMap.get(editingStudent.classId)?.name || currentScopeLabel})
                 </h3>
                 <p className="text-[11px] text-slate-500 truncate">
                   បំពេញព័ត៌មានសិស្ស ប្រភព ទីកន្លែងកំណើត អាសយដ្ឋាន និងឪពុកម្ដាយ
@@ -1898,6 +2145,21 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           </form>
         </div>
       )}
+
+      <StudentImportConflictModal
+        open={Boolean(pendingImport)}
+        analysis={pendingImport}
+        onClose={() => setPendingImport(null)}
+        onConfirmApply={({ newClassesToCreate, studentsToAdd, studentsToUpdate, summaryText }) => {
+          if (onBulkImportStudentsAndClasses) {
+            onBulkImportStudentsAndClasses(newClassesToCreate, studentsToAdd, studentsToUpdate);
+          } else {
+            onBulkAddStudents(studentsToAdd);
+          }
+          setPendingImport(null);
+          setImportFeedback(summaryText);
+        }}
+      />
     </div>
   );
 };

@@ -54,9 +54,11 @@ import {
 import { normalizeDatabase } from '../utils/seedData';
 import { processAndUploadImage } from '../utils/imageHelper';
 import {
+  AnalyzedStudentImport,
+  analyzeSchoolStudentExcelImport,
   downloadStudentExcelTemplate,
-  parseSchoolStudentsAndClassesFromExcel,
 } from '../utils/excelHelper';
+import { StudentImportConflictModal } from './StudentImportConflictModal';
 import { AppSelect } from './ui/SystemControls';
 
 interface SettingsViewProps {
@@ -70,7 +72,11 @@ interface SettingsViewProps {
     setAsActive?: boolean,
     teacherRole?: 'homeroom' | 'teaching'
   ) => void;
-  onBulkImportStudentsAndClasses?: (newClasses: Classroom[], newStudents: Student[]) => void;
+  onBulkImportStudentsAndClasses?: (
+    newClasses: Classroom[],
+    newStudents: Student[],
+    updatedStudents?: Student[]
+  ) => void;
   onDeleteClassroom: (classId: string) => void;
   onSelectActiveClass: (classId: string) => void;
   onAppointClassLeader: (
@@ -216,6 +222,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [editingTeacher, setEditingTeacher] = useState<TeacherAccount | null>(null);
   const [teacherPhotoUploading, setTeacherPhotoUploading] = useState(false);
+  const [pendingStudentImport, setPendingStudentImport] = useState<AnalyzedStudentImport | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const bulkStudentImportRef = useRef<HTMLInputElement>(null);
 
@@ -224,22 +231,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     e.target.value = '';
     if (!file) return;
     try {
-      const result = await parseSchoolStudentsAndClassesFromExcel(
+      const result = await analyzeSchoolStudentExcelImport(
         file,
         db.classes,
-        db.settings,
-        db.students.length
+        db.students,
+        db.settings
       );
-      if (result.studentsToAdd.length === 0) {
+      if (result.totalParsedRows === 0) {
+        triggerToast('រកមិនឃើញទិន្នន័យសិស្សនៅក្នុងឯកសារ Excel នេះទេ។');
+        return;
+      }
+      if (result.conflicts.length > 0) {
+        setPendingStudentImport(result);
+        return;
+      }
+      if (result.newStudents.length === 0) {
         triggerToast(
           result.skippedNoClassCount > 0
             ? 'សូមបំពេញជួរឈរ "ថ្នាក់ទី(បច្ចុប្បន្ន)" ដូចជា 7A, 10C ដើម្បីបង្កើតថ្នាក់ស្វ័យប្រវត្តិ!'
-            : 'រកមិនឃើញទិន្នន័យសិស្សនៅក្នុងឯកសារ Excel នេះទេ។'
+            : 'មិនមានសិស្សថ្មីត្រូវបន្ថែមទេ។'
         );
         return;
       }
       if (onBulkImportStudentsAndClasses) {
-        onBulkImportStudentsAndClasses(result.newClassesToCreate, result.studentsToAdd);
+        onBulkImportStudentsAndClasses(result.newClassesToCreate, result.newStudents, []);
       } else {
         result.newClassesToCreate.forEach((cls) => onSaveClassroom(cls, false));
       }
@@ -247,7 +262,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         .map((c) => `${c.className} (${c.count}${c.created ? ' ★ថ្មី' : ''})`)
         .join(', ');
       triggerToast(
-        `នាំចូលសិស្ស ${result.studentsToAdd.length} នាក់ (${result.newClassesToCreate.length} ថ្នាក់ថ្មី)៖ ${breakdown}`
+        `នាំចូលសិស្ស ${result.newStudents.length} នាក់ (${result.newClassesToCreate.length} ថ្នាក់ថ្មី)៖ ${breakdown}`
       );
     } catch (err) {
       console.error('School bulk student import failed:', err);
@@ -2769,6 +2784,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </form>
         </div>
       )}
+
+      <StudentImportConflictModal
+        open={Boolean(pendingStudentImport)}
+        analysis={pendingStudentImport}
+        onClose={() => setPendingStudentImport(null)}
+        onConfirmApply={({ newClassesToCreate, studentsToAdd, studentsToUpdate, summaryText }) => {
+          if (onBulkImportStudentsAndClasses) {
+            onBulkImportStudentsAndClasses(newClassesToCreate, studentsToAdd, studentsToUpdate);
+          } else {
+            newClassesToCreate.forEach((cls) => onSaveClassroom(cls, false));
+          }
+          setPendingStudentImport(null);
+          triggerToast(summaryText);
+        }}
+      />
     </div>
   );
 };

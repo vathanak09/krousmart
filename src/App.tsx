@@ -980,12 +980,18 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleBulkImportStudentsAndClasses = (
     newClasses: Classroom[],
-    newStudents: Student[]
+    newStudents: Student[],
+    updatedStudents: Student[] = []
   ) => {
     const newClassIds = newClasses.map((c) => c.id);
+    const updatedClassIds = updatedStudents.map((s) => s.classId);
+    const updatedById = new Map(updatedStudents.map((s) => [s.id, s]));
+
     setDb((prev) => {
       if (!prev) return prev;
-      const mergedClasses = [...prev.classes, ...newClasses];
+      const existingClassIdSet = new Set(prev.classes.map((c) => c.id));
+      const uniqueNewClasses = newClasses.filter((c) => !existingClassIdSet.has(c.id));
+      const mergedClasses = [...prev.classes, ...uniqueNewClasses];
       const mergedTeachers =
         session.role === 'teacher' && newClassIds.length > 0
           ? prev.teachers.map((t) => {
@@ -1000,18 +1006,24 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               };
             })
           : prev.teachers;
+      const mergedStudents = [
+        ...prev.students.map((s) => updatedById.get(s.id) || s),
+        ...newStudents,
+      ];
       return {
         ...prev,
         classes: mergedClasses,
         teachers: mergedTeachers,
-        students: [...prev.students, ...newStudents],
-        activeClassId: prev.activeClassId || newClasses[0]?.id || '',
+        students: mergedStudents,
+        activeClassId: prev.activeClassId || uniqueNewClasses[0]?.id || '',
       };
     });
-    if (session.role === 'teacher' && newClassIds.length > 0) {
+    if (session.role === 'teacher' && (newClassIds.length > 0 || updatedClassIds.length > 0)) {
       setSession((prev) => ({
         ...prev,
-        assignedClassIds: Array.from(new Set([...prev.assignedClassIds, ...newClassIds])),
+        assignedClassIds: Array.from(
+          new Set([...prev.assignedClassIds, ...newClassIds, ...updatedClassIds])
+        ),
       }));
     }
   };
@@ -1305,7 +1317,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   return (
     <div className="min-h-screen flex bg-slate-50">
       {/* ==================== DESKTOP LEFT SIDEBAR ==================== */}
-      <aside className="hidden lg:flex lg:w-72 flex-col border-r border-slate-200 bg-white no-print shrink-0">
+      <aside className="hidden lg:flex lg:sticky lg:top-0 lg:h-screen lg:w-72 flex-col border-r border-slate-200 bg-white no-print shrink-0">
         <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-4">
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-900 to-blue-700 text-amber-300 shadow-sm">
             <GraduationCap className="h-6 w-6" />
@@ -1585,6 +1597,68 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             </div>
           )}
 
+          {/* Desktop Top Workspace Bar (PC Ergonomics) */}
+          <header className="hidden lg:flex items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-7 py-2.5 backdrop-blur-md">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2 text-indigo-950 font-extrabold text-sm min-w-0">
+                {desktopNavItems.find((i) => i.id === activeTab)?.icon}
+                <span className="truncate">
+                  {desktopNavItems.find((i) => i.id === activeTab)?.label || 'Krou.Smart'}
+                </span>
+              </div>
+              <span className="text-slate-300">|</span>
+              <span className="text-xs font-semibold text-slate-500 truncate">
+                {db.classes.length} ថ្នាក់ •{' '}
+                {db.students.filter((s) => s.status === 'កំពុងសិក្សា').length} សិស្ស
+              </span>
+              {activeClass && (
+                <span className="rounded-lg bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[11px] font-extrabold text-indigo-800 shrink-0">
+                  កំពុងជ្រើស៖ {activeClass.name}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {isSupabaseConfigured && isManager && (
+                <button
+                  type="button"
+                  onClick={() => setCloudModalOpen(true)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                    saveStatus === 'error' || cloudSyncError
+                      ? 'border-rose-300 bg-rose-50 text-rose-700'
+                      : saveStatus === 'saving' || cloudSyncing
+                      ? 'border-amber-200 bg-amber-50 text-amber-800'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  }`}
+                >
+                  {saveStatus === 'saving' || cloudSyncing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : saveStatus === 'error' || cloudSyncError ? (
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {saveStatus === 'error' || cloudSyncError
+                      ? 'ពិនិត្យ Cloud'
+                      : saveStatus === 'saving' || cloudSyncing
+                      ? 'កំពុងរក្សាទុក...'
+                      : 'រក្សាទុក Cloud រួច'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setRoleModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold transition hover:brightness-95 ${roleBadgeInfo.cls}`}
+              >
+                {roleBadgeInfo.icon}
+                <span>{session.displayName}</span>
+                <span className="underline ml-1 text-[10px]">ប្ដូរ</span>
+              </button>
+            </div>
+          </header>
+
           {/* Mobile Top App Bar */}
           <header className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur-md lg:hidden">
             <div className="flex items-center gap-2 min-w-0">
@@ -1655,7 +1729,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           </header>
         </div>
 
-        <main className="flex-1 p-3.5 sm:p-5 lg:p-7 pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1380px] w-full mx-auto">
+        <main className="flex-1 p-3.5 sm:p-5 lg:px-8 lg:py-6 pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1520px] w-full mx-auto">
           {cloudSyncError && (
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900 shadow-xs no-print">
               <div className="flex items-start gap-2 min-w-0">
@@ -1678,7 +1752,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               </button>
             </div>
           )}
-          {!activeClass && activeTab !== 'settings' ? (
+          {!activeClass && activeTab !== 'settings' && !(session.role === 'admin' && activeTab === 'students') ? (
             <div className="mx-auto max-w-2xl rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm text-center space-y-4 my-4">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
                 <FolderPlus className="h-7 w-7" />
@@ -1705,6 +1779,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                       <Settings className="h-4 w-4" />
                       បើក Setting ដើម្បីបង្កើតថ្នាក់ & សាលា
                     </button>
+                    {session.role === 'admin' && (
+                      <button
+                        type="button"
+                        onClick={() => navigateToTab('students')}
+                        className="inline-flex items-center gap-2 rounded-2xl border border-indigo-200 bg-indigo-50 px-5 py-3 text-xs sm:text-sm font-extrabold text-indigo-800 hover:bg-indigo-100 transition"
+                      >
+                        <Users className="h-4 w-4" />
+                        បើកទំព័រសិស្ស / Import Excel រួម
+                      </button>
+                    )}
                     {isSupabaseConfigured && (
                       <button
                         type="button"
@@ -1759,7 +1843,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 />
               )}
 
-              {activeTab === 'students' && activeClass && (
+              {activeTab === 'students' && (activeClass || session.role === 'admin') && (
                 <StudentsView
                   db={db}
                   activeClass={activeClass}

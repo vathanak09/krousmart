@@ -47,6 +47,7 @@ interface DashboardViewProps {
   onNavigate: (tab: ActiveTab) => void;
   onSelectClass?: (classId: string) => void;
   onOpenReport?: (reportKey: string) => void;
+  onOpenTimetable?: (subTab?: 'logs' | 'timetable') => void;
   onActAsTeacher?: (teacher: TeacherAccount) => void;
   onActAsClassLeader?: (leader: ClassAccessAccount) => void;
 }
@@ -58,6 +59,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onSelectClass,
   onOpenReport,
+  onOpenTimetable,
   onActAsTeacher,
   onActAsClassLeader,
 }) => {
@@ -260,25 +262,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Today's Schedule */}
-        {todaySlots.length > 0 && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
               <Clock className="h-4 w-4 text-indigo-600" />
-              កាលវិភាគថ្ងៃនេះ ({DAYS_OF_WEEK_KH.find((d) => d.id === khDay)?.label})
+              កាលវិភាគសិស្សថ្ងៃនេះ ({DAYS_OF_WEEK_KH.find((d) => d.id === khDay)?.label || 'ថ្ងៃអាទិត្យ'})
             </h3>
-            {todaySlots.map((slot) => (
+            <button
+              type="button"
+              onClick={() => (onOpenTimetable ? onOpenTimetable('timetable') : onNavigate('teaching'))}
+              className="text-xs font-bold text-indigo-600 shrink-0"
+            >
+              តារាងកាលវិភាគពេញ →
+            </button>
+          </div>
+          {todaySlots.length === 0 ? (
+            <p className="text-xs text-slate-500">មិនមានម៉ោងសិក្សាក្នុងកាលវិភាគសម្រាប់ថ្ងៃនេះទេ។</p>
+          ) : (
+            todaySlots.map((slot) => (
               <div
                 key={slot.id}
                 className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs"
               >
                 <span className="font-bold text-slate-800">
-                  ម៉ោង {slot.periodIndex} • {subjectMap.get(slot.subjectId)?.name}
+                  ម៉ោង {slot.periodIndex} • {subjectMap.get(slot.subjectId)?.shortName || subjectMap.get(slot.subjectId)?.name}
                 </span>
                 <span className="text-[11px] font-semibold text-indigo-700">{slot.timeLabel}</span>
               </div>
-            ))}
-          </div>
-        )}
+            ))
+          )}
+        </div>
       </div>
     );
   }
@@ -623,7 +636,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-400 mb-3">
           ការងារសំខាន់ៗប្រចាំខែ
         </h3>
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
           {[
             {
               label: 'វត្តមានសិស្ស',
@@ -659,10 +672,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick: () => (onOpenReport ? onOpenReport('year_end') : onNavigate('reports')),
             },
             {
+              label: 'កាលវិភាគសិស្ស',
+              icon: <Clock className="h-5 w-5" />,
+              cls: 'bg-sky-50 text-sky-700 border-sky-100',
+              onClick: () => (onOpenTimetable ? onOpenTimetable('timetable') : onNavigate('teaching')),
+            },
+            {
               label: 'កំណត់ត្រាមេរៀន',
               icon: <BookOpen className="h-5 w-5" />,
               cls: 'bg-teal-50 text-teal-700 border-teal-100',
-              onClick: () => onNavigate('teaching'),
+              onClick: () => (onOpenTimetable ? onOpenTimetable('logs') : onNavigate('teaching')),
             },
           ].map((item) => (
             <button

@@ -39,6 +39,8 @@ interface TeachingAndAttendanceViewProps {
   activeClass: Classroom;
   session: ActiveSession;
   initialViewRequest?: TimetableViewRequest | null;
+  onSelectClass?: (classId: string) => void;
+  onOpenSubjectSettings?: (classId: string) => void;
   onSaveTeachingLog: (log: TeachingLog) => void;
   onDeleteTeachingLog: (logId: string) => void;
   onUpdateClassroom: (classroom: Classroom) => void;
@@ -72,6 +74,8 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
   activeClass,
   session,
   initialViewRequest,
+  onSelectClass,
+  onOpenSubjectSettings,
   onSaveTeachingLog,
   onDeleteTeachingLog,
   onUpdateClassroom,
@@ -80,7 +84,7 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
   const isManager = session.role === 'admin' || session.role === 'teacher';
 
   const [subTab, setSubTab] = useState<'logs' | 'timetable'>(
-    initialViewRequest?.subTab || 'logs'
+    initialViewRequest?.subTab || 'timetable'
   );
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [editingLog, setEditingLog] = useState<TeachingLog | null>(null);
@@ -309,17 +313,6 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <button
-            onClick={() => setSubTab('logs')}
-            className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold transition ${
-              subTab === 'logs'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'bg-white border border-slate-200 text-slate-600'
-            }`}
-          >
-            <BookOpen className="h-4 w-4" />
-            កំណត់ត្រាមេរៀន
-          </button>
-          <button
             onClick={() => setSubTab('timetable')}
             className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold transition ${
               subTab === 'timetable'
@@ -329,6 +322,17 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
           >
             <Calendar className="h-4 w-4" />
             កាលវិភាគសប្ដាហ៍
+          </button>
+          <button
+            onClick={() => setSubTab('logs')}
+            className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold transition ${
+              subTab === 'logs'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'bg-white border border-slate-200 text-slate-600'
+            }`}
+          >
+            <BookOpen className="h-4 w-4" />
+            កំណត់ត្រាមេរៀន
           </button>
         </div>
 
@@ -498,7 +502,7 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                     : 'border border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
                 }`}
               >
-                <Calendar className="h-3.5 w-3.5" /> កាលវិភាគថ្នាក់ ({activeClass.name})
+                <Calendar className="h-3.5 w-3.5" /> កាលវិភាគថ្នាក់រៀន ({activeClass.name})
               </button>
               <button
                 type="button"
@@ -512,6 +516,22 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                 <Users className="h-3.5 w-3.5" /> កាលវិភាគគ្រូបង្រៀន
               </button>
             </div>
+
+            {timetableMode === 'classroom' && db.classes.length > 0 && onSelectClass && (
+              <div className="w-full sm:w-56 min-w-0">
+                <AppSelect
+                  value={activeClass.id}
+                  onChange={(val) => onSelectClass(val)}
+                  title="ជ្រើសថ្នាក់រៀន"
+                  options={db.classes.map((c) => ({
+                    value: c.id,
+                    label: `ថ្នាក់ ${c.name}`,
+                    subLabel: `${c.gradeLevel} • ${TRACK_LABEL_MAP[c.track]}`,
+                  }))}
+                  className="w-full rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs font-bold text-indigo-950"
+                />
+              </div>
+            )}
 
             {timetableMode === 'teacher' && (
               <div className="w-full sm:w-64 min-w-0">
@@ -551,11 +571,16 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
             <div className="print-area rounded-2xl border border-slate-200 bg-white p-3 sm:p-5 shadow-xs space-y-3">
               {/* Official Header matching Reference Image */}
               <div className="space-y-1.5 text-slate-900">
-                <div className="text-center">
+                <div className="text-center space-y-0.5">
                   <p className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900">
                     {db.settings.schoolName || 'សាលារៀន'}{' '}
                     {activeClass.academicYear || db.settings.academicYear || '2026-2027'}
                   </p>
+                  {timetableMode === 'classroom' && (
+                    <p className="text-xs sm:text-sm font-extrabold text-indigo-900">
+                      កាលវិភាគប្រចាំថ្នាក់រៀន (កាលវិភាគសិស្ស)
+                    </p>
+                  )}
                 </div>
 
                 {timetableMode === 'classroom' ? (
@@ -750,6 +775,36 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                   </tbody>
                 </table>
               </div>
+
+              {timetableMode === 'classroom' && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-slate-700">
+                      កំណត់សម្គាល់អក្សរកាត់មុខវិជ្ជា ({activeClass.name})៖
+                    </span>
+                    {isManager && onOpenSubjectSettings && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSubjectSettings(activeClass.id)}
+                        className="no-print text-[11px] font-extrabold text-emerald-700 hover:underline"
+                      >
+                        កំណត់អក្សរកាត់មុខវិជ្ជា →
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeClass.subjects.map((sub) => (
+                      <span
+                        key={sub.id}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700"
+                      >
+                        <strong className="text-indigo-900">{sub.shortName || sub.name}</strong>
+                        {sub.shortName && sub.shortName !== sub.name ? `= ${sub.name}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <p className="no-print text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
                 <span>

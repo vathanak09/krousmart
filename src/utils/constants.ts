@@ -453,7 +453,7 @@ export interface TimetablePeriodRowDef {
 /**
  * Exact 8 weekly timetable hour rows matching the school schedule table:
  * Morning (ព្រឹក): 7h-8h, 8h-9h, 9h-10h, 10h-11h
- * Afternoon (រសៀល): 1h-2h, 2h-3h, 3h-4h, 5h-6h
+ * Afternoon (រសៀល): 1h-2h, 2h-3h, 3h-4h, 4h-5h
  */
 export const TIMETABLE_PERIOD_ROWS: TimetablePeriodRowDef[] = [
   { periodIndex: 1, timeLabel: '7h-8h', session: 'ព្រឹក', slotId: '7h-8h' },
@@ -463,7 +463,7 @@ export const TIMETABLE_PERIOD_ROWS: TimetablePeriodRowDef[] = [
   { periodIndex: 5, timeLabel: '1h-2h', session: 'រសៀល', slotId: '1h-2h' },
   { periodIndex: 6, timeLabel: '2h-3h', session: 'រសៀល', slotId: '2h-3h' },
   { periodIndex: 7, timeLabel: '3h-4h', session: 'រសៀល', slotId: '3h-4h' },
-  { periodIndex: 8, timeLabel: '5h-6h', session: 'រសៀល', slotId: '5h-6h' },
+  { periodIndex: 8, timeLabel: '4h-5h', session: 'រសៀល', slotId: '4h-5h' },
 ];
 
 export const PERIOD_SLOTS = [
@@ -475,7 +475,7 @@ export const PERIOD_SLOTS = [
   { id: '1h-2h', label: '1h-2h (ម៉ោងទី ១ • រសៀល)', short: '1h-2h' },
   { id: '2h-3h', label: '2h-3h (ម៉ោងទី ២ • រសៀល)', short: '2h-3h' },
   { id: '3h-4h', label: '3h-4h (ម៉ោងទី ៣ • រសៀល)', short: '3h-4h' },
-  { id: '5h-6h', label: '5h-6h (ម៉ោងទី ៤ • រសៀល)', short: '5h-6h' },
+  { id: '4h-5h', label: '4h-5h (ម៉ោងទី ៤ • រសៀល)', short: '4h-5h' },
 ] as const;
 
 /** Maps ISO YYYY-MM-DD date to Khmer timetable day (1=ចន្ទ..6=សៅរ៍, or null for Sunday) */
@@ -495,6 +495,9 @@ export function resolveTimetableRowForSlot(slot: {
   session?: 'ព្រឹក' | 'រសៀល';
 }): TimetablePeriodRowDef {
   const lbl = (slot.timeLabel || '').replace(/\s+/g, '').toLowerCase();
+  if (lbl === '5h-6h' || lbl === '05:00-06:00' || lbl === '04:00-05:00') {
+    return TIMETABLE_PERIOD_ROWS[7];
+  }
   const byLabel = TIMETABLE_PERIOD_ROWS.find(
     (r) => r.timeLabel.replace(/\s+/g, '').toLowerCase() === lbl
   );

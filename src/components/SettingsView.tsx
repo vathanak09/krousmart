@@ -86,11 +86,25 @@ interface SettingsViewProps {
   onOpenCloudModal?: () => void;
   onOpenReports?: () => void;
   onOpenTimetable?: (classId?: string, teacherId?: string) => void;
+  initialSubTabRequest?: SettingsSubTabRequest | null;
   onImportFullBackup: (backup: AppDatabase) => void;
   onClearAllData: () => void;
 }
 
-type SettingSubTab = 'my_classes' | 'account' | 'leaders' | 'teachers' | 'classes' | 'school';
+export type SettingSubTab =
+  | 'my_classes'
+  | 'account'
+  | 'leaders'
+  | 'teachers'
+  | 'classes'
+  | 'subjects'
+  | 'school';
+
+export interface SettingsSubTabRequest {
+  tab: SettingSubTab;
+  classId?: string;
+  key: number;
+}
 
 function generateSixDigitPin(): string {
   return String(Math.floor(100000 + Math.random() * 900000));
@@ -116,6 +130,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenCloudModal,
   onOpenReports,
   onOpenTimetable,
+  initialSubTabRequest,
   onImportFullBackup,
   onClearAllData,
 }) => {
@@ -125,7 +140,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     [db.teachers, session.role, session.accountId]
   );
 
-  const [subTab, setSubTab] = useState<SettingSubTab>(isAdmin ? 'teachers' : 'my_classes');
+  const [subTab, setSubTab] = useState<SettingSubTab>(
+    initialSubTabRequest?.tab || (isAdmin ? 'teachers' : 'my_classes')
+  );
+  useEffect(() => {
+    if (!initialSubTabRequest) return;
+    setSubTab(initialSubTabRequest.tab);
+    if (initialSubTabRequest.classId) {
+      setAbbrClassId(initialSubTabRequest.classId);
+    }
+  }, [initialSubTabRequest?.key, initialSubTabRequest?.tab, initialSubTabRequest?.classId]);
+
   useEffect(() => {
     if (isAdmin && (subTab === 'my_classes' || subTab === 'account')) {
       setSubTab('teachers');
@@ -133,6 +158,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setSubTab('my_classes');
     }
   }, [isAdmin, subTab]);
+
+  const [abbrClassId, setAbbrClassId] = useState<string>(
+    initialSubTabRequest?.classId || activeClass?.id || db.classes[0]?.id || ''
+  );
+  useEffect(() => {
+    if (!abbrClassId && (activeClass?.id || db.classes[0]?.id)) {
+      setAbbrClassId(activeClass?.id || db.classes[0]?.id || '');
+    }
+  }, [activeClass?.id, db.classes, abbrClassId]);
+
+  const abbrTargetClass = useMemo(
+    () => db.classes.find((c) => c.id === abbrClassId) || activeClass || db.classes[0],
+    [db.classes, abbrClassId, activeClass]
+  );
+
+  const [abbrDrafts, setAbbrDrafts] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!abbrTargetClass) {
+      setAbbrDrafts({});
+      return;
+    }
+    const next: Record<string, string> = {};
+    abbrTargetClass.subjects.forEach((s) => {
+      next[s.id] = s.shortName;
+    });
+    setAbbrDrafts(next);
+  }, [abbrTargetClass?.id, abbrTargetClass?.subjects]);
 
   const [settingsForm, setSettingsForm] = useState<SchoolSettings>(db.settings);
   const [teacherProfileForm, setTeacherProfileForm] = useState<TeacherAccount | null>(
@@ -160,6 +212,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const triggerToast = (msg: string) => {
     setToastMsg(msg);
     window.setTimeout(() => setToastMsg(''), 2400);
+  };
+
+  const handleSaveSubjectAbbreviations = (applyAllClasses: boolean) => {
+    if (!abbrTargetClass) return;
+    const updatedSubjects = abbrTargetClass.subjects.map((sub) => ({
+      ...sub,
+      shortName: (abbrDrafts[sub.id] ?? sub.shortName).trim() || sub.name,
+    }));
+
+    if (!applyAllClasses) {
+      onSaveClassroom({ ...abbrTargetClass, subjects: updatedSubjects }, false);
+      triggerToast(`បានរក្សាទុកអក្សរកាត់មុខវិជ្ជាសម្រាប់ថ្នាក់ ${abbrTargetClass.name}!`);
+      return;
+    }
+
+    const byId = new Map(updatedSubjects.map((s) => [s.id, s.shortName]));
+    const byName = new Map(updatedSubjects.map((s) => [s.name.trim(), s.shortName]));
+    db.classes.forEach((cls) => {
+      if (cls.id === abbrTargetClass.id) {
+        onSaveClassroom({ ...cls, subjects: updatedSubjects }, false);
+        return;
+      }
+      const mapped = cls.subjects.map((s) => {
+        const nextShort = byId.get(s.id) || byName.get(s.name.trim());
+        return nextShort ? { ...s, shortName: nextShort } : s;
+      });
+      onSaveClassroom({ ...cls, subjects: mapped }, false);
+    });
+    triggerToast('បានអនុវត្តអក្សរកាត់មុខវិជ្ជាទៅគ្រប់ថ្នាក់រៀនរួចរាល់!');
   };
 
   // Teacher's homeroom vs additional teaching classes
@@ -556,6 +637,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </>
         )}
+
+        <button
+          type="button"
+          onClick={() => setSubTab('subjects')}
+          className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold whitespace-nowrap transition shrink-0 ${
+            subTab === 'subjects'
+              ? 'bg-emerald-600 text-white shadow-sm'
+              : 'bg-white border border-slate-200 text-slate-600'
+          }`}
+        >
+          <BookOpen className="h-4 w-4" />
+          អក្សរកាត់មុខវិជ្ជា
+        </button>
 
         <button
           type="button"
@@ -1528,6 +1622,106 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
+      {/* ==================== TAB: SUBJECT ABBREVIATIONS FOR TIMETABLE & REPORTS ==================== */}
+      {subTab === 'subjects' && (
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-2xl bg-gradient-to-br from-emerald-800 to-teal-800 p-4 text-white shadow-md">
+            <div className="min-w-0">
+              <h2 className="text-sm font-extrabold">
+                កំណត់អក្សរកាត់សម្រាប់មុខវិជ្ជា (ប្រើក្នុងកាលវិភាគសិស្ស & តារាង)
+              </h2>
+              <p className="text-xs text-emerald-100 mt-0.5">
+                កំណត់អក្សរកាត់ខ្លីៗ ឧទាហរណ៍៖ KH, M, P, C, E ឬ ខ្មែរ, គណិត ដើម្បីបង្ហាញស្អាតក្នុងតារាងកាលវិភាគថ្នាក់រៀន។
+              </p>
+            </div>
+            {db.classes.length > 0 && abbrTargetClass && (
+              <div className="w-full sm:w-56 min-w-0 shrink-0">
+                <AppSelect
+                  value={abbrTargetClass.id}
+                  onChange={(val) => setAbbrClassId(val)}
+                  title="ជ្រើសថ្នាក់រៀន"
+                  options={db.classes.map((c) => ({
+                    value: c.id,
+                    label: c.name,
+                    subLabel: `${c.gradeLevel} • ${TRACK_LABEL_MAP[c.track]}`,
+                  }))}
+                  className="w-full rounded-xl border border-emerald-400/50 bg-white px-3 py-2 text-xs font-bold text-slate-900"
+                />
+              </div>
+            )}
+          </div>
+
+          {!abbrTargetClass ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-3">
+              <BookOpen className="h-8 w-8 mx-auto text-slate-300" />
+              <p className="text-sm font-bold text-slate-700">មិនទាន់មានថ្នាក់រៀននៅឡើយទេ</p>
+              <p className="text-xs text-slate-500">
+                សូមបង្កើតថ្នាក់រៀនជាមុនសិន ដើម្បីកំណត់អក្សរកាត់មុខវិជ្ជា។
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+              <div className="grid grid-cols-12 gap-2 border-b border-slate-100 pb-2 text-[11px] font-extrabold text-slate-500">
+                <div className="col-span-6 sm:col-span-6">ឈ្មោះមុខវិជ្ជាពេញ</div>
+                <div className="col-span-4 sm:col-span-4">អក្សរកាត់ (កាលវិភាគ)</div>
+                <div className="col-span-2 sm:col-span-2 text-center">ពិន្ទុ</div>
+              </div>
+
+              <div className="space-y-2">
+                {abbrTargetClass.subjects.map((sub, idx) => (
+                  <div
+                    key={sub.id}
+                    className="grid grid-cols-12 gap-2 items-center rounded-xl border border-slate-100 bg-slate-50/70 px-2.5 py-2"
+                  >
+                    <div className="col-span-6 sm:col-span-6 min-w-0">
+                      <p className="text-xs font-bold text-slate-800 truncate">
+                        {idx + 1}. {sub.name}
+                      </p>
+                    </div>
+                    <div className="col-span-4 sm:col-span-4 min-w-0">
+                      <input
+                        type="text"
+                        maxLength={24}
+                        value={abbrDrafts[sub.id] ?? sub.shortName}
+                        onChange={(e) =>
+                          setAbbrDrafts((prev) => ({ ...prev, [sub.id]: e.target.value }))
+                        }
+                        placeholder="ឧ. KH / E"
+                        className="w-full rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-extrabold text-emerald-950 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-2 text-center">
+                      <span className="inline-block rounded-md bg-white border border-slate-200 px-2 py-1 text-[11px] font-bold text-slate-600">
+                        {sub.maxScore}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => handleSaveSubjectAbbreviations(false)}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-700"
+                >
+                  <Save className="h-4 w-4" /> រក្សាទុកអក្សរកាត់ (ថ្នាក់ {abbrTargetClass.name})
+                </button>
+                {db.classes.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => handleSaveSubjectAbbreviations(true)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100"
+                  >
+                    <CheckCircle2 className="h-4 w-4" /> អនុវត្តទៅគ្រប់ថ្នាក់ ({db.classes.length})
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ==================== ADMIN TAB: SCHOOL SETTINGS & BACKUP ==================== */}
       {subTab === 'school' && isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -2271,6 +2465,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <Plus className="h-3.5 w-3.5" /> បន្ថែមមុខវិជ្ជា
                 </button>
               </div>
+              <div className="grid grid-cols-12 gap-1.5 px-1 text-[10px] font-extrabold text-slate-500">
+                <span className="col-span-5">ឈ្មោះមុខវិជ្ជាពេញ</span>
+                <span className="col-span-3">អក្សរកាត់</span>
+                <span className="col-span-3 text-center">ពិន្ទុពេញ</span>
+                <span className="col-span-1" />
+              </div>
               <div className="space-y-1.5 max-h-48 overflow-y-auto">
                 {editingClass.subjects.map((sub, i) => (
                   <div key={sub.id} className="grid grid-cols-12 gap-1.5 items-center">
@@ -2282,6 +2482,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         next[i] = { ...sub, name: e.target.value };
                         setEditingClass({ ...editingClass, subjects: next });
                       }}
+                      placeholder="ឈ្មោះមុខវិជ្ជា..."
                       className="col-span-5 rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
                     />
                     <input
@@ -2292,7 +2493,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         next[i] = { ...sub, shortName: e.target.value };
                         setEditingClass({ ...editingClass, subjects: next });
                       }}
-                      className="col-span-3 rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+                      placeholder="អក្សរកាត់..."
+                      className="col-span-3 rounded-lg border border-emerald-200 bg-emerald-50/40 px-2 py-1.5 text-xs font-bold text-emerald-950"
                     />
                     <input
                       type="number"

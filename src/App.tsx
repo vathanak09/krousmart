@@ -70,7 +70,7 @@ import {
 } from './components/TeachingAndAttendanceView';
 import { GradebookAndReportsView } from './components/GradebookAndReportsView';
 import { ReportsHubView, ReportSectionKey } from './components/ReportsHubView';
-import { SettingsView } from './components/SettingsView';
+import { SettingsSubTabRequest, SettingsView } from './components/SettingsView';
 import { SupabaseCloudModal } from './components/SupabaseCloudModal';
 import { RoleLoginPortal } from './components/RoleLoginPortal';
 import { AppSelect } from './components/ui/SystemControls';
@@ -127,6 +127,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   );
   const [initialReportKey, setInitialReportKey] = useState<ReportSectionKey>('tracking_book');
   const [timetableRequest, setTimetableRequest] = useState<TimetableViewRequest | null>(null);
+  const [settingsSubTabRequest, setSettingsSubTabRequest] = useState<SettingsSubTabRequest | null>(
+    null
+  );
   const [attendanceTarget, setAttendanceTarget] = useState<AttendanceSlotTarget | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [roleModalOpen, setRoleModalOpen] = useState(false);
@@ -147,16 +150,28 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   );
 
   const handleOpenTimetable = useCallback(
-    (classId?: string, teacherId?: string) => {
+    (classId?: string, teacherId?: string, subTab: 'logs' | 'timetable' = 'timetable') => {
       if (classId) {
         setDb((prev) => (prev ? { ...prev, activeClassId: classId } : prev));
       }
       setTimetableRequest({
-        subTab: 'timetable',
+        subTab,
         teacherId,
         key: Date.now(),
       });
       navigateToTab('teaching');
+    },
+    [navigateToTab]
+  );
+
+  const handleOpenSubjectSettings = useCallback(
+    (classId?: string) => {
+      setSettingsSubTabRequest({
+        tab: 'subjects',
+        classId,
+        key: Date.now(),
+      });
+      navigateToTab('settings');
     },
     [navigateToTab]
   );
@@ -557,7 +572,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       { id: 'dashboard', label: session.role === 'admin' ? 'ទំព័រដើម Admin សាលា' : 'ទំព័រដើមគ្រូបង្រៀន', shortLabel: 'ដើម', icon: <Home className="h-4 w-4" /> },
       { id: 'attendance', label: 'វត្តមាន & អនុម័ត', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4" /> },
       { id: 'students', label: 'ព័ត៌មានសិស្ស (៤៥-៦០)', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4" /> },
-      { id: 'teaching', label: 'កំណត់ត្រាមេរៀន & កាលវិភាគ', shortLabel: 'មេរៀន', icon: <BookOpen className="h-4 w-4" /> },
+      { id: 'teaching', label: 'កាលវិភាគ & កំណត់ត្រាមេរៀន', shortLabel: 'កាលវិភាគ', icon: <BookOpen className="h-4 w-4" /> },
       { id: 'gradebook', label: session.role === 'admin' ? 'បញ្ចូលពិន្ទុ (៧–១២) & មេគុណ' : 'ទាញពិន្ទុ & លទ្ធផល', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4" /> },
       { id: 'reports', label: 'លិខិតរដ្ឋបាល & របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4" /> },
       {
@@ -1684,6 +1699,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   onNavigate={navigateToTab}
                   onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
                   onOpenReport={handleOpenReport}
+                  onOpenTimetable={(subTab) =>
+                    handleOpenTimetable(activeClass.id, undefined, subTab || 'timetable')
+                  }
                   onActAsTeacher={handleActAsTeacher}
                   onActAsClassLeader={handleActAsClassLeader}
                 />
@@ -1723,6 +1741,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   activeClass={activeClass}
                   session={session}
                   initialViewRequest={timetableRequest}
+                  onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                  onOpenSubjectSettings={(clsId) => handleOpenSubjectSettings(clsId)}
                   onSaveTeachingLog={handleSaveTeachingLog}
                   onDeleteTeachingLog={handleDeleteTeachingLog}
                   onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
@@ -1797,6 +1817,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     onOpenCloudModal={() => setCloudModalOpen(true)}
                     onOpenReports={() => navigateToTab('reports')}
                     onOpenTimetable={handleOpenTimetable}
+                    initialSubTabRequest={settingsSubTabRequest}
                     onImportFullBackup={(backup) => setDb(normalizeDatabase(backup))}
                     onClearAllData={() => {
                       const emptyDb = createEmptyDatabase();

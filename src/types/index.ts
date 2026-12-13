@@ -41,8 +41,8 @@ export interface SubjectConfig {
 export interface TimetableSlot {
   id: string;
   dayOfWeek: 1 | 2 | 3 | 4 | 5 | 6; // 1=ចន្ទ ... 6=សៅរ៍
-  periodIndex: number; // 1..8 (1-4: 7h-11h Morning, 5-8: 1h-6h Afternoon)
-  timeLabel: string; // '7h-8h' | '8h-9h' | '9h-10h' | '10h-11h' | '1h-2h' | '2h-3h' | '3h-4h' | '5h-6h'
+  periodIndex: number; // 1..8 (1-4: 7h-11h Morning, 5-8: 1h-5h Afternoon)
+  timeLabel: string; // '7h-8h' | '8h-9h' | '9h-10h' | '10h-11h' | '1h-2h' | '2h-3h' | '3h-4h' | '4h-5h'
   session: 'ព្រឹក' | 'រសៀល';
   subjectId: string;
   teacherId?: string;

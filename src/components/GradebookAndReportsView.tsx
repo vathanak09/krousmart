@@ -69,7 +69,8 @@ interface GradebookAndReportsViewProps {
     comments: Record<string, string>,
     examMeta: Record<string, StudentExamMeta>,
     fileName: string,
-    targetClassId?: string
+    targetClassId?: string,
+    trackAlign?: { suggestedTrack: 'science' | 'social'; suggestedPresetId: string }
   ) => void;
   onImportMultiClassPeriodScores?: (
     periodId: string,
@@ -78,6 +79,7 @@ interface GradebookAndReportsViewProps {
       scores: Record<string, Record<string, number | null>>;
       comments: Record<string, string>;
       examMeta: Record<string, StudentExamMeta>;
+      trackAlign?: { suggestedTrack: 'science' | 'social'; suggestedPresetId: string };
     }>,
     fileName: string
   ) => void;
@@ -356,15 +358,23 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
 
   const confirmApplyExcelImport = () => {
     if (!importPreview) return;
+    const { parsed, fileName } = importPreview;
     onImportPeriodScores(
       selectedPeriodId,
-      importPreview.parsed.scores,
-      importPreview.parsed.comments,
-      importPreview.parsed.examMeta,
-      importPreview.fileName
+      parsed.scores,
+      parsed.comments,
+      parsed.examMeta,
+      fileName,
+      undefined,
+      parsed.suggestedTrack && parsed.suggestedPresetId
+        ? {
+            suggestedTrack: parsed.suggestedTrack,
+            suggestedPresetId: parsed.suggestedPresetId,
+          }
+        : undefined
     );
     showToast(
-      `បានបញ្ចូលពិន្ទុ ${importPreview.parsed.matchedStudentsCount} នាក់ (${importPreview.parsed.matchedSubjectNames.length} មុខវិជ្ជា) សម្រាប់${currentPeriodDef.label}!`
+      `បានបញ្ចូលពិន្ទុ ${parsed.matchedStudentsCount} នាក់ (${parsed.matchedSubjectNames.length} មុខវិជ្ជា) សម្រាប់${currentPeriodDef.label}!`
     );
     setImportPreview(null);
   };
@@ -398,12 +408,28 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
       scores: c.scores,
       comments: c.comments,
       examMeta: c.examMeta,
+      ...(c.suggestedTrack && c.suggestedPresetId
+        ? {
+            trackAlign: {
+              suggestedTrack: c.suggestedTrack,
+              suggestedPresetId: c.suggestedPresetId,
+            },
+          }
+        : {}),
     }));
     if (onImportMultiClassPeriodScores) {
       onImportMultiClassPeriodScores(selectedPeriodId, payloads, masterImportPreview.fileName);
     } else {
       payloads.forEach((p) =>
-        onImportPeriodScores(selectedPeriodId, p.scores, p.comments, p.examMeta, masterImportPreview.fileName, p.classId)
+        onImportPeriodScores(
+          selectedPeriodId,
+          p.scores,
+          p.comments,
+          p.examMeta,
+          masterImportPreview.fileName,
+          p.classId,
+          p.trackAlign
+        )
       );
     }
     showToast(
@@ -776,6 +802,11 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                     <p className="text-[10px] text-slate-500 truncate" title={slice.matchedSubjectNames.join(', ')}>
                       {slice.matchedSubjectNames.length} មុខ៖ {slice.matchedSubjectNames.join(', ')}
                     </p>
+                    {slice.trackMismatchNote && (
+                      <p className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">
+                        {slice.trackMismatchNote}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>
@@ -820,6 +851,11 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                 <p className="text-[11px] text-emerald-700 mt-1">
                   មេគុណសម្រាប់{currentPeriodDef.label} នឹងគណនាដោយស្វ័យប្រវត្តិតាមមុខវិជ្ជាជាក់ស្ដែងដែលមានពិន្ទុក្នុងឯកសារនេះ (រួមទាំង IT មាន ឬអត់)!
                 </p>
+                {importPreview.parsed.trackMismatchNote && (
+                  <p className="text-[11px] font-bold text-amber-900 bg-amber-100/80 border border-amber-300 rounded-xl px-3 py-1.5 mt-1.5">
+                    {importPreview.parsed.trackMismatchNote}
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <button

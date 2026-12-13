@@ -51,8 +51,10 @@ import {
 } from '../types';
 import { isSupabaseConfigured } from '../lib/supabase';
 import {
+  applyPresetMaxScoresToSubjects,
   GRADE_LEVELS_7_TO_12,
   LEADER_POSITIONS,
+  resolveUpperSecondaryPresetId,
   SUBJECT_PRESETS,
   TRACK_LABEL_MAP,
 } from '../utils/constants';
@@ -709,16 +711,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       gradingScale: preset.gradingScale,
       subjects: preset.subjects.map((s) => ({ ...s })),
     });
-  };
-
-  const resolveUpperSecondaryPresetId = (
-    gradeLevel: string,
-    track: 'science' | 'social'
-  ): string => {
-    if (gradeLevel === 'ថ្នាក់ទី ១១') {
-      return track === 'social' ? 'hssp_g11_soc' : 'hssp_g11_sci';
-    }
-    return track === 'social' ? 'hssp_g12_soc' : 'hssp_g12_sci';
   };
 
   const handleAddSubject = () => {
@@ -3251,11 +3243,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         ...editingClass,
                         gradeLevel: val,
                         track: nextTrack,
-                        ...(isNewCls && preset
+                        ...(preset
                           ? {
                               englishDeduction: preset.englishDeduction,
-                              gradingScale: preset.gradingScale,
-                              subjects: preset.subjects.map((s) => ({ ...s })),
+                              gradingScale: isNewCls ? preset.gradingScale : editingClass.gradingScale,
+                              subjects: isNewCls
+                                ? preset.subjects.map((s) => ({ ...s }))
+                                : applyPresetMaxScoresToSubjects(editingClass.subjects, presetId),
                             }
                           : {}),
                       });
@@ -3266,11 +3260,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         ...editingClass,
                         gradeLevel: val,
                         track: 'general_10',
-                        ...(isNewCls && preset
+                        ...(preset
                           ? {
                               englishDeduction: preset.englishDeduction,
-                              gradingScale: preset.gradingScale,
-                              subjects: preset.subjects.map((s) => ({ ...s })),
+                              gradingScale: isNewCls ? preset.gradingScale : editingClass.gradingScale,
+                              subjects: isNewCls
+                                ? preset.subjects.map((s) => ({ ...s }))
+                                : applyPresetMaxScoresToSubjects(editingClass.subjects, 'hssp_g10'),
                             }
                           : {}),
                       });
@@ -3287,11 +3283,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         ...editingClass,
                         gradeLevel: val,
                         track: 'lower_sec',
-                        ...(isNewCls && preset
+                        ...(preset
                           ? {
                               englishDeduction: preset.englishDeduction,
-                              gradingScale: preset.gradingScale,
-                              subjects: preset.subjects.map((s) => ({ ...s })),
+                              gradingScale: isNewCls ? preset.gradingScale : editingClass.gradingScale,
+                              subjects: isNewCls
+                                ? preset.subjects.map((s) => ({ ...s }))
+                                : applyPresetMaxScoresToSubjects(editingClass.subjects, lowerId),
                             }
                           : {}),
                       });
@@ -3323,11 +3321,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       setEditingClass({
                         ...editingClass,
                         track: nextTrack,
-                        ...(isNewCls && preset
+                        ...(preset
                           ? {
                               englishDeduction: preset.englishDeduction,
-                              gradingScale: preset.gradingScale,
-                              subjects: preset.subjects.map((s) => ({ ...s })),
+                              gradingScale: isNewCls ? preset.gradingScale : editingClass.gradingScale,
+                              subjects: isNewCls
+                                ? preset.subjects.map((s) => ({ ...s }))
+                                : applyPresetMaxScoresToSubjects(editingClass.subjects, presetId),
                             }
                           : {}),
                       });
@@ -3440,6 +3440,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div className="space-y-2">
+              {(() => {
+                const isUpperTrack =
+                  (editingClass.gradeLevel.includes('១១') || editingClass.gradeLevel.includes('១២')) &&
+                  (editingClass.track === 'science' || editingClass.track === 'social');
+                if (!isUpperTrack) return null;
+                const khMax = editingClass.subjects.find((s) => s.id === 'sub_kh')?.maxScore;
+                const expectedKhMax = editingClass.track === 'social' ? 125 : 75;
+                if (khMax === expectedKhMax) return null;
+                const targetPresetId = resolveUpperSecondaryPresetId(
+                  editingClass.gradeLevel,
+                  editingClass.track as 'science' | 'social'
+                );
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+                    <span>
+                      ពិន្ទុពេញបច្ចុប្បន្ន (ខ្មែរ {khMax ?? 0}) មិនត្រូវគ្នានឹងផ្នែក{' '}
+                      <strong>{TRACK_LABEL_MAP[editingClass.track]}</strong> (ខ្មែរ {expectedKhMax}) ទេ។
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingClass({
+                          ...editingClass,
+                          subjects: applyPresetMaxScoresToSubjects(
+                            editingClass.subjects,
+                            targetPresetId
+                          ),
+                        })
+                      }
+                      className="rounded-lg bg-amber-500 px-2.5 py-1 font-extrabold text-white hover:bg-amber-600"
+                    >
+                      កែពិន្ទុពេញតាមផ្នែកឥឡូវ
+                    </button>
+                  </div>
+                );
+              })()}
               <div className="flex items-center justify-between">
                 <span className="text-xs font-extrabold text-slate-800">
                   មុខវិជ្ជា ({editingClass.subjects.length})

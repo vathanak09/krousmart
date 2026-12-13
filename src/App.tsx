@@ -65,6 +65,7 @@ import {
   normalizeTeacherAccount,
 } from './utils/seedData';
 import { applyTypographyCssVariables } from './utils/khmerFonts';
+import { applyPresetMaxScoresToSubjects, SUBJECT_PRESETS } from './utils/constants';
 import { DashboardView } from './components/DashboardView';
 import { AttendanceSlotTarget, AttendanceView } from './components/AttendanceView';
 import { StudentsView } from './components/StudentsView';
@@ -1640,13 +1641,32 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     });
   };
 
+  const applyTrackAlignmentsToClasses = (
+    classes: Classroom[],
+    alignments: Map<string, { suggestedTrack: 'science' | 'social'; suggestedPresetId: string }>
+  ): Classroom[] => {
+    if (alignments.size === 0) return classes;
+    return classes.map((cls) => {
+      const align = alignments.get(cls.id);
+      if (!align) return cls;
+      const preset = SUBJECT_PRESETS.find((p) => p.id === align.suggestedPresetId);
+      return {
+        ...cls,
+        track: align.suggestedTrack,
+        ...(preset ? { englishDeduction: preset.englishDeduction } : {}),
+        subjects: applyPresetMaxScoresToSubjects(cls.subjects, align.suggestedPresetId),
+      };
+    });
+  };
+
   const handleImportPeriodScores = (
     periodId: string,
     importedScores: Record<string, Record<string, number | null>>,
     importedComments: Record<string, string>,
     importedExamMeta: Record<string, StudentExamMeta>,
     fileName: string,
-    targetClassId?: string
+    targetClassId?: string,
+    trackAlign?: { suggestedTrack: 'science' | 'social'; suggestedPresetId: string }
   ) => {
     if (!guardEditableYear()) return;
     const resolvedClassId = targetClassId || activeClass?.id;
@@ -1679,7 +1699,14 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         ? prev.scoreSheets.map((s) => (s.id === sheetId ? updatedSheet : s))
         : [...prev.scoreSheets, updatedSheet];
 
-      return { ...prev, scoreSheets: nextSheets };
+      const alignMap = new Map<string, { suggestedTrack: 'science' | 'social'; suggestedPresetId: string }>();
+      if (trackAlign) alignMap.set(resolvedClassId, trackAlign);
+
+      return {
+        ...prev,
+        classes: applyTrackAlignmentsToClasses(prev.classes, alignMap),
+        scoreSheets: nextSheets,
+      };
     });
   };
 
@@ -1691,6 +1718,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       scores: Record<string, Record<string, number | null>>;
       comments: Record<string, string>;
       examMeta: Record<string, StudentExamMeta>;
+      trackAlign?: { suggestedTrack: 'science' | 'social'; suggestedPresetId: string };
     }>,
     fileName: string
   ) => {
@@ -1699,8 +1727,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     setDb((prev) => {
       if (!prev) return prev;
       const sheetMap = new Map(prev.scoreSheets.map((s) => [s.id, s]));
+      const alignMap = new Map<
+        string,
+        { suggestedTrack: 'science' | 'social'; suggestedPresetId: string }
+      >();
 
       classPayloads.forEach((payload) => {
+        if (payload.trackAlign) alignMap.set(payload.classId, payload.trackAlign);
         const sheetId = `${payload.classId}_${periodId}`;
         const existing = sheetMap.get(sheetId);
         const mergedScores: Record<string, Record<string, number | null>> = {
@@ -1724,7 +1757,11 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         });
       });
 
-      return { ...prev, scoreSheets: Array.from(sheetMap.values()) };
+      return {
+        ...prev,
+        classes: applyTrackAlignmentsToClasses(prev.classes, alignMap),
+        scoreSheets: Array.from(sheetMap.values()),
+      };
     });
   };
 

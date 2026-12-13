@@ -428,6 +428,42 @@ export const TRACK_LABEL_MAP: Record<HighSchoolTrack, string> = {
   custom: 'ថ្នាក់កំណត់ផ្ទាល់ខ្លួន',
 };
 
+export function resolveUpperSecondaryPresetId(
+  gradeLevel: string,
+  track: 'science' | 'social'
+): string {
+  const isGrade11 = gradeLevel.includes('១១') || gradeLevel.includes('11');
+  if (isGrade11) {
+    return track === 'social' ? 'hssp_g11_soc' : 'hssp_g11_sci';
+  }
+  return track === 'social' ? 'hssp_g12_soc' : 'hssp_g12_sci';
+}
+
+/**
+ * Updates exam subject maxScores to match a preset while preserving custom shortNames
+ * and non-exam (`isScheduleOnly`) schedule subjects.
+ */
+export function applyPresetMaxScoresToSubjects(
+  existingSubjects: SubjectConfig[],
+  presetId: string
+): SubjectConfig[] {
+  const preset = SUBJECT_PRESETS.find((p) => p.id === presetId);
+  if (!preset) return existingSubjects;
+  const presetById = new Map(preset.subjects.map((s) => [s.id, s]));
+  const existingIds = new Set(existingSubjects.map((s) => s.id));
+  const updated = existingSubjects.map((s) => {
+    if (s.isScheduleOnly) return s;
+    const target = presetById.get(s.id);
+    return target ? { ...s, maxScore: target.maxScore } : s;
+  });
+  for (const pSub of preset.subjects) {
+    if (!existingIds.has(pSub.id)) {
+      updated.push({ ...pSub });
+    }
+  }
+  return updated;
+}
+
 export const SCORE_PERIODS: ScorePeriodDef[] = [
   { id: 'm_oct', label: 'ខែតុលា', shortLabel: 'តុលា', semester: 1, kind: 'month', monthNumber: 10 },
   { id: 'm_nov', label: 'ខែវិច្ឆិកា', shortLabel: 'វិច្ឆិកា', semester: 1, kind: 'month', monthNumber: 11 },

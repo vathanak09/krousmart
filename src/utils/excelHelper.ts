@@ -4,6 +4,7 @@ import {
   composeKhmerLocation,
   formatIsoDobToDmy,
   parseFlexibleDobToIso,
+  resolveUpperSecondaryPresetId,
   sanitizeStoredPhotoUrl,
   SCHOOL_CANONICAL_SUBJECTS,
   SCORE_PERIODS,
@@ -787,6 +788,9 @@ export interface ParsedMonthlyScoreResult {
   scores: Record<string, Record<string, number | null>>;
   comments: Record<string, string>;
   examMeta: Record<string, StudentExamMeta>;
+  suggestedTrack?: 'science' | 'social';
+  suggestedPresetId?: string;
+  trackMismatchNote?: string;
 }
 
 export interface ParsedClassMasterSlice {
@@ -798,6 +802,9 @@ export interface ParsedClassMasterSlice {
   scores: Record<string, Record<string, number | null>>;
   comments: Record<string, string>;
   examMeta: Record<string, StudentExamMeta>;
+  suggestedTrack?: 'science' | 'social';
+  suggestedPresetId?: string;
+  trackMismatchNote?: string;
 }
 
 export interface ParsedSchoolMasterResult {
@@ -871,7 +878,6 @@ function matchHeadersToCanonical(headers: string[]) {
 function extractRowScoresAndMeta(
   row: Record<string, unknown>,
   headerToCanon: Map<string, (typeof SCHOOL_CANONICAL_SUBJECTS)[number]>,
-  classroom: Classroom,
   subjectsActuallyScored: Set<string>
 ): {
   stuScoreObj: Record<string, number | null>;
@@ -883,7 +889,6 @@ function extractRowScoresAndMeta(
   const examRoom = String(row['លេខបន្ទប់'] || row['Room'] || '').trim();
   const meta = seatNumber || examRoom ? { seatNumber, examRoom } : undefined;
 
-  const subjectById = new Map(classroom.subjects.map((s) => [s.id, s]));
   const stuScoreObj: Record<string, number | null> = {};
   let hasAnyVal = false;
 
@@ -892,9 +897,8 @@ function extractRowScoresAndMeta(
     if (rawCell === '' || rawCell === null || rawCell === undefined) return;
     const num = Number(String(rawCell).replace(',', '.').trim());
     if (!Number.isNaN(num)) {
-      const subCfg = subjectById.get(canon.id);
-      const cap = subCfg && subCfg.maxScore > 0 ? subCfg.maxScore : 200;
-      stuScoreObj[canon.id] = Math.min(cap, Math.max(0, num));
+      // Preserve exact numeric scores from Excel without silently truncating to stale caps
+      stuScoreObj[canon.id] = round2(Math.max(0, num));
       subjectsActuallyScored.add(canon.id);
       hasAnyVal = true;
     }
@@ -912,6 +916,89 @@ function extractRowScoresAndMeta(
 
   const comment = String(row['មតិយោបល់គ្រូ'] || row['មតិយោបល់'] || row['Comment'] || '').trim();
   return { stuScoreObj, hasAnyVal, meta, comment };
+}
+
+function detectUpperSecondaryTrackFromScores(
+  classroom: Classroom,
+  scores: Record<string, Record<string, number | null>>
+): {
+  suggestedTrack: 'science' | 'social';
+  suggestedPresetId: string;
+  trackMismatchNote: string;
+} | null {
+  const gAscii = toAsciiDigits(classroom.gradeLevel || classroom.name || '');
+  const isUpper = gAscii.includes('11') || gAscii.includes('12');
+  if (!isUpper || classroom.track === 'custom') return null;
+
+  const maxBySub = new Map<string, number>();
+  Object.values(scores).forEach((stuScores) => {
+    Object.entries(stuScores).forEach(([subId, val]) => {
+      if (typeof val === 'number' && !Number.isNaN(val)) {
+        maxBySub.set(subId, Math.max(maxBySub.get(subId) ?? 0, val));
+      }
+    });
+  });
+
+  const maxKh = maxBySub.get('sub_kh') ?? 0;
+  const maxMath = maxBySub.get('sub_math') ?? 0;
+  const maxPhy = maxBySub.get('sub_phy') ?? 0;
+  const maxChem = maxBySub.get('sub_chem') ?? 0;
+  const maxBio = maxBySub.get('sub_bio') ?? 0;
+  const maxHist = maxBySub.get('sub_hist') ?? 0;
+  const maxMoral = maxBySub.get('sub_moral') ?? 0;
+  const maxGeo = maxBySub.get('sub_geo') ?? 0;
+
+  const hasSocialScores =
+    (maxKh > 75 || maxHist > 50 || maxMoral > 50 || maxGeo > 50) &&
+    maxMath <= 75 &&
+    maxPhy <= 50 &&
+    maxChem <= 50 &&
+    maxBio <= 50;
+
+  const hasScienceScores =
+    (maxMath > 75 || maxPhy > 50 || maxChem > 50 || maxBio > 50) &&
+    maxKh <= 75 &&
+    maxHist <= 50 &&
+    maxMoral <= 50 &&
+    maxGeo <= 50;
+
+  const khMax = classroom.subjects.find((s) => s.id === 'sub_kh')?.maxScore ?? 0;
+  const mathMax = classroom.subjects.find((s) => s.id === 'sub_math')?.maxScore ?? 0;
+  const histMax = classroom.subjects.find((s) => s.id === 'sub_hist')?.maxScore ?? 0;
+
+  const staleSocialSubjects = classroom.track === 'social' && khMax === 75 && mathMax === 125;
+  const staleScienceSubjects = classroom.track === 'science' && khMax === 125 && mathMax === 75;
+
+  let targetTrack: 'science' | 'social' | null = null;
+  if (hasSocialScores) targetTrack = 'social';
+  else if (hasScienceScores) targetTrack = 'science';
+  else if (staleSocialSubjects) targetTrack = 'social';
+  else if (staleScienceSubjects) targetTrack = 'science';
+
+  if (!targetTrack) return null;
+
+  const expectedKh = targetTrack === 'social' ? 125 : 75;
+  const expectedMath = targetTrack === 'social' ? 75 : 125;
+  const expectedHist = targetTrack === 'social' ? 75 : 50;
+
+  const needsUpdate =
+    classroom.track !== targetTrack ||
+    khMax !== expectedKh ||
+    mathMax !== expectedMath ||
+    histMax !== expectedHist;
+  if (!needsUpdate) return null;
+
+  return {
+    suggestedTrack: targetTrack,
+    suggestedPresetId: resolveUpperSecondaryPresetId(
+      classroom.gradeLevel || classroom.name,
+      targetTrack
+    ),
+    trackMismatchNote:
+      targetTrack === 'social'
+        ? 'រកឃើញពិន្ទុផ្នែកវិទ្យាសាស្ត្រសង្គម (ខ្មែរ 125, គណិត/ប្រវត្តិ/សីល/ភូមិ 75) — នឹងកែពិន្ទុពេញថ្នាក់ស្វ័យប្រវត្តិ'
+        : 'រកឃើញពិន្ទុផ្នែកវិទ្យាសាស្ត្រពិត (គណិត 125, រូប/គីមី/ជីវៈ/ខ្មែរ 75) — នឹងកែពិន្ទុពេញថ្នាក់ស្វ័យប្រវត្តិ',
+  };
 }
 
 /**
@@ -1124,7 +1211,6 @@ export async function parseSchoolMasterScoresFromExcel(
       const { stuScoreObj, hasAnyVal, meta, comment } = extractRowScoresAndMeta(
         row,
         headerToCanon,
-        targetClass,
         acc.subjectsScored
       );
 
@@ -1146,6 +1232,7 @@ export async function parseSchoolMasterScoresFromExcel(
       const matchedSubjectNames = c.subjects
         .filter((s) => acc.subjectsScored.has(s.id))
         .map((s) => s.name);
+      const trackFix = detectUpperSecondaryTrackFromScores(c, acc.scores);
       return {
         classroom: c,
         matchedStudentsCount: acc.matchedStudentIds.size,
@@ -1155,6 +1242,7 @@ export async function parseSchoolMasterScoresFromExcel(
         scores: acc.scores,
         comments: acc.comments,
         examMeta: acc.examMeta,
+        ...(trackFix || {}),
       };
     });
 
@@ -1226,7 +1314,6 @@ export async function parseMonthlyScoresFromExcel(
     const { stuScoreObj, hasAnyVal, meta, comment } = extractRowScoresAndMeta(
       row,
       headerToCanon,
-      classroom,
       subjectsActuallyScored
     );
 
@@ -1244,6 +1331,8 @@ export async function parseMonthlyScoresFromExcel(
     .filter((s) => subjectsActuallyScored.has(s.id))
     .map((s) => s.name);
 
+  const trackFix = detectUpperSecondaryTrackFromScores(classroom, scores);
+
   return {
     matchedStudentsCount,
     unmatchedRowNames,
@@ -1252,6 +1341,7 @@ export async function parseMonthlyScoresFromExcel(
     scores,
     comments,
     examMeta,
+    ...(trackFix || {}),
   };
 }
 

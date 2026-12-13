@@ -44,7 +44,9 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
 }) => {
   const [selectedRole, setSelectedRole] = useState<UserRole>(currentSession.role);
   const [classCodeInput, setClassCodeInput] = useState(
-    db.classes.find((c) => c.id === db.activeClassId)?.classCode || ''
+    currentSession.role === 'class_leader'
+      ? db.classes.find((c) => c.id === db.activeClassId)?.classCode || ''
+      : ''
   );
   const [pinInput, setPinInput] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -101,25 +103,29 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
   const handlePinLogin = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    const cleanCode = classCodeInput.trim().toUpperCase();
+    const rawUser = classCodeInput.trim();
+    const cleanCode = rawUser.toUpperCase();
+    const cleanLower = rawUser.toLowerCase();
     const cleanPin = pinInput.trim();
 
-    if (!cleanCode || !cleanPin) {
-      setErrorMsg('សូមបញ្ចូលលេខកូដថ្នាក់ និងលេខកូដ PIN ៦ ខ្ទង់។');
+    if (!rawUser || !cleanPin) {
+      setErrorMsg('សូមបញ្ចូលឈ្មោះអ្នកប្រើប្រាស់ ឬ កូដ និងពាក្យសម្ងាត់ / PIN។');
       return;
     }
 
     if (selectedRole === 'teacher') {
-      const matched = db.teachers.find(
-        (t) =>
-          t.active &&
-          t.hasAppAccount !== false &&
-          Boolean(t.accessCode.trim() && t.pin.trim()) &&
-          t.accessCode.trim().toUpperCase() === cleanCode &&
-          t.pin.trim() === cleanPin
-      );
+      const matched = db.teachers.find((t) => {
+        if (!t.active) return false;
+        const storedSecret = t.pin.trim();
+        if (!storedSecret || storedSecret !== cleanPin) return false;
+        const matchesAccess = Boolean(t.accessCode.trim()) && t.accessCode.trim().toUpperCase() === cleanCode;
+        const matchesSchedule = Boolean(t.scheduleCode?.trim()) && t.scheduleCode!.trim().toUpperCase() === cleanCode;
+        const matchesEmail = Boolean(t.email?.trim()) && t.email!.trim().toLowerCase() === cleanLower;
+        const matchesName = t.fullName.trim().toLowerCase() === cleanLower;
+        return matchesAccess || matchesSchedule || matchesEmail || matchesName;
+      });
       if (!matched) {
-        setErrorMsg('កូដថ្នាក់ ឬ PIN គ្រូបង្រៀនមិនត្រឹមត្រូវទេ។ សូមសួរ Admin សាលា។');
+        setErrorMsg('ឈ្មោះអ្នកប្រើ/កូដ ឬ ពាក្យសម្ងាត់គ្រូបង្រៀនមិនត្រឹមត្រូវទេ។ សូមសួរ Admin សាលា។');
         return;
       }
       loginAsTeacher(matched, false);
@@ -143,9 +149,7 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
   };
 
   const activeLeaders = db.accessAccounts.filter((a) => a.active && a.role === 'class_leader');
-  const activeTeachers = db.teachers.filter(
-    (t) => t.active && t.hasAppAccount !== false && Boolean(t.accessCode.trim() && t.pin.trim())
-  );
+  const allActiveTeachers = db.teachers.filter((t) => t.active !== false);
 
   const content = (
     <div className="ks-modal-card max-w-md mx-auto bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-100 flex flex-col">
@@ -179,67 +183,67 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
       </div>
 
       <div className="p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4 overflow-y-auto overflow-x-hidden">
-        {/* 3 User Roles Selector */}
-        <div className="grid grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedRole('admin');
-              setErrorMsg('');
-            }}
-            className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 px-2 py-3 text-center transition min-h-[78px] ${
-              selectedRole === 'admin'
-                ? 'border-purple-600 bg-purple-50 text-purple-950 shadow-sm'
-                : 'border-slate-200 bg-slate-50/70 text-slate-600'
-            }`}
-          >
-            <Crown
-              className={`h-5 w-5 ${
-                selectedRole === 'admin' ? 'text-purple-600' : 'text-slate-400'
+        {/* Main User Roles + Compact Admin Button */}
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedRole('teacher');
+                setErrorMsg('');
+              }}
+              className={`flex items-center justify-center gap-2 rounded-2xl border-2 px-3 py-3 text-center transition ${
+                selectedRole === 'teacher'
+                  ? 'border-indigo-600 bg-indigo-50 text-indigo-950 shadow-sm'
+                  : 'border-slate-200 bg-slate-50/70 text-slate-600'
               }`}
-            />
-            <span className="text-[11px] font-extrabold leading-tight">Admin សាលា</span>
-          </button>
+            >
+              <ShieldCheck
+                className={`h-5 w-5 shrink-0 ${
+                  selectedRole === 'teacher' ? 'text-indigo-600' : 'text-slate-400'
+                }`}
+              />
+              <span className="text-xs font-extrabold leading-tight">គ្រូបង្រៀន</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedRole('teacher');
-              setErrorMsg('');
-            }}
-            className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 px-2 py-3 text-center transition min-h-[78px] ${
-              selectedRole === 'teacher'
-                ? 'border-indigo-600 bg-indigo-50 text-indigo-950 shadow-sm'
-                : 'border-slate-200 bg-slate-50/70 text-slate-600'
-            }`}
-          >
-            <ShieldCheck
-              className={`h-5 w-5 ${
-                selectedRole === 'teacher' ? 'text-indigo-600' : 'text-slate-400'
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedRole('class_leader');
+                setErrorMsg('');
+              }}
+              className={`flex items-center justify-center gap-2 rounded-2xl border-2 px-3 py-3 text-center transition ${
+                selectedRole === 'class_leader'
+                  ? 'border-amber-500 bg-amber-50 text-amber-950 shadow-sm'
+                  : 'border-slate-200 bg-slate-50/70 text-slate-600'
               }`}
-            />
-            <span className="text-[11px] font-extrabold leading-tight">គ្រូបង្រៀន</span>
-          </button>
+            >
+              <UserCheck
+                className={`h-5 w-5 shrink-0 ${
+                  selectedRole === 'class_leader' ? 'text-amber-600' : 'text-slate-400'
+                }`}
+              />
+              <span className="text-xs font-extrabold leading-tight">ប្រធាន/អនុ (៣)</span>
+            </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedRole('class_leader');
-              setErrorMsg('');
-            }}
-            className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 px-2 py-3 text-center transition min-h-[78px] ${
-              selectedRole === 'class_leader'
-                ? 'border-amber-500 bg-amber-50 text-amber-950 shadow-sm'
-                : 'border-slate-200 bg-slate-50/70 text-slate-600'
-            }`}
-          >
-            <UserCheck
-              className={`h-5 w-5 ${
-                selectedRole === 'class_leader' ? 'text-amber-600' : 'text-slate-400'
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedRole('admin');
+                setErrorMsg('');
+              }}
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold transition ${
+                selectedRole === 'admin'
+                  ? 'border-purple-600 bg-purple-700 text-white shadow-2xs'
+                  : 'border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100'
               }`}
-            />
-            <span className="text-[11px] font-extrabold leading-tight">ប្រធាន/អនុ (៣)</span>
-          </button>
+            >
+              <Crown className="h-3 w-3" />
+              <span>ចូលជា Admin សាលា</span>
+            </button>
+          </div>
         </div>
 
         {/* ==================== 1. ADMIN PANEL ==================== */}
@@ -262,19 +266,19 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
               <ArrowRight className="h-4 w-4" />
             </button>
 
-            {/* Instant 1-Tap Act-As-Teacher for Admin (Zero Login Needed!) */}
+            {/* Instant 1-Tap Act-As-Teacher for Admin (All Teachers, Zero Code Needed!) */}
             <div className="border-t border-slate-100 pt-3 space-y-2">
               <p className="text-[11px] font-extrabold text-slate-600 flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-purple-600" />
-                ដើរតួជាគណនីគ្រូបង្រៀនភ្លាមៗ (មិនបាច់ Login)៖
+                ចូលជាគ្រូបង្រៀនណាមួយភ្លាមៗ (មិនបាច់កូដ)៖
               </p>
-              {activeTeachers.length === 0 ? (
+              {allActiveTeachers.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-3 text-center text-[11px] text-slate-500">
-                  មិនទាន់មានគណនីគ្រូបង្រៀនទេ។ អាចបន្ថែមក្នុង «Setting → គ្រូបង្រៀន»។
+                  មិនទាន់មានបញ្ជីគ្រូបង្រៀនទេ។ អាចបន្ថែមក្នុង «Setting → គ្រូបង្រៀន»។
                 </div>
               ) : (
                 <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
-                  {activeTeachers.map((tch) => {
+                  {allActiveTeachers.map((tch) => {
                     const hrCls = db.classes.find((c) => c.id === tch.homeroomClassId);
                     const teachCnt = (tch.teachingClassIds || []).filter(
                       (id) => id !== tch.homeroomClassId
@@ -284,17 +288,30 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
                         key={tch.id}
                         type="button"
                         onClick={() => loginAsTeacher(tch, true)}
-                        className="flex w-full items-center justify-between rounded-xl border border-purple-100 bg-purple-50/40 px-3 py-2 text-left hover:bg-purple-100/60 transition"
+                        className="flex w-full items-center justify-between gap-2 rounded-xl border border-purple-100 bg-purple-50/40 px-3 py-2 text-left hover:bg-purple-100/60 transition"
                       >
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-900 truncate">{tch.fullName}</p>
-                          <p className="text-[10px] text-slate-500 truncate">
-                            {hrCls ? `⭐ ${hrCls.name}` : 'គ្រូបង្រៀន'}
-                            {teachCnt > 0 ? ` + 📘 ${teachCnt} ថ្នាក់` : ''}
-                          </p>
+                        <div className="flex items-center gap-2 min-w-0">
+                          {tch.photoUrl ? (
+                            <img
+                              src={tch.photoUrl}
+                              alt={tch.fullName}
+                              className="h-8 w-8 rounded-xl object-cover border border-purple-200 shrink-0"
+                            />
+                          ) : (
+                            <div className="h-8 w-8 rounded-xl bg-purple-100 text-purple-800 flex items-center justify-center text-xs font-extrabold shrink-0">
+                              {(tch.fullName || 'គ').trim().charAt(0)}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 truncate">{tch.fullName}</p>
+                            <p className="text-[10px] text-slate-500 truncate">
+                              {hrCls ? `⭐ ${hrCls.name}` : 'គ្រូបង្រៀន'}
+                              {teachCnt > 0 ? ` + 📘 ${teachCnt} ថ្នាក់` : ''}
+                            </p>
+                          </div>
                         </div>
-                        <span className="rounded-lg bg-purple-700 px-2.5 py-1 text-[10px] font-bold text-white shrink-0 ml-2">
-                          ដើរតួភ្លាម →
+                        <span className="rounded-lg bg-purple-700 px-2.5 py-1 text-[10px] font-bold text-white shrink-0">
+                          ចូលភ្លាម →
                         </span>
                       </button>
                     );
@@ -374,31 +391,39 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
             <form onSubmit={handlePinLogin} className="space-y-2.5">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  លេខកូដថ្នាក់ (Class Code)
+                  {selectedRole === 'teacher'
+                    ? 'ឈ្មោះអ្នកប្រើ ឬ កូដ (User Name / Code)'
+                    : 'លេខកូដថ្នាក់ (Class Code)'}
                 </label>
                 <input
                   type="text"
                   value={classCodeInput}
-                  onChange={(e) => setClassCodeInput(e.target.value.toUpperCase())}
-                  placeholder="បញ្ចូលកូដថ្នាក់..."
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold uppercase tracking-wider focus:border-indigo-500 focus:outline-none"
+                  onChange={(e) => setClassCodeInput(e.target.value)}
+                  placeholder={
+                    selectedRole === 'teacher'
+                      ? 'បញ្ចូលឈ្មោះអ្នកប្រើ ឬ កូដគ្រូ...'
+                      : 'បញ្ចូលកូដថ្នាក់...'
+                  }
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold focus:border-indigo-500 focus:outline-none"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  លេខកូដ PIN ៦ ខ្ទង់
+                  {selectedRole === 'teacher'
+                    ? 'ពាក្យសម្ងាត់ / PIN (Password / PIN)'
+                    : 'លេខកូដ PIN ៦ ខ្ទង់'}
                 </label>
                 <div className="relative">
                   <KeyRound className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
                   <input
                     type="password"
-                    inputMode="numeric"
-                    maxLength={6}
+                    inputMode={selectedRole === 'class_leader' ? 'numeric' : 'text'}
+                    maxLength={selectedRole === 'class_leader' ? 6 : 32}
                     value={pinInput}
                     onChange={(e) => setPinInput(e.target.value)}
                     placeholder="••••••"
-                    className="w-full rounded-xl border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm font-bold tracking-[0.25em] focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm font-bold tracking-[0.2em] focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
               </div>
@@ -417,12 +442,12 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
                     : 'bg-amber-600 hover:bg-amber-700'
                 }`}
               >
-                <span>ចូលប្រើប្រាស់ដោយ PIN</span>
+                <span>ចូលប្រើប្រាស់</span>
                 <ArrowRight className="h-4 w-4" />
               </button>
             </form>
 
-            {selectedRole === 'teacher' && activeTeachers.length === 0 && (
+            {selectedRole === 'teacher' && allActiveTeachers.length === 0 && (
               <div className="rounded-xl bg-slate-50 p-3 text-center text-[11px] text-slate-500">
                 <Users className="h-4 w-4 mx-auto mb-1 text-slate-400" />
                 មិនទាន់មានគណនីគ្រូបង្រៀនទេ។ Admin សាលាអាចបង្កើតគណនីគ្រូក្នុង Setting ជាមុន។

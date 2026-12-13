@@ -3,22 +3,21 @@ import {
   ArrowLeft,
   CheckCircle2,
   Cloud,
+  Crown,
   Eye,
   EyeOff,
   GraduationCap,
   KeyRound,
   Loader2,
   Lock,
-  LogIn,
-  Mail,
   ShieldCheck,
-  UserPlus,
+  User,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { isSupabaseConfigured } from '../../lib/supabase';
 
 interface AuthPageProps {
-  initialMode?: 'signin' | 'signup' | 'forgot' | 'recovery';
+  initialMode?: 'signin' | 'forgot' | 'recovery';
   intendedPath?: string;
   onAuthSuccess?: (targetPath?: string) => void;
 }
@@ -31,18 +30,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const {
     isRecoveryMode,
     signInWithPassword,
-    signUpWithEmail,
     sendPasswordReset,
     updatePassword,
   } = useAuth();
 
-  const [mode, setMode] = useState<'signin' | 'signup' | 'forgot' | 'recovery'>(
+  const [mode, setMode] = useState<'signin' | 'forgot' | 'recovery'>(
     isRecoveryMode ? 'recovery' : initialMode
   );
   useEffect(() => {
     if (isRecoveryMode) setMode('recovery');
   }, [isRecoveryMode]);
 
+  const [loginRole, setLoginRole] = useState<'user' | 'admin'>('user');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -72,8 +71,19 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         return;
       }
 
+      const trimmedUser = email.trim();
+      const defaultDomain = import.meta.env.VITE_AUTH_EMAIL_DOMAIN?.trim();
+      const resolvedIdentifier =
+        trimmedUser.includes('@') || !defaultDomain
+          ? trimmedUser
+          : `${trimmedUser}@${defaultDomain.replace(/^@/, '')}`;
+
+      if (!resolvedIdentifier.includes('@')) {
+        throw new Error('សូមបញ្ចូលឈ្មោះអ្នកប្រើជាទម្រង់អ៊ីមែល (ឧ. name@school.edu.kh)។');
+      }
+
       if (mode === 'forgot') {
-        await sendPasswordReset(email);
+        await sendPasswordReset(resolvedIdentifier);
         setFeedback({
           type: 'ok',
           text: 'បានផ្ញើតំណកំណត់ពាក្យសម្ងាត់ថ្មីទៅកាន់អ៊ីមែលរបស់អ្នកហើយ! សូមពិនិត្យ Inbox ឬ Spam។',
@@ -81,20 +91,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         return;
       }
 
-      if (mode === 'signup') {
-        const res = await signUpWithEmail(email, password);
-        if (res.needsEmailConfirmation) {
-          setFeedback({
-            type: 'ok',
-            text: 'បានបង្កើតគណនីរួចរាល់! សូមចុចតំណបញ្ជាក់នៅក្នុងអ៊ីមែលរបស់អ្នក (Confirm Email) រួចត្រឡប់មកចូលគណនី។',
-          });
-        } else {
-          onAuthSuccess?.(intendedPath);
-        }
-        return;
-      }
-
-      await signInWithPassword(email, password);
+      await signInWithPassword(resolvedIdentifier, password);
       onAuthSuccess?.(intendedPath);
     } catch (err) {
       setFeedback({
@@ -142,31 +139,32 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         </div>
 
         <div className="p-5 sm:p-6 space-y-4">
-          {mode !== 'recovery' && (
-            <div className="grid grid-cols-2 rounded-2xl border border-slate-200 bg-slate-50 p-1">
+          {mode === 'signin' && (
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-slate-800 truncate">
+                  {loginRole === 'admin' ? 'ចូលប្រើជា Admin សាលា' : 'ចូលប្រើប្រាស់ប្រព័ន្ធ'}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {loginRole === 'admin'
+                    ? 'បញ្ចូលឈ្មោះអ្នកប្រើ Admin និងពាក្យសម្ងាត់'
+                    : 'បញ្ចូលឈ្មោះអ្នកប្រើប្រាស់ និងពាក្យសម្ងាត់'}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => {
-                  setMode('signin');
+                  setLoginRole((prev) => (prev === 'admin' ? 'user' : 'admin'));
                   setFeedback(null);
                 }}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
-                  mode === 'signin' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold shrink-0 transition ${
+                  loginRole === 'admin'
+                    ? 'border-purple-600 bg-purple-600 text-white shadow-2xs'
+                    : 'border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100'
                 }`}
               >
-                <LogIn className="h-3.5 w-3.5" /> ចូលគណនី
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('signup');
-                  setFeedback(null);
-                }}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
-                  mode === 'signup' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                <UserPlus className="h-3.5 w-3.5" /> បង្កើតគណនីថ្មី
+                <Crown className="h-3 w-3" />
+                {loginRole === 'admin' ? 'Admin Mode' : 'ចូលជា Admin'}
               </button>
             </div>
           )}
@@ -195,17 +193,23 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             {mode !== 'recovery' && (
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  អ៊ីមែល (Email) *
+                  {loginRole === 'admin'
+                    ? 'ឈ្មោះអ្នកប្រើប្រាស់ Admin (Username / Email) *'
+                    : 'ឈ្មោះអ្នកប្រើប្រាស់ (User Name) *'}
                 </label>
                 <div className="relative">
-                  <Mail className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
+                  <User className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
                   <input
-                    type="email"
+                    type="text"
                     required
-                    autoComplete="email"
+                    autoComplete="username"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="teacher@school.edu.kh"
+                    placeholder={
+                      loginRole === 'admin'
+                        ? 'admin@school.edu.kh'
+                        : 'បញ្ចូល User Name ឬ Email'
+                    }
                     className="w-full rounded-xl border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -300,8 +304,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   ? 'រក្សាទុកពាក្យសម្ងាត់ថ្មី'
                   : mode === 'forgot'
                   ? 'ផ្ញើតំណកំណត់ពាក្យសម្ងាត់'
-                  : mode === 'signup'
-                  ? 'ចុះឈ្មោះគណនី Supabase Auth'
+                  : loginRole === 'admin'
+                  ? 'ចូលប្រើជា Admin'
                   : 'ចូលប្រើប្រាស់កម្មវិធី'}
               </span>
             </button>

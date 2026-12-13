@@ -337,12 +337,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          {/* 1-Tap Act As Any Homeroom Teacher (No Login Needed!) */}
+          {/* 1-Tap Act As Any Teacher (No Code Needed!) */}
           <div className="rounded-2xl bg-white/10 p-3.5 backdrop-blur-xs space-y-2.5">
             <div className="flex items-center justify-between">
               <p className="text-xs font-extrabold text-amber-200 flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5" />
-                ដើរតួជាគណនីគ្រូបង្រៀនភ្លាមៗ (មិនចាំបាច់ Login)
+                ចូលជាគ្រូបង្រៀនណាមួយភ្លាមៗ (មិនបាច់កូដ)
               </p>
               <button
                 onClick={() => onNavigate('settings')}
@@ -352,11 +352,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             </div>
 
-            {db.teachers.filter(
-              (t) => t.active && t.hasAppAccount !== false && Boolean(t.accessCode.trim() && t.pin.trim())
-            ).length === 0 ? (
+            {db.teachers.filter((t) => t.active !== false).length === 0 ? (
               <div className="rounded-xl bg-white/10 border border-white/15 px-3 py-3 text-xs text-indigo-100 flex items-center justify-between gap-2">
-                <span>មិនទាន់មានគណនីគ្រូបង្រៀនដែលបើកការចូលប្រើ App នៅឡើយទេ។</span>
+                <span>មិនទាន់មានបញ្ជីគ្រូបង្រៀនក្នុងសាលានៅឡើយទេ។</span>
                 <button
                   type="button"
                   onClick={() => onNavigate('settings')}
@@ -368,12 +366,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
               {db.teachers
-                .filter(
-                  (t) =>
-                    t.active &&
-                    t.hasAppAccount !== false &&
-                    Boolean(t.accessCode.trim() && t.pin.trim())
-                )
+                .filter((t) => t.active !== false)
                 .map((tch) => {
                   const hrCls = db.classes.find((c) => c.id === tch.homeroomClassId);
                   const teachCnt = (tch.teachingClassIds || []).filter(
@@ -389,15 +382,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       onClick={() => onActAsTeacher?.(tch)}
                       className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2.5 text-left text-slate-900 shadow-xs hover:bg-amber-50 active:scale-[0.98] transition"
                     >
-                      <div className="min-w-0">
-                        <p className="text-xs font-extrabold truncate">{tch.fullName}</p>
-                        <p className="text-[10px] text-slate-500 truncate">
-                          {hrCls ? `⭐ ${hrCls.name}` : 'បង្រៀន'}
-                          {teachCnt > 0 ? ` + 📘 ${teachCnt} ថ្នាក់` : ''} • {stuCnt} នាក់
-                        </p>
+                      <div className="flex items-center gap-2 min-w-0">
+                        {tch.photoUrl ? (
+                          <img
+                            src={tch.photoUrl}
+                            alt={tch.fullName}
+                            className="h-8 w-8 rounded-xl object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="h-8 w-8 rounded-xl bg-indigo-100 text-indigo-800 flex items-center justify-center text-xs font-extrabold shrink-0">
+                            {(tch.fullName || 'គ').trim().charAt(0)}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold truncate">{tch.fullName}</p>
+                          <p className="text-[10px] text-slate-500 truncate">
+                            {hrCls ? `⭐ ${hrCls.name}` : 'បង្រៀន'}
+                            {teachCnt > 0 ? ` + 📘 ${teachCnt} ថ្នាក់` : ''} • {stuCnt} នាក់
+                          </p>
+                        </div>
                       </div>
                       <span className="rounded-lg bg-purple-700 px-2 py-1 text-[10px] font-bold text-white shrink-0">
-                        ដើរតួ →
+                        ចូលភ្លាម →
                       </span>
                     </button>
                   );

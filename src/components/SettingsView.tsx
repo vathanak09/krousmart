@@ -3,6 +3,7 @@ import {
   BookOpen,
   Building2,
   CalendarDays,
+  Camera,
   Check,
   CheckCircle2,
   Cloud,
@@ -51,6 +52,11 @@ import {
   TRACK_LABEL_MAP,
 } from '../utils/constants';
 import { normalizeDatabase } from '../utils/seedData';
+import { processAndUploadImage } from '../utils/imageHelper';
+import {
+  downloadStudentExcelTemplate,
+  parseSchoolStudentsAndClassesFromExcel,
+} from '../utils/excelHelper';
 import { AppSelect } from './ui/SystemControls';
 
 interface SettingsViewProps {
@@ -64,6 +70,7 @@ interface SettingsViewProps {
     setAsActive?: boolean,
     teacherRole?: 'homeroom' | 'teaching'
   ) => void;
+  onBulkImportStudentsAndClasses?: (newClasses: Classroom[], newStudents: Student[]) => void;
   onDeleteClassroom: (classId: string) => void;
   onSelectActiveClass: (classId: string) => void;
   onAppointClassLeader: (
@@ -117,6 +124,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   cloudUserEmail,
   onUpdateSettings,
   onSaveClassroom,
+  onBulkImportStudentsAndClasses,
   onDeleteClassroom,
   onSelectActiveClass,
   onAppointClassLeader,
@@ -207,7 +215,152 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showLinkExistingModal, setShowLinkExistingModal] = useState(false);
 
   const [editingTeacher, setEditingTeacher] = useState<TeacherAccount | null>(null);
+  const [teacherPhotoUploading, setTeacherPhotoUploading] = useState(false);
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const bulkStudentImportRef = useRef<HTMLInputElement>(null);
+
+  const handleSchoolBulkStudentImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const result = await parseSchoolStudentsAndClassesFromExcel(
+        file,
+        db.classes,
+        db.settings,
+        db.students.length
+      );
+      if (result.studentsToAdd.length === 0) {
+        triggerToast(
+          result.skippedNoClassCount > 0
+            ? 'សូមបំពេញជួរឈរ "ថ្នាក់ទី(បច្ចុប្បន្ន)" ដូចជា 7A, 10C ដើម្បីបង្កើតថ្នាក់ស្វ័យប្រវត្តិ!'
+            : 'រកមិនឃើញទិន្នន័យសិស្សនៅក្នុងឯកសារ Excel នេះទេ។'
+        );
+        return;
+      }
+      if (onBulkImportStudentsAndClasses) {
+        onBulkImportStudentsAndClasses(result.newClassesToCreate, result.studentsToAdd);
+      } else {
+        result.newClassesToCreate.forEach((cls) => onSaveClassroom(cls, false));
+      }
+      const breakdown = result.classSummary
+        .map((c) => `${c.className} (${c.count}${c.created ? ' ★ថ្មី' : ''})`)
+        .join(', ');
+      triggerToast(
+        `នាំចូលសិស្ស ${result.studentsToAdd.length} នាក់ (${result.newClassesToCreate.length} ថ្នាក់ថ្មី)៖ ${breakdown}`
+      );
+    } catch (err) {
+      console.error('School bulk student import failed:', err);
+      triggerToast('មានបញ្ហាក្នុងការអាន Excel សូមពិនិត្យគំរូ 28 Fields');
+    }
+  };
+
+  const extractClipboardImageFile = (e: React.ClipboardEvent): File | null => {
+    const items = e.clipboardData?.items;
+    if (items) {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) return file;
+        }
+      }
+    }
+    const files = e.clipboardData?.files;
+    if (files) {
+      for (let i = 0; i < files.length; i++) {
+        if (files[i].type.startsWith('image/')) return files[i];
+      }
+    }
+    return null;
+  };
+
+  const applyTeacherPhotoFile = async (file: File, onUrl: (url: string) => void) => {
+    setTeacherPhotoUploading(true);
+    try {
+      const url = await processAndUploadImage(file);
+      onUrl(url);
+      triggerToast('បានផ្ទុករូបភាពគ្រូបង្រៀនរួចរាល់!');
+    } catch (err) {
+      console.error('Teacher photo upload error:', err);
+      triggerToast('មិនអាចផ្ទុករូបភាពបានទេ សូមសាកល្បងម្ដងទៀត');
+    } finally {
+      setTeacherPhotoUploading(false);
+    }
+  };
+
+  const renderTeacherPhotoEditor = (
+    photoUrl: string | undefined,
+    fullName: string,
+    onUrl: (url: string) => void,
+    inputId: string
+  ) => (
+    <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3 flex flex-col sm:flex-row sm:items-center gap-3">
+      <div className="relative h-16 w-16 shrink-0 rounded-2xl overflow-hidden border border-slate-200 bg-white flex items-center justify-center shadow-2xs">
+        {photoUrl ? (
+          <img
+            src={photoUrl}
+            alt={fullName || 'រូបភាពគ្រូបង្រៀន'}
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          <div className="flex flex-col items-center justify-center text-slate-400">
+            <Camera className="h-5 w-5" />
+            <span className="text-[9px] font-bold mt-0.5">រូបគ្រូ</span>
+          </div>
+        )}
+        {teacherPhotoUploading && (
+          <div className="absolute inset-0 bg-slate-900/55 flex items-center justify-center text-[10px] font-bold text-white">
+            កំពុងផ្ទុក...
+          </div>
+        )}
+      </div>
+      <div className="min-w-0 flex-1 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <label
+            htmlFor={inputId}
+            className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-[11px] font-extrabold text-white shadow-2xs hover:bg-indigo-700"
+          >
+            <Upload className="h-3.5 w-3.5" /> ជ្រើសរូបពីឧបករណ៍
+          </label>
+          <input
+            id={inputId}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) void applyTeacherPhotoFile(f, onUrl);
+            }}
+          />
+          {photoUrl && (
+            <button
+              type="button"
+              onClick={() => onUrl('')}
+              className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-700"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> លុបរូប
+            </button>
+          )}
+        </div>
+        <div
+          tabIndex={0}
+          onPaste={(e) => {
+            const img = extractClipboardImageFile(e);
+            if (img) {
+              e.preventDefault();
+              e.stopPropagation();
+              void applyTeacherPhotoFile(img, onUrl);
+            }
+          }}
+          className="rounded-xl border border-dashed border-indigo-300 bg-white px-2.5 py-1.5 text-[11px] text-indigo-800 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+        >
+          ឬចុច <kbd className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] font-extrabold">Ctrl + V</kbd> ដើម្បីបិទភ្ជាប់រូបភាពគ្រូបង្រៀនដោយផ្ទាល់
+        </div>
+      </div>
+    </div>
+  );
 
   const triggerToast = (msg: string) => {
     setToastMsg(msg);
@@ -297,6 +450,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       fullName: '',
       phone: '',
       email: '',
+      photoUrl: '',
       accessCode: '',
       pin: '',
       hasAppAccount: false,
@@ -324,7 +478,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       fullName: editingTeacher.fullName.trim(),
       hasAppAccount: hasAcc,
       accessCode: hasAcc
-        ? editingTeacher.accessCode.trim().toUpperCase() ||
+        ? editingTeacher.accessCode.trim() ||
           `TCH-${Math.random().toString(36).slice(2, 5).toUpperCase()}`
         : '',
       pin: hasAcc ? editingTeacher.pin.trim() || generateSixDigitPin() : '',
@@ -469,7 +623,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onSaveTeacherAccount({
       ...teacherProfileForm,
       fullName: teacherProfileForm.fullName.trim(),
-      accessCode: teacherProfileForm.accessCode.trim().toUpperCase() || 'TCH-01',
+      accessCode: teacherProfileForm.accessCode.trim() || 'TCH-01',
       pin: teacherProfileForm.pin.trim() || generateSixDigitPin(),
     });
     triggerToast('បានរក្សាទុកព័ត៌មានគណនីរបស់អ្នក!');
@@ -974,6 +1128,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <form
             onSubmit={handleSaveTeacherProfile}
+            onPaste={(e) => {
+              const img = extractClipboardImageFile(e);
+              if (img) {
+                e.preventDefault();
+                void applyTeacherPhotoFile(img, (url) =>
+                  setTeacherProfileForm((prev) => (prev ? { ...prev, photoUrl: url } : prev))
+                );
+              }
+            }}
             className="lg:col-span-2 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-4"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -985,6 +1148,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 សកម្ម
               </span>
             </div>
+
+            {renderTeacherPhotoEditor(
+              teacherProfileForm.photoUrl,
+              teacherProfileForm.fullName,
+              (url) => setTeacherProfileForm((prev) => (prev ? { ...prev, photoUrl: url } : prev)),
+              'teacher-self-photo-upload'
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -1042,32 +1212,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">កូដចូលប្រើ (Access Code)</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  ឈ្មោះអ្នកប្រើ / កូដ (User Name / Code)
+                </label>
                 <input
                   type="text"
                   value={teacherProfileForm.accessCode}
                   onChange={(e) =>
                     setTeacherProfileForm({
                       ...teacherProfileForm,
-                      accessCode: e.target.value.toUpperCase(),
+                      accessCode: e.target.value,
                     })
                   }
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono font-bold uppercase"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono font-bold"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">លេខកូដ PIN ៦ ខ្ទង់</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  ពាក្យសម្ងាត់ / PIN (Password / PIN)
+                </label>
                 <div className="flex items-center gap-1.5">
                   <input
                     type={showProfilePin ? 'text' : 'password'}
-                    inputMode="numeric"
-                    maxLength={6}
+                    maxLength={32}
                     value={teacherProfileForm.pin}
                     onChange={(e) =>
                       setTeacherProfileForm({ ...teacherProfileForm, pin: e.target.value })
                     }
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono font-bold tracking-widest"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono font-bold tracking-wider"
                   />
                   <button
                     type="button"
@@ -1376,36 +1549,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <ShieldCheck
-                          className={`h-4 w-4 shrink-0 ${
-                            hasAccount ? 'text-indigo-600' : 'text-slate-400'
-                          }`}
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {tch.photoUrl ? (
+                        <img
+                          src={tch.photoUrl}
+                          alt={tch.fullName}
+                          className="h-11 w-11 rounded-2xl object-cover border border-slate-200 shrink-0"
                         />
-                        <h3 className="text-sm font-extrabold text-slate-900 truncate">{tch.fullName}</h3>
-                        {tch.scheduleCode && (
-                          <span className="rounded-md bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-mono font-bold text-slate-700">
-                            {tch.scheduleCode}
-                          </span>
+                      ) : (
+                        <div className="h-11 w-11 rounded-2xl bg-indigo-100 text-indigo-800 flex items-center justify-center text-sm font-extrabold shrink-0">
+                          {(tch.fullName || 'គ').trim().charAt(0)}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <ShieldCheck
+                            className={`h-4 w-4 shrink-0 ${
+                              hasAccount ? 'text-indigo-600' : 'text-slate-400'
+                            }`}
+                          />
+                          <h3 className="text-sm font-extrabold text-slate-900 truncate">{tch.fullName}</h3>
+                          {tch.scheduleCode && (
+                            <span className="rounded-md bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-mono font-bold text-slate-700">
+                              {tch.scheduleCode}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5 break-words">
+                          {tch.teachingSubjects ? `${tch.teachingSubjects} • ` : ''}
+                          ទូរស័ព្ទ៖ {tch.phone || '—'}
+                          {hasAccount ? (
+                            <>
+                              {' '}
+                              • កូដ <strong className="font-mono">{tch.accessCode}</strong> • PIN{' '}
+                              <strong className="font-mono">{tch.pin}</strong>
+                            </>
+                          ) : null}
+                        </p>
+                        {(scheduledHoursCount > 0 || (tch.extraHours || 0) > 0) && (
+                          <p className="text-[11px] font-bold text-indigo-700 mt-0.5">
+                            ម៉ោងបង្រៀន {scheduledHoursCount} • ម៉ោងថែម {tch.extraHours || 0}
+                          </p>
                         )}
                       </div>
-                      <p className="text-xs text-slate-500 mt-0.5 break-words">
-                        {tch.teachingSubjects ? `${tch.teachingSubjects} • ` : ''}
-                        ទូរស័ព្ទ៖ {tch.phone || '—'}
-                        {hasAccount ? (
-                          <>
-                            {' '}
-                            • កូដ <strong className="font-mono">{tch.accessCode}</strong> • PIN{' '}
-                            <strong className="font-mono">{tch.pin}</strong>
-                          </>
-                        ) : null}
-                      </p>
-                      {(scheduledHoursCount > 0 || (tch.extraHours || 0) > 0) && (
-                        <p className="text-[11px] font-bold text-indigo-700 mt-0.5">
-                          ម៉ោងបង្រៀន {scheduledHoursCount} • ម៉ោងថែម {tch.extraHours || 0}
-                        </p>
-                      )}
                     </div>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0 ${
@@ -1446,28 +1632,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <CalendarDays className="h-3.5 w-3.5" /> កាលវិភាគ
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => onActAsTeacher(tch)}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-purple-700 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-purple-800"
+                    >
+                      <Crown className="h-3.5 w-3.5" /> ចូលជាគ្រូនេះ (មិនបាច់កូដ)
+                    </button>
                     {hasAccount && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => onActAsTeacher(tch)}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-purple-700 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-purple-800"
-                        >
-                          <Crown className="h-3.5 w-3.5" /> ដើរតួជាគ្រូនេះ
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => copyTeacherInvite(tch)}
-                          className="rounded-xl bg-sky-50 border border-sky-200 p-2 text-sky-800"
-                          title="ចម្លងផ្ញើ Telegram"
-                        >
-                          {copiedId === tch.id ? (
-                            <Check className="h-3.5 w-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        onClick={() => copyTeacherInvite(tch)}
+                        className="rounded-xl bg-sky-50 border border-sky-200 p-2 text-sky-800"
+                        title="ចម្លងផ្ញើ Telegram"
+                      >
+                        {copiedId === tch.id ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
                     )}
                     <button
                       type="button"
@@ -1507,17 +1691,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* ==================== ADMIN TAB: CLASSROOMS (GRADES 7-12) ==================== */}
       {subTab === 'classes' && isAdmin && (
         <div className="space-y-4">
+          <input
+            ref={bulkStudentImportRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={handleSchoolBulkStudentImport}
+            className="hidden"
+          />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-extrabold text-slate-900">
               បញ្ជីថ្នាក់រៀន {db.settings.schoolName ? `${db.settings.schoolName} ` : ''}(ថ្នាក់ទី ៧–១២)
             </h2>
-            <button
-              type="button"
-              onClick={() => startCreateNewClass('homeroom')}
-              className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-sm"
-            >
-              <FolderPlus className="h-4 w-4" /> បង្កើតថ្នាក់ថ្មី
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => downloadStudentExcelTemplate('សាលា')}
+                className="inline-flex items-center gap-1 rounded-2xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700"
+              >
+                <Download className="h-3.5 w-3.5" /> គំរូសិស្ស 28
+              </button>
+              <button
+                type="button"
+                onClick={() => bulkStudentImportRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-800"
+              >
+                <Upload className="h-3.5 w-3.5" /> បន្ថែមសិស្សសរុប (បែងថ្នាក់ស្វ័យប្រវត្តិ)
+              </button>
+              <button
+                type="button"
+                onClick={() => startCreateNewClass('homeroom')}
+                className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-sm"
+              >
+                <FolderPlus className="h-4 w-4" /> បង្កើតថ្នាក់ថ្មី
+              </button>
+            </div>
           </div>
 
           {db.classes.length === 0 ? (
@@ -1527,15 +1734,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 មិនទាន់មានថ្នាក់រៀននៅឡើយទេ
               </p>
               <p className="text-xs text-slate-500">
-                បង្កើតថ្នាក់រៀនពិតប្រាកដដំបូងរបស់អ្នក (ថ្នាក់ទី ៧–១២) ដោយជ្រើសគំរូមុខវិជ្ជាស្តង់ដារ MoEYS ឬកំណត់ផ្ទាល់ខ្លួន។
+                បង្កើតថ្នាក់រៀនពិតប្រាកដដំបូងរបស់អ្នក (ថ្នាក់ទី ៧–១២) ឬបញ្ចូលបញ្ជីសិស្សសរុប Excel ដើម្បីបែង និងបង្កើតថ្នាក់ដោយស្វ័យប្រវត្តិ។
               </p>
-              <button
-                type="button"
-                onClick={() => startCreateNewClass('homeroom')}
-                className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm"
-              >
-                <FolderPlus className="h-4 w-4" /> បង្កើតថ្នាក់ដំបូង
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => startCreateNewClass('homeroom')}
+                  className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm"
+                >
+                  <FolderPlus className="h-4 w-4" /> បង្កើតថ្នាក់ដំបូង
+                </button>
+                <button
+                  type="button"
+                  onClick={() => bulkStudentImportRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs font-extrabold text-emerald-800 shadow-xs"
+                >
+                  <Upload className="h-4 w-4" /> បន្ថែមសិស្សសរុប Excel (បង្កើតថ្នាក់ស្វ័យប្រវត្តិ)
+                </button>
+              </div>
             </div>
           ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -1943,6 +2159,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         >
           <form
             onSubmit={handleSaveTeacherSubmit}
+            onPaste={(e) => {
+              const img = extractClipboardImageFile(e);
+              if (img) {
+                e.preventDefault();
+                void applyTeacherPhotoFile(img, (url) =>
+                  setEditingTeacher((prev) => (prev ? { ...prev, photoUrl: url } : prev))
+                );
+              }
+            }}
             className="ks-modal-sheet max-w-md rounded-t-3xl sm:rounded-3xl bg-white p-4 sm:p-5 shadow-2xl space-y-3.5"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
@@ -1954,6 +2179,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <X className="h-5 w-5 text-slate-400" />
               </button>
             </div>
+
+            {renderTeacherPhotoEditor(
+              editingTeacher.photoUrl,
+              editingTeacher.fullName,
+              (url) => setEditingTeacher((prev) => (prev ? { ...prev, photoUrl: url } : prev)),
+              'admin-teacher-photo-upload'
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
@@ -2066,28 +2298,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {editingTeacher.hasAppAccount && (
                 <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-slate-200">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">កូដចូលប្រើ</label>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      ឈ្មោះអ្នកប្រើ / កូដ (Username)
+                    </label>
                     <input
                       type="text"
                       value={editingTeacher.accessCode}
                       onChange={(e) =>
                         setEditingTeacher({
                           ...editingTeacher,
-                          accessCode: e.target.value.toUpperCase(),
+                          accessCode: e.target.value,
                         })
                       }
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono font-bold uppercase"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono font-bold"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">PIN ៦ ខ្ទង់</label>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      ពាក្យសម្ងាត់ / PIN
+                    </label>
                     <input
                       type="text"
-                      inputMode="numeric"
-                      maxLength={6}
+                      maxLength={32}
                       value={editingTeacher.pin}
                       onChange={(e) => setEditingTeacher({ ...editingTeacher, pin: e.target.value })}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono font-bold tracking-widest"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono font-bold tracking-wider"
                     />
                   </div>
                 </div>

@@ -76,6 +76,7 @@ export function normalizeTeacherAccount(
 
   return {
     ...t,
+    photoUrl: typeof t.photoUrl === 'string' ? t.photoUrl : '',
     hasAppAccount,
     accessCode: t.accessCode || '',
     pin: t.pin || '',

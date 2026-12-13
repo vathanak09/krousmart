@@ -978,6 +978,44 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     setDb((prev) => (prev ? { ...prev, students: [...prev.students, ...newStudents] } : prev));
   };
 
+  const handleBulkImportStudentsAndClasses = (
+    newClasses: Classroom[],
+    newStudents: Student[]
+  ) => {
+    const newClassIds = newClasses.map((c) => c.id);
+    setDb((prev) => {
+      if (!prev) return prev;
+      const mergedClasses = [...prev.classes, ...newClasses];
+      const mergedTeachers =
+        session.role === 'teacher' && newClassIds.length > 0
+          ? prev.teachers.map((t) => {
+              if (t.id !== session.accountId) return t;
+              const nextTeach = Array.from(
+                new Set([...(t.teachingClassIds || []), ...newClassIds])
+              ).filter((id) => id !== t.homeroomClassId);
+              return {
+                ...t,
+                teachingClassIds: nextTeach,
+                assignedClassIds: [...(t.homeroomClassId ? [t.homeroomClassId] : []), ...nextTeach],
+              };
+            })
+          : prev.teachers;
+      return {
+        ...prev,
+        classes: mergedClasses,
+        teachers: mergedTeachers,
+        students: [...prev.students, ...newStudents],
+        activeClassId: prev.activeClassId || newClasses[0]?.id || '',
+      };
+    });
+    if (session.role === 'teacher' && newClassIds.length > 0) {
+      setSession((prev) => ({
+        ...prev,
+        assignedClassIds: Array.from(new Set([...prev.assignedClassIds, ...newClassIds])),
+      }));
+    }
+  };
+
   const handleDeleteStudent = (studentId: string) => {
     setDb((prev) =>
       prev
@@ -1728,6 +1766,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   session={session}
                   onSaveStudent={handleSaveStudent}
                   onBulkAddStudents={handleBulkAddStudents}
+                  onBulkImportStudentsAndClasses={handleBulkImportStudentsAndClasses}
                   onDeleteStudent={handleDeleteStudent}
                   onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
                   onSaveBehaviorLog={handleSaveBehaviorLog}
@@ -1804,6 +1843,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     cloudUserEmail={cloudUser?.email}
                     onUpdateSettings={handleUpdateSettings}
                     onSaveClassroom={handleSaveClassroom}
+                    onBulkImportStudentsAndClasses={handleBulkImportStudentsAndClasses}
                     onDeleteClassroom={handleDeleteClassroom}
                     onSelectActiveClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
                     onAppointClassLeader={handleAppointClassLeader}

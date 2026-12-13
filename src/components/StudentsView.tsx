@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Copy,
+  Download,
   Edit3,
   Eye,
   EyeOff,
@@ -48,7 +49,8 @@ import {
 } from '../utils/constants';
 import {
   downloadStudentExcelTemplate,
-  parseStudentsFromExcel,
+  exportStudentsToExcel,
+  parseSchoolStudentsAndClassesFromExcel,
 } from '../utils/excelHelper';
 import { calculatePeriodResults } from '../utils/grading';
 import { processAndUploadImage } from '../utils/imageHelper';
@@ -62,6 +64,7 @@ interface StudentsViewProps {
   session: ActiveSession;
   onSaveStudent: (student: Student) => void;
   onBulkAddStudents: (students: Student[]) => void;
+  onBulkImportStudentsAndClasses?: (newClasses: Classroom[], newStudents: Student[]) => void;
   onDeleteStudent: (studentId: string) => void;
   onUpdateClassroom: (classroom: Classroom) => void;
   onSaveBehaviorLog: (log: BehaviorLog) => void;
@@ -83,6 +86,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   session,
   onSaveStudent,
   onBulkAddStudents,
+  onBulkImportStudentsAndClasses,
   onDeleteStudent,
   onUpdateClassroom,
   onSaveBehaviorLog,
@@ -323,15 +327,39 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const imported = await parseStudentsFromExcel(file, activeClass.id, classStudents.length);
-      if (imported.length === 0) {
+      const result = await parseSchoolStudentsAndClassesFromExcel(
+        file,
+        db.classes,
+        db.settings,
+        db.students.length,
+        activeClass.id
+      );
+      if (result.studentsToAdd.length === 0) {
         alert('រកមិនឃើញទិន្នន័យសិស្សនៅក្នុងឯកសារ Excel នេះទេ។');
         return;
       }
-      onBulkAddStudents(imported);
-      alert(`បាននាំចូលសិស្សចំនួន ${imported.length} នាក់ ដោយជោគជ័យ!`);
+      if (onBulkImportStudentsAndClasses) {
+        onBulkImportStudentsAndClasses(result.newClassesToCreate, result.studentsToAdd);
+      } else {
+        onBulkAddStudents(
+          result.studentsToAdd.map((s) => ({ ...s, classId: activeClass.id }))
+        );
+      }
+      const summaryLines = result.classSummary
+        .map(
+          (item) =>
+            `• ${item.className}: ${item.count} នាក់${item.created ? ' (បង្កើតថ្នាក់ថ្មីស្វ័យប្រវត្តិ)' : ''}`
+        )
+        .join('\n');
+      alert(
+        `បាននាំចូលសិស្សសរុប ${result.studentsToAdd.length} នាក់${
+          result.newClassesToCreate.length > 0
+            ? ` និងបង្កើតថ្នាក់ថ្មី ${result.newClassesToCreate.length} ថ្នាក់ស្វ័យប្រវត្តិ`
+            : ''
+        }!\n\n${summaryLines}`
+      );
     } catch {
-      alert('មានបញ្ហាក្នុងការអានឯកសារ Excel សូមពិនិត្យទម្រង់គំរូ។');
+      alert('មានបញ្ហាក្នុងការអានឯកសារ Excel សូមពិនិត្យទម្រង់គំរូ 28 ជួរ។');
     } finally {
       e.target.value = '';
     }
@@ -489,22 +517,30 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               <input
                 ref={excelInputRef}
                 type="file"
-                accept=".xlsx,.xls"
+                accept=".xlsx,.xls,.csv"
                 onChange={handleExcelImport}
                 className="hidden"
               />
               <button
                 onClick={() => excelInputRef.current?.click()}
                 className="inline-flex items-center gap-1 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700"
+                title="បញ្ចូល Excel (បែងថ្នាក់ & បង្កើតថ្នាក់ស្វ័យប្រវត្តិ)"
               >
-                <Upload className="h-3.5 w-3.5" /> Excel
+                <Upload className="h-3.5 w-3.5" /> បន្ថែមសិស្ស Excel
               </button>
               <button
                 onClick={() => downloadStudentExcelTemplate(activeClass.name)}
                 className="inline-flex items-center gap-1 rounded-2xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600"
-                title="ទាញយកគំរូ Excel"
+                title="ទាញយកគំរូ Excel 28 Fields"
               >
-                <FileSpreadsheet className="h-3.5 w-3.5" /> គំរូ
+                <FileSpreadsheet className="h-3.5 w-3.5" /> គំរូ 28
+              </button>
+              <button
+                onClick={() => exportStudentsToExcel(filteredStudents, db.classes, activeClass.name)}
+                className="inline-flex items-center gap-1 rounded-2xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700"
+                title="នាំចេញបញ្ជីសិស្ស Excel"
+              >
+                <Download className="h-3.5 w-3.5" /> Export
               </button>
             </>
           )}
@@ -954,9 +990,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </div>
 
                 <p>
-                  <strong>មកពី៖</strong> {viewingStudent.enrollmentType || 'ឡើងថ្នាក់'}
-                  {viewingStudent.previousGrade ? ` • ថ្នាក់ទី៖ ${viewingStudent.previousGrade}` : ''}
+                  <strong>ថ្នាក់ទី(បច្ចុប្បន្ន)៖</strong> {activeClass.name}
+                  {viewingStudent.previousGrade ? ` • មកពីថ្នាក់៖ ${viewingStudent.previousGrade}` : ''}
                   {viewingStudent.previousSchool ? ` • មកពីសាលា៖ ${viewingStudent.previousSchool}` : ''}
+                  {viewingStudent.enrollmentType ? ` (${viewingStudent.enrollmentType})` : ''}
                 </p>
 
                 <p className="flex items-start gap-1">
@@ -1379,25 +1416,31 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </div>
               </div>
 
-              {/* 3. មកពី, ថ្នាក់ទី, មកពីសាលា */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-2xl bg-indigo-50/50 border border-indigo-100 p-3">
+              {/* 3. ថ្នាក់ទី(បច្ចុប្បន្ន), មកពីថ្នាក់, មកពីសាលា, ប្រភព */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 rounded-2xl bg-indigo-50/50 border border-indigo-100 p-3">
                 <div className="min-w-0">
-                  <label className="block text-[11px] font-bold text-indigo-900 mb-1">មកពី (ប្រភព)</label>
+                  <label className="block text-[11px] font-bold text-indigo-900 mb-1">
+                    ថ្នាក់ទី(បច្ចុប្បន្ន) *
+                  </label>
                   <AppSelect
-                    value={editingStudent.enrollmentType || 'ឡើងថ្នាក់'}
+                    value={editingStudent.classId}
                     onChange={(val) =>
                       setEditingStudent({
                         ...editingStudent,
-                        enrollmentType: val as StudentEnrollmentType,
+                        classId: val,
                       })
                     }
-                    title="ប្រភពសិស្ស (មកពី)"
-                    options={ENROLLMENT_TYPE_OPTIONS.map((t) => ({ value: t, label: t }))}
+                    title="ថ្នាក់ទី(បច្ចុប្បន្ន)"
+                    options={db.classes.map((c) => ({
+                      value: c.id,
+                      label: c.name,
+                      subLabel: c.gradeLevel,
+                    }))}
                     className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
                   />
                 </div>
                 <div className="min-w-0">
-                  <label className="block text-[11px] font-bold text-indigo-900 mb-1">ថ្នាក់ទី</label>
+                  <label className="block text-[11px] font-bold text-indigo-900 mb-1">មកពីថ្នាក់</label>
                   <input
                     type="text"
                     value={editingStudent.previousGrade || ''}
@@ -1418,6 +1461,21 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     }
                     placeholder={db.settings.schoolName}
                     className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-indigo-900 mb-1">ប្រភព (ឡើង/ផ្ទេរ)</label>
+                  <AppSelect
+                    value={editingStudent.enrollmentType || 'ឡើងថ្នាក់'}
+                    onChange={(val) =>
+                      setEditingStudent({
+                        ...editingStudent,
+                        enrollmentType: val as StudentEnrollmentType,
+                      })
+                    }
+                    title="ប្រភពសិស្ស"
+                    options={ENROLLMENT_TYPE_OPTIONS.map((t) => ({ value: t, label: t }))}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
                   />
                 </div>
               </div>

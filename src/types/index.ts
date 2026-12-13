@@ -54,6 +54,8 @@ export interface TeacherAccount {
   fullName: string;
   phone: string;
   email?: string;
+  /** Profile photo URL (uploaded to storage or compressed data URL) */
+  photoUrl?: string;
   /** True if teacher can log into the app with Access Code & PIN; false for school directory info only */
   hasAppAccount?: boolean;
   accessCode: string; // e.g. TCH-12A (optional when hasAppAccount is false)

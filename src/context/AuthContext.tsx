@@ -1,16 +1,32 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { JwtPayload, Session, User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
+import {
+  fetchStaffSession,
+  StaffAuthSession,
+  staffLogin,
+  staffLogout,
+  StaffRole,
+} from '../utils/staffClient';
+
+export type { StaffAuthSession, StaffRole };
 
 interface AuthContextValue {
   user: User | null;
   authSession: Session | null;
   claims: JwtPayload | null;
+  staffSession: StaffAuthSession | null;
   authLoading: boolean;
   isRecoveryMode: boolean;
   isAuthenticated: boolean;
+  isStaffAuthenticated: boolean;
   canAccessApp: boolean;
   signInWithPassword: (email: string, password: string) => Promise<void>;
+  signInAsStaff: (
+    username: string,
+    pin: string,
+    role?: StaffRole
+  ) => Promise<StaffAuthSession>;
   signUpWithEmail: (
     email: string,
     password: string
@@ -26,7 +42,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [authSession, setAuthSession] = useState<Session | null>(null);
   const [claims, setClaims] = useState<JwtPayload | null>(null);
-  const [authLoading, setAuthLoading] = useState<boolean>(Boolean(supabase));
+  const [staffSession, setStaffSession] = useState<StaffAuthSession | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [isRecoveryMode, setIsRecoveryMode] = useState<boolean>(false);
 
   const applyVerifiedSession = useCallback(async (nextSession: Session | null) => {
@@ -34,7 +51,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthSession(null);
       setUser(null);
       setClaims(null);
-      return;
+      return false;
     }
 
     try {
@@ -44,7 +61,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthSession(nextSession);
         setUser(nextSession.user);
         setClaims(data.claims);
-        return;
+        setStaffSession(null);
+        return true;
       }
 
       // Fallback check via getUser() if token verification threw an error
@@ -54,40 +72,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthSession(null);
         setUser(null);
         setClaims(null);
-        return;
+        return false;
       }
 
       setAuthSession(nextSession);
       setUser(userData.user);
       setClaims(null);
+      setStaffSession(null);
+      return true;
     } catch {
       // Keep local session if temporarily offline, otherwise clear cleanly on next auth check
       setAuthSession(nextSession);
       setUser(nextSession.user);
+      setStaffSession(null);
+      return true;
     }
   }, []);
 
   useEffect(() => {
-    if (!supabase) {
-      setAuthLoading(false);
-      return;
-    }
-
     let active = true;
 
     const init = async () => {
       try {
-        const {
-          data: { session },
-        } = await supabase!.auth.getSession();
+        if (supabase) {
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+          if (!active) return;
+          if (session) {
+            const hasAdmin = await applyVerifiedSession(session);
+            if (!active || hasAdmin) return;
+          }
+        }
+        const liveStaff = await fetchStaffSession();
         if (!active) return;
-        await applyVerifiedSession(session);
+        setStaffSession(liveStaff);
       } finally {
         if (active) setAuthLoading(false);
       }
     };
 
     init();
+
+    if (!supabase) {
+      return () => {
+        active = false;
+      };
+    }
 
     const {
       data: { subscription },
@@ -104,7 +135,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthLoading(false);
         return;
       }
-      await applyVerifiedSession(nextSession);
+      if (nextSession) {
+        await applyVerifiedSession(nextSession);
+      }
       setAuthLoading(false);
     });
 
@@ -116,12 +149,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signInWithPassword = async (email: string, password: string) => {
     if (!supabase) throw new Error('មិនទាន់បានកំណត់ Supabase Environment Variables ទេ។');
+    // Clear any lingering staff cookie when signing in as school Admin
+    if (staffSession) {
+      await staffLogout();
+      setStaffSession(null);
+    }
     const { data, error } = await supabase.auth.signInWithPassword({
       email: email.trim(),
       password,
     });
     if (error) throw error;
     await applyVerifiedSession(data.session);
+  };
+
+  const signInAsStaff = async (
+    username: string,
+    pin: string,
+    role?: StaffRole
+  ): Promise<StaffAuthSession> => {
+    const nextStaff = await staffLogin(username, pin, role);
+    if (supabase && authSession) {
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+      setAuthSession(null);
+      setUser(null);
+      setClaims(null);
+    }
+    setIsRecoveryMode(false);
+    setStaffSession(nextStaff);
+    return nextStaff;
   };
 
   const signUpWithEmail = async (email: string, password: string) => {
@@ -160,14 +215,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (supabase) {
       await supabase.auth.signOut().catch(() => {});
     }
+    await staffLogout();
     setIsRecoveryMode(false);
     setAuthSession(null);
     setUser(null);
     setClaims(null);
+    setStaffSession(null);
   };
 
   const isAuthenticated = Boolean(user && authSession);
-  const canAccessApp = isAuthenticated;
+  const isStaffAuthenticated = Boolean(staffSession && !isAuthenticated);
+  const canAccessApp = isAuthenticated || Boolean(staffSession);
 
   return (
     <AuthContext.Provider
@@ -175,11 +233,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         authSession,
         claims,
+        staffSession,
         authLoading,
         isRecoveryMode,
         isAuthenticated,
+        isStaffAuthenticated,
         canAccessApp,
         signInWithPassword,
+        signInAsStaff,
         signUpWithEmail,
         sendPasswordReset,
         updatePassword,

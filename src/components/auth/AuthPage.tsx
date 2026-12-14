@@ -12,6 +12,7 @@ import {
   Lock,
   ShieldCheck,
   User,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { isSupabaseConfigured } from '../../lib/supabase';
@@ -22,6 +23,8 @@ interface AuthPageProps {
   onAuthSuccess?: (targetPath?: string) => void;
 }
 
+type LoginTab = 'teacher' | 'class_leader' | 'admin';
+
 export const AuthPage: React.FC<AuthPageProps> = ({
   initialMode = 'signin',
   intendedPath = '/dashboard',
@@ -30,6 +33,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const {
     isRecoveryMode,
     signInWithPassword,
+    signInAsStaff,
     sendPasswordReset,
     updatePassword,
   } = useAuth();
@@ -41,13 +45,23 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     if (isRecoveryMode) setMode('recovery');
   }, [isRecoveryMode]);
 
-  const [loginRole, setLoginRole] = useState<'user' | 'admin'>('user');
+  const [loginTab, setLoginTab] = useState<LoginTab>('teacher');
+  const [staffUser, setStaffUser] = useState('');
+  const [staffPin, setStaffPin] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const switchLoginTab = (next: LoginTab) => {
+    setLoginTab(next);
+    setStaffPin('');
+    setPassword('');
+    setShowPassword(false);
+    setFeedback(null);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,6 +85,21 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         return;
       }
 
+      if (mode === 'signin' && (loginTab === 'teacher' || loginTab === 'class_leader')) {
+        const cleanUser = staffUser.trim();
+        const cleanPin = staffPin.trim();
+        if (!cleanUser || !cleanPin) {
+          throw new Error(
+            loginTab === 'class_leader'
+              ? 'សូមបញ្ចូលឈ្មោះសិស្ស/កូដថ្នាក់ និងលេខកូដ PIN។'
+              : 'សូមបញ្ចូល User Name/កូដគ្រូ និងលេខកូដ PIN។'
+          );
+        }
+        await signInAsStaff(cleanUser, cleanPin, loginTab);
+        onAuthSuccess?.(intendedPath);
+        return;
+      }
+
       const trimmedUser = email.trim();
       const defaultDomain = import.meta.env.VITE_AUTH_EMAIL_DOMAIN?.trim();
       const resolvedIdentifier =
@@ -79,9 +108,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           : `${trimmedUser}@${defaultDomain.replace(/^@/, '')}`;
 
       if (!resolvedIdentifier.includes('@')) {
-        throw new Error(
-          'ទំព័រនេះប្រើសម្រាប់ចូលគណនីសាលា Supabase Auth (Email + Password) ជាមុនសិន។ ដើម្បីចូលជា «គ្រូបង្រៀន» ឬ «ប្រធាន/អនុប្រធានថ្នាក់» ដោយប្រើ User Name និង PIN សូមឱ្យ Admin ចូលគណនីសាលាជាមុន រួចចុចប៊ូតុង «ប្ដូរ» នៅក្នុងកម្មវិធី។'
-        );
+        throw new Error('សូមបញ្ចូលអ៊ីមែល Admin សាលា (ឧ. admin@school.edu.kh)។');
       }
 
       if (mode === 'forgot') {
@@ -107,6 +134,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       setLoading(false);
     }
   };
+
+  const isStaffMode = mode === 'signin' && (loginTab === 'teacher' || loginTab === 'class_leader');
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-100 via-indigo-50/70 to-blue-50 flex flex-col items-center justify-center p-4">
@@ -142,32 +171,72 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
         <div className="p-5 sm:p-6 space-y-4">
           {mode === 'signin' && (
-            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-              <div className="min-w-0">
-                <p className="text-xs font-extrabold text-slate-800 truncate">
-                  {loginRole === 'admin' ? 'ចូលប្រើជា Admin សាលា' : 'ចូលប្រើប្រាស់ប្រព័ន្ធ'}
-                </p>
-                <p className="text-[11px] text-slate-500 truncate">
-                  {loginRole === 'admin'
-                    ? 'បញ្ចូលអ៊ីមែល Admin និងពាក្យសម្ងាត់ (Supabase Auth)'
-                    : 'ចូលគណនីសាលា (Email) ជាមុន រួចប្ដូរទៅគ្រូ/ប្រធានដោយ PIN'}
-                </p>
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-slate-800 truncate">
+                    {loginTab === 'admin'
+                      ? 'ចូលប្រើជា Admin សាលា'
+                      : loginTab === 'class_leader'
+                      ? 'ចូលប្រើជាប្រធាន/អនុប្រធានថ្នាក់'
+                      : 'ចូលប្រើជាគ្រូបង្រៀន'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {loginTab === 'admin'
+                      ? 'អ៊ីមែល Admin និងពាក្យសម្ងាត់ (Supabase Auth)'
+                      : 'ចូលផ្ទាល់ពីទូរស័ព្ទដោយមិនបាច់វាយ Email សាលា'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => switchLoginTab(loginTab === 'admin' ? 'teacher' : 'admin')}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold shrink-0 transition ${
+                    loginTab === 'admin'
+                      ? 'border-purple-600 bg-purple-600 text-white shadow-2xs'
+                      : 'border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100'
+                  }`}
+                >
+                  <Crown className="h-3 w-3" />
+                  {loginTab === 'admin' ? 'ត្រឡប់ទៅគ្រូ' : 'ចូលជា Admin'}
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setLoginRole((prev) => (prev === 'admin' ? 'user' : 'admin'));
-                  setFeedback(null);
-                }}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold shrink-0 transition ${
-                  loginRole === 'admin'
-                    ? 'border-purple-600 bg-purple-600 text-white shadow-2xs'
-                    : 'border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100'
-                }`}
-              >
-                <Crown className="h-3 w-3" />
-                {loginRole === 'admin' ? 'Admin Mode' : 'ចូលជា Admin'}
-              </button>
+
+              {loginTab !== 'admin' && (
+                <div
+                  role="tablist"
+                  aria-label="ជ្រើសប្រភេទគណនី"
+                  className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={loginTab === 'teacher'}
+                    onClick={() => switchLoginTab('teacher')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-extrabold transition min-w-0 ${
+                      loginTab === 'teacher'
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-800'
+                    }`}
+                  >
+                    <User className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">គ្រូបង្រៀន</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={loginTab === 'class_leader'}
+                    onClick={() => switchLoginTab('class_leader')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-extrabold transition min-w-0 ${
+                      loginTab === 'class_leader'
+                        ? 'bg-white text-emerald-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-800'
+                    }`}
+                  >
+                    <Users className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">ប្រធាន/អនុ</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -183,99 +252,158 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               type="button"
               onClick={() => {
                 setMode('signin');
+                setLoginTab('admin');
                 setFeedback(null);
               }}
               className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:underline"
             >
-              <ArrowLeft className="h-3.5 w-3.5" /> ត្រឡប់ទៅចូលគណនី
+              <ArrowLeft className="h-3.5 w-3.5" /> ត្រឡប់ទៅចូលគណនី Admin
             </button>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-3">
-            {mode !== 'recovery' && (
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {loginRole === 'admin'
-                    ? 'អ៊ីមែល Admin (Supabase Email) *'
-                    : 'អ៊ីមែលសាលា (School Email) *'}
-                </label>
-                <div className="relative">
-                  <User className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
-                  <input
-                    type="text"
-                    required
-                    autoComplete="username"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder={
-                      loginRole === 'admin'
-                        ? 'admin@school.edu.kh'
-                        : 'បញ្ចូល User Name ឬ Email'
-                    }
-                    className="w-full rounded-xl border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-            )}
-
-            {mode !== 'forgot' && (
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-bold text-slate-700">
-                    {mode === 'recovery' ? 'ពាក្យសម្ងាត់ថ្មី *' : 'ពាក្យសម្ងាត់ *'}
+            {isStaffMode ? (
+              <>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {loginTab === 'class_leader'
+                      ? 'កូដថ្នាក់ / ឈ្មោះសិស្ស / អត្តលេខ *'
+                      : 'User Name / កូដគ្រូ / លេខទូរស័ព្ទ *'}
                   </label>
-                  {mode === 'signin' && (
+                  <div className="relative">
+                    <User className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
+                    <input
+                      type="text"
+                      required
+                      autoComplete="username"
+                      value={staffUser}
+                      onChange={(e) => setStaffUser(e.target.value)}
+                      placeholder={
+                        loginTab === 'class_leader'
+                          ? 'ឧ. 10C ឬ CLS-XXX ឬ ឈ្មោះសិស្ស'
+                          : 'ឧ. TCH-XXX ឬ ឈ្មោះគ្រូ ឬ 012...'
+                      }
+                      className="w-full rounded-xl border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    លេខកូដ PIN *
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      maxLength={32}
+                      autoComplete="current-password"
+                      value={staffPin}
+                      onChange={(e) => setStaffPin(e.target.value)}
+                      placeholder="បញ្ចូល PIN (អក្សរខ្មែរ/ឡាតាំងក៏បាន)"
+                      className="w-full rounded-xl border border-slate-300 pl-10 pr-10 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
+                    />
                     <button
                       type="button"
-                      onClick={() => {
-                        setMode('forgot');
-                        setFeedback(null);
-                      }}
-                      className="text-[11px] font-bold text-indigo-600 hover:underline"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600"
+                      aria-label={showPassword ? 'លាក់ PIN' : 'មើល PIN'}
                     >
-                      ភ្លេចពាក្យសម្ងាត់?
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
-                  )}
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-slate-500">
+                    ទទួលបានកូដ និង PIN ពី Admin សាលា ឬគ្រូបន្ទុកថ្នាក់របស់អ្នក។
+                  </p>
                 </div>
-                <div className="relative">
-                  <KeyRound className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="យ៉ាងតិច ៦ តួអក្សរ"
-                    className="w-full rounded-xl border border-slate-300 pl-10 pr-10 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600"
-                    aria-label="មើលពាក្យសម្ងាត់"
-                  >
-                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-              </div>
-            )}
+              </>
+            ) : (
+              <>
+                {mode !== 'recovery' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      អ៊ីមែល Admin (Supabase Email) *
+                    </label>
+                    <div className="relative">
+                      <User className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
+                      <input
+                        type="text"
+                        required
+                        autoComplete="username"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="admin@school.edu.kh"
+                        className="w-full rounded-xl border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
 
-            {mode === 'recovery' && (
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  បញ្ជាក់ពាក្យសម្ងាត់ថ្មីម្ដងទៀត *
-                </label>
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  minLength={6}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="វាយពាក្យសម្ងាត់ម្ដងទៀត"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
-                />
-              </div>
+                {mode !== 'forgot' && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-bold text-slate-700">
+                        {mode === 'recovery' ? 'ពាក្យសម្ងាត់ថ្មី *' : 'ពាក្យសម្ងាត់ *'}
+                      </label>
+                      {mode === 'signin' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMode('forgot');
+                            setFeedback(null);
+                          }}
+                          className="text-[11px] font-bold text-indigo-600 hover:underline"
+                        >
+                          ភ្លេចពាក្យសម្ងាត់?
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <KeyRound className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="យ៉ាងតិច ៦ តួអក្សរ"
+                        className="w-full rounded-xl border border-slate-300 pl-10 pr-10 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600"
+                        aria-label="មើលពាក្យសម្ងាត់"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {mode === 'recovery' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      បញ្ជាក់ពាក្យសម្ងាត់ថ្មីម្ដងទៀត *
+                    </label>
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="វាយពាក្យសម្ងាត់ម្ដងទៀត"
+                      className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                )}
+              </>
             )}
 
             {feedback && (
@@ -287,17 +415,23 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 }`}
               >
                 {feedback.type === 'ok' && <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />}
-                <span>{feedback.text}</span>
+                <span className="min-w-0 break-words">{feedback.text}</span>
               </div>
             )}
 
             <button
               type="submit"
-              disabled={loading || !isSupabaseConfigured}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-4 py-3 text-sm font-extrabold text-white shadow-md hover:bg-indigo-700 disabled:opacity-50 active:scale-[0.99] transition"
+              disabled={loading || (!isStaffMode && !isSupabaseConfigured)}
+              className={`flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-extrabold text-white shadow-md disabled:opacity-50 active:scale-[0.99] transition ${
+                isStaffMode && loginTab === 'class_leader'
+                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : 'bg-indigo-600 hover:bg-indigo-700'
+              }`}
             >
               {loading ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
+              ) : isStaffMode ? (
+                <ShieldCheck className="h-4 w-4" />
               ) : (
                 <Cloud className="h-4 w-4" />
               )}
@@ -306,17 +440,20 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   ? 'រក្សាទុកពាក្យសម្ងាត់ថ្មី'
                   : mode === 'forgot'
                   ? 'ផ្ញើតំណកំណត់ពាក្យសម្ងាត់'
-                  : loginRole === 'admin'
+                  : loginTab === 'admin'
                   ? 'ចូលប្រើជា Admin'
-                  : 'ចូលប្រើប្រាស់កម្មវិធី'}
+                  : loginTab === 'class_leader'
+                  ? 'ចូលជាប្រធាន/អនុប្រធានថ្នាក់'
+                  : 'ចូលជាគ្រូបង្រៀន'}
               </span>
             </button>
           </form>
 
-          {!isSupabaseConfigured && (
+          {!isStaffMode && !isSupabaseConfigured && (
             <div className="border-t border-slate-100 pt-3">
               <p className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2.5 leading-relaxed">
-                មិនទាន់ឃើញការកំណត់ <code>VITE_SUPABASE_URL</code> និង <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> ក្នុង Environment Variables ទេ។ សូមភ្ជាប់ Supabase ជាមុនសិន។
+                មិនទាន់ឃើញការកំណត់ <code>VITE_SUPABASE_URL</code> និង{' '}
+                <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> ក្នុង Environment Variables ទេ។ សូមភ្ជាប់ Supabase ជាមុនសិន។
               </p>
             </div>
           )}

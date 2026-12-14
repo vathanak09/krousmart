@@ -70,7 +70,7 @@ export interface CloudSyncResult {
  */
 export const REALTIME_CLOUD_TABLES = [] as const;
 
-const OPTIONAL_YEAR_TABLES = [
+export const OPTIONAL_YEAR_TABLES = [
   'teaching_logs',
   'attendance_records',
   'assignments',
@@ -82,7 +82,7 @@ const OPTIONAL_YEAR_TABLES = [
   'homeroom_narrative_reports',
 ] as const;
 
-const CORE_LOADED_TABLES = [
+export const CORE_LOADED_TABLES = [
   'school_academic_years',
   'school_teacher_accounts',
   'classrooms',
@@ -105,7 +105,7 @@ const YEAR_SCOPED_TABLES = new Set([
   'homeroom_narrative_reports',
 ]);
 
-interface SyncSignatureState {
+export interface SyncSignatureState {
   profileSig: string;
   tables: Record<string, Map<string, string>>;
 }
@@ -257,7 +257,7 @@ function assertNoSupabaseError(
 
 // ==================== SHARED DB ROW MAPPERS ====================
 
-function mapAcademicYearRow(y: Record<string, unknown>): AcademicYearPack {
+export function mapAcademicYearRow(y: Record<string, unknown>): AcademicYearPack {
   const id = normalizeAcademicYearId(String(y.id || '2026-2027'));
   return {
     id,
@@ -268,7 +268,7 @@ function mapAcademicYearRow(y: Record<string, unknown>): AcademicYearPack {
   };
 }
 
-function mapClassroomRow(row: Record<string, unknown>, idx: number): Classroom {
+export function mapClassroomRow(row: Record<string, unknown>, idx: number): Classroom {
   return {
     id: String(row.id),
     name: String(row.name || ''),
@@ -299,7 +299,7 @@ function mapClassroomRow(row: Record<string, unknown>, idx: number): Classroom {
   };
 }
 
-function mapTeacherRow(
+export function mapTeacherRow(
   row: Record<string, unknown>,
   validClassIdSet: Set<string>,
   yearId: string
@@ -335,7 +335,7 @@ function mapTeacherRow(
   return normalizeTeacherAccount(rawTeacher, validClassIdSet, yearId);
 }
 
-function mapStudentRow(row: Record<string, unknown>): Student {
+export function mapStudentRow(row: Record<string, unknown>): Student {
   return {
     id: String(row.id),
     classId: String(row.class_id),
@@ -386,7 +386,7 @@ function mapStudentRow(row: Record<string, unknown>): Student {
   };
 }
 
-function mapTeachingLogRow(row: Record<string, unknown>): TeachingLog {
+export function mapTeachingLogRow(row: Record<string, unknown>): TeachingLog {
   return {
     id: String(row.id),
     classId: String(row.class_id),
@@ -404,7 +404,7 @@ function mapTeachingLogRow(row: Record<string, unknown>): TeachingLog {
   };
 }
 
-function mapAttendanceRow(row: Record<string, unknown>): AttendanceRecord {
+export function mapAttendanceRow(row: Record<string, unknown>): AttendanceRecord {
   return {
     id: String(row.id),
     classId: String(row.class_id),
@@ -423,7 +423,7 @@ function mapAttendanceRow(row: Record<string, unknown>): AttendanceRecord {
   };
 }
 
-function mapAssignmentRow(row: Record<string, unknown>): Assignment {
+export function mapAssignmentRow(row: Record<string, unknown>): Assignment {
   return {
     id: String(row.id),
     classId: String(row.class_id),
@@ -440,7 +440,7 @@ function mapAssignmentRow(row: Record<string, unknown>): Assignment {
   };
 }
 
-function mapSubmissionRow(row: Record<string, unknown>): AssignmentSubmission {
+export function mapSubmissionRow(row: Record<string, unknown>): AssignmentSubmission {
   return {
     id: String(row.id),
     assignmentId: String(row.assignment_id),
@@ -452,7 +452,7 @@ function mapSubmissionRow(row: Record<string, unknown>): AssignmentSubmission {
   };
 }
 
-function mapScoreSheetRow(row: Record<string, unknown>): ClassScoreSheet {
+export function mapScoreSheetRow(row: Record<string, unknown>): ClassScoreSheet {
   return {
     id: String(row.id),
     classId: String(row.class_id),
@@ -470,7 +470,7 @@ function mapScoreSheetRow(row: Record<string, unknown>): ClassScoreSheet {
   };
 }
 
-function mapAccessAccountRow(row: Record<string, unknown>): ClassAccessAccount {
+export function mapAccessAccountRow(row: Record<string, unknown>): ClassAccessAccount {
   return {
     id: String(row.id),
     classId: String(row.class_id),
@@ -486,7 +486,7 @@ function mapAccessAccountRow(row: Record<string, unknown>): ClassAccessAccount {
   };
 }
 
-function mapBehaviorLogRow(row: Record<string, unknown>): BehaviorLog {
+export function mapBehaviorLogRow(row: Record<string, unknown>): BehaviorLog {
   return {
     id: String(row.id),
     classId: String(row.class_id),
@@ -499,7 +499,7 @@ function mapBehaviorLogRow(row: Record<string, unknown>): BehaviorLog {
   };
 }
 
-function mapClassDailyLogRow(row: Record<string, unknown>): ClassDailyLog {
+export function mapClassDailyLogRow(row: Record<string, unknown>): ClassDailyLog {
   return {
     id: String(row.id),
     classId: String(row.class_id),
@@ -515,7 +515,7 @@ function mapClassDailyLogRow(row: Record<string, unknown>): ClassDailyLog {
   };
 }
 
-function mapPriorTranscriptRow(row: Record<string, unknown>): PriorYearTranscript {
+export function mapPriorTranscriptRow(row: Record<string, unknown>): PriorYearTranscript {
   return {
     id: String(row.id),
     studentId: String(row.student_id),
@@ -536,7 +536,7 @@ function mapPriorTranscriptRow(row: Record<string, unknown>): PriorYearTranscrip
   };
 }
 
-function mapHomeroomReportRow(row: Record<string, unknown>): HomeroomNarrativeReport {
+export function mapHomeroomReportRow(row: Record<string, unknown>): HomeroomNarrativeReport {
   return {
     id: String(row.id),
     classId: String(row.class_id),
@@ -568,7 +568,7 @@ function buildProfileCore(db: AppDatabase, yearId: string) {
   };
 }
 
-function classroomCoreRow(userId: string, c: Classroom) {
+export function classroomCoreRow(userId: string, c: Classroom) {
   return {
     teacher_id: userId,
     id: c.id,
@@ -595,7 +595,7 @@ function classroomCoreRow(userId: string, c: Classroom) {
   };
 }
 
-function studentCoreRow(userId: string, s: Student) {
+export function studentCoreRow(userId: string, s: Student) {
   return {
     teacher_id: userId,
     id: s.id,
@@ -647,7 +647,7 @@ function studentCoreRow(userId: string, s: Student) {
   };
 }
 
-function teacherCoreRow(userId: string, t: TeacherAccount) {
+export function teacherCoreRow(userId: string, t: TeacherAccount) {
   return {
     teacher_id: userId,
     id: t.id,
@@ -699,7 +699,7 @@ function submissionCoreRow(userId: string, s: AssignmentSubmission) {
   };
 }
 
-function teachingLogCoreRow(userId: string, l: TeachingLog) {
+export function teachingLogCoreRow(userId: string, l: TeachingLog) {
   return {
     teacher_id: userId,
     id: l.id,
@@ -716,7 +716,7 @@ function teachingLogCoreRow(userId: string, l: TeachingLog) {
   };
 }
 
-function attendanceCoreRow(userId: string, r: AttendanceRecord) {
+export function attendanceCoreRow(userId: string, r: AttendanceRecord) {
   return {
     teacher_id: userId,
     id: r.id,
@@ -736,7 +736,7 @@ function attendanceCoreRow(userId: string, r: AttendanceRecord) {
   };
 }
 
-function scoreSheetCoreRow(userId: string, sh: ClassScoreSheet) {
+export function scoreSheetCoreRow(userId: string, sh: ClassScoreSheet) {
   return {
     teacher_id: userId,
     id: sh.id,
@@ -753,7 +753,7 @@ function scoreSheetCoreRow(userId: string, sh: ClassScoreSheet) {
   };
 }
 
-function accessAccountCoreRow(userId: string, a: ClassAccessAccount) {
+export function accessAccountCoreRow(userId: string, a: ClassAccessAccount) {
   return {
     teacher_id: userId,
     id: a.id,
@@ -769,7 +769,7 @@ function accessAccountCoreRow(userId: string, a: ClassAccessAccount) {
   };
 }
 
-function behaviorLogCoreRow(userId: string, b: BehaviorLog) {
+export function behaviorLogCoreRow(userId: string, b: BehaviorLog) {
   return {
     teacher_id: userId,
     id: b.id,
@@ -783,7 +783,7 @@ function behaviorLogCoreRow(userId: string, b: BehaviorLog) {
   };
 }
 
-function classDailyLogCoreRow(userId: string, d: ClassDailyLog) {
+export function classDailyLogCoreRow(userId: string, d: ClassDailyLog) {
   return {
     teacher_id: userId,
     id: d.id,
@@ -799,7 +799,7 @@ function classDailyLogCoreRow(userId: string, d: ClassDailyLog) {
   };
 }
 
-function priorTranscriptCoreRow(userId: string, p: PriorYearTranscript) {
+export function priorTranscriptCoreRow(userId: string, p: PriorYearTranscript) {
   return {
     teacher_id: userId,
     id: p.id,
@@ -821,7 +821,7 @@ function priorTranscriptCoreRow(userId: string, p: PriorYearTranscript) {
   };
 }
 
-function homeroomReportCoreRow(userId: string, r: HomeroomNarrativeReport) {
+export function homeroomReportCoreRow(userId: string, r: HomeroomNarrativeReport) {
   return {
     teacher_id: userId,
     id: r.id,
@@ -848,7 +848,7 @@ function buildYearSignatures<T extends { id: string }>(
   return map;
 }
 
-function getDedupedValidSlices(db: AppDatabase, yearId: string, nowIso = '') {
+export function getDedupedValidSlices(db: AppDatabase, yearId: string, nowIso = '') {
   const yearList: AcademicYearPack[] =
     (db.academicYears || []).length > 0
       ? db.academicYears
@@ -904,7 +904,7 @@ function getDedupedValidSlices(db: AppDatabase, yearId: string, nowIso = '') {
   };
 }
 
-function buildSyncSignatureState(userId: string, yearId: string, db: AppDatabase): SyncSignatureState {
+export function buildSyncSignatureState(userId: string, yearId: string, db: AppDatabase): SyncSignatureState {
   const s = getDedupedValidSlices(db, yearId);
   return {
     profileSig: stableStringify(buildProfileCore(db, yearId)),
@@ -931,7 +931,7 @@ function buildSyncSignatureState(userId: string, yearId: string, db: AppDatabase
   };
 }
 
-function snapshotDatabaseCloudIds(db: AppDatabase, yearId: string): Record<string, Set<string>> {
+export function snapshotDatabaseCloudIds(db: AppDatabase, yearId: string): Record<string, Set<string>> {
   const s = getDedupedValidSlices(db, yearId);
   return {
     school_academic_years: new Set(s.yearList.map((x) => x.id)),
@@ -998,7 +998,7 @@ export function seedCloudSyncBaseline(
   });
 }
 
-function filterChangedItems<T extends { id: string }>(
+export function filterChangedItems<T extends { id: string }>(
   items: T[],
   nextSigs: Map<string, string>,
   prevSigs: Map<string, string> | undefined,

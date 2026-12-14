@@ -63,6 +63,18 @@ import {
   syncDatabaseToCloud,
 } from './utils/supabaseSync';
 import {
+  clearStaffSyncMemory,
+  fetchStaffCloudHeader,
+  fetchStaffDatabase,
+  fetchStaffMissingTables,
+  fetchStaffScopedClass,
+  getStaffCloudKey,
+  getStaffSessionMeta,
+  seedStaffSyncBaseline,
+  StaffApiError,
+  syncStaffDatabaseToCloud,
+} from './utils/staffClient';
+import {
   createEmptyDatabase,
   normalizeDatabase,
   normalizeTeacherAccount,
@@ -286,7 +298,11 @@ export const App: React.FC = () => {
 };
 
 const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavigatePath }) => {
-  const { user: cloudUser, signOut } = useAuth();
+  const { user: cloudUser, staffSession, signOut } = useAuth();
+  const isStaffMode = Boolean(staffSession && !cloudUser);
+  const cloudKey = cloudUser?.id || (staffSession ? getStaffCloudKey(staffSession) : null);
+  const hasCloudSession = Boolean(cloudUser || staffSession);
+  const accountLabel = cloudUser?.email || staffSession?.displayName || '';
   const [db, setDb] = useState<AppDatabase | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
     currentPath === '/login' || currentPath === '/reset-password'
@@ -364,8 +380,18 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     [navigateToTab]
   );
 
-  // Default to Admin so school owner immediately has full control & 1-tap Act-as-Teacher
+  // Default to Admin for Supabase Auth school owners; lock to staffSession for direct Teacher/Leader login
   const [session, setSession] = useState<ActiveSession>(() => {
+    if (staffSession && !cloudUser) {
+      return {
+        role: staffSession.role,
+        accountId: staffSession.accountId,
+        displayName: staffSession.displayName,
+        leaderPosition: staffSession.leaderPosition as ActiveSession['leaderPosition'],
+        assignedClassIds: staffSession.assignedClassIds,
+        impersonatingFromAdmin: false,
+      };
+    }
     try {
       const saved = localStorage.getItem(SESSION_STORAGE_KEY);
       if (saved) {
@@ -385,6 +411,19 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       impersonatingFromAdmin: false,
     };
   });
+
+  useEffect(() => {
+    if (!isStaffMode || !staffSession) return;
+    setSession({
+      role: staffSession.role,
+      accountId: staffSession.accountId,
+      displayName: staffSession.displayName,
+      leaderPosition: staffSession.leaderPosition as ActiveSession['leaderPosition'],
+      assignedClassIds: staffSession.assignedClassIds,
+      impersonatingFromAdmin: false,
+    });
+    setRoleModalOpen(false);
+  }, [isStaffMode, staffSession]);
 
   // Supabase Cloud Sync & Realtime state
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
@@ -415,12 +454,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   }, [db]);
 
   useEffect(() => {
+    if (isStaffMode) return;
     try {
       localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
     } catch {
       // ignore
     }
-  }, [session]);
+  }, [session, isStaffMode]);
 
   const [yearModalOpen, setYearModalOpen] = useState(false);
   const [yearSwitching, setYearSwitching] = useState(false);
@@ -451,24 +491,33 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
   }, [db?.settings?.typography]);
 
+  const handleStaffAuthExpired = useCallback(async () => {
+    await signOut();
+    setCloudSyncError(null);
+    onNavigatePath('/login');
+  }, [signOut, onNavigatePath]);
+
   const pushDbToCloudNow = useCallback(
-    async (userId: string, snapshot: AppDatabase, options?: { forceFull?: boolean }) => {
+    async (syncKey: string, snapshot: AppDatabase, options?: { forceFull?: boolean }) => {
       isPushingCloudRef.current = true;
       setCloudSyncing(true);
       setSaveStatus('saving');
       try {
-        const res = await syncDatabaseToCloud(userId, snapshot, options);
+        const res =
+          isStaffMode && staffSession
+            ? await syncStaffDatabaseToCloud(staffSession, snapshot, options)
+            : await syncDatabaseToCloud(syncKey, snapshot, options);
         pendingCloudSnapshotRef.current = null;
         if (res.cloudUpdatedAt) {
-          writeCloudCacheMeta(userId, snapshot.activeAcademicYearId, {
+          writeCloudCacheMeta(syncKey, snapshot.activeAcademicYearId, {
             cloudUpdatedAt: res.cloudUpdatedAt,
             loadedTables: res.loadedTables,
             verifiedAt: Date.now(),
           });
         }
         try {
-          const pendingYearKey = getPendingSyncKey(userId, snapshot.activeAcademicYearId);
-          const pendingLegacyKey = getPendingSyncKey(userId);
+          const pendingYearKey = getPendingSyncKey(syncKey, snapshot.activeAcademicYearId);
+          const pendingLegacyKey = getPendingSyncKey(syncKey);
           if (pendingYearKey) localStorage.removeItem(pendingYearKey);
           if (pendingLegacyKey) localStorage.removeItem(pendingLegacyKey);
         } catch {
@@ -478,6 +527,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         setSaveStatus('saved');
         setLastRealtimeSyncAt(new Date().toISOString());
       } catch (err) {
+        if (err instanceof StaffApiError && err.status === 401) {
+          await handleStaffAuthExpired();
+          return;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         console.error('Supabase cloud sync error:', err);
         setCloudSyncError(msg);
@@ -487,33 +540,35 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         setCloudSyncing(false);
       }
     },
-    []
+    [isStaffMode, staffSession, handleStaffAuthExpired]
   );
 
   // 1 & 2. Unified startup + Cache-Version-Gated Cloud hydration (0 data-table egress on unchanged F5 reloads)
   useEffect(() => {
-    if (!cloudUser) {
+    if (!cloudKey) {
       hydratedUserIdRef.current = null;
       initialCloudHydratedRef.current = false;
       clearCloudSyncMemory();
+      clearStaffSyncMemory();
       setCloudRealtimeStatus('disconnected');
       return;
     }
-    if (hydratedUserIdRef.current === cloudUser.id && dbRef.current) return;
-    hydratedUserIdRef.current = cloudUser.id;
+    if (hydratedUserIdRef.current === cloudKey && dbRef.current) return;
+    hydratedUserIdRef.current = cloudKey;
     initialCloudHydratedRef.current = false;
 
     let active = true;
-    const savedYearId = getSavedActiveYearId(cloudUser.id);
-    const legacyDbKey = getDbStorageKey(cloudUser.id);
-    const scopedYearDbKey = savedYearId ? getDbStorageKey(cloudUser.id, savedYearId) : legacyDbKey;
+    const savedYearId = getSavedActiveYearId(cloudKey);
+    const legacyDbKey = getDbStorageKey(cloudKey);
+    const scopedYearDbKey = savedYearId ? getDbStorageKey(cloudKey, savedYearId) : legacyDbKey;
 
     let localParsed: AppDatabase | null = null;
     try {
-      const rawScoped =
-        localStorage.getItem(scopedYearDbKey) ||
-        localStorage.getItem(legacyDbKey) ||
-        localStorage.getItem(LOCAL_STORAGE_KEY);
+      const rawScoped = isStaffMode
+        ? localStorage.getItem(scopedYearDbKey) || localStorage.getItem(legacyDbKey)
+        : localStorage.getItem(scopedYearDbKey) ||
+          localStorage.getItem(legacyDbKey) ||
+          localStorage.getItem(LOCAL_STORAGE_KEY);
       if (rawScoped) {
         localParsed = normalizeDatabase(JSON.parse(rawScoped));
       }
@@ -521,17 +576,17 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       // ignore
     }
     const targetPendingYear = savedYearId || localParsed?.activeAcademicYearId;
-    const pendingYearKey = getPendingSyncKey(cloudUser.id, targetPendingYear);
-    const pendingLegacyKey = getPendingSyncKey(cloudUser.id);
+    const pendingYearKey = getPendingSyncKey(cloudKey, targetPendingYear);
+    const pendingLegacyKey = getPendingSyncKey(cloudKey);
     const hasPendingLocalSync = Boolean(
       (pendingYearKey && localStorage.getItem(pendingYearKey)) ||
         (pendingLegacyKey && localStorage.getItem(pendingLegacyKey))
     );
 
     if (localParsed) {
-      applyHydratedDb(localParsed, cloudUser.id);
+      applyHydratedDb(localParsed, cloudKey);
     } else {
-      applyHydratedDb(createEmptyDatabase(), cloudUser.id);
+      applyHydratedDb(createEmptyDatabase(), cloudKey);
     }
 
     (async () => {
@@ -539,14 +594,14 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       try {
         const neededTablesForCurrentTab = TAB_REQUIRED_TABLES[activeTabRef.current] || [];
 
-        if (hasPendingLocalSync && localParsed) {
-          await pushDbToCloudNow(cloudUser.id, localParsed, { forceFull: true });
+        if (hasPendingLocalSync && localParsed && !isStaffMode) {
+          await pushDbToCloudNow(cloudKey, localParsed, { forceFull: true });
           return;
         }
 
         // Fast ~150-byte cloud version gate before pulling full tables
         const cacheMeta = localParsed
-          ? readCloudCacheMeta(cloudUser.id, localParsed.activeAcademicYearId)
+          ? readCloudCacheMeta(cloudKey, localParsed.activeAcademicYearId)
           : null;
         if (
           localParsed &&
@@ -554,7 +609,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           cacheMeta.loadedTables.length > 0 &&
           Date.now() - cacheMeta.verifiedAt < CLOUD_CACHE_TTL_MS
         ) {
-          const header = await fetchCloudSyncHeader(cloudUser.id);
+          const header =
+            isStaffMode && staffSession
+              ? await fetchStaffCloudHeader()
+              : await fetchCloudSyncHeader(cloudKey);
           if (!active) return;
           const headerYear = header?.activeAcademicYearId || localParsed.activeAcademicYearId;
           if (
@@ -563,24 +621,44 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             header.updatedAt === cacheMeta.cloudUpdatedAt &&
             headerYear === localParsed.activeAcademicYearId
           ) {
-            seedCloudSyncBaseline(
-              cloudUser.id,
-              localParsed.activeAcademicYearId,
-              localParsed,
-              header.updatedAt,
-              cacheMeta.loadedTables
-            );
-            const { db: withTabTables, fetchedTables } = await fetchMissingCloudTables(
-              cloudUser.id,
-              localParsed,
-              neededTablesForCurrentTab
-            );
+            if (isStaffMode && staffSession) {
+              seedStaffSyncBaseline(
+                staffSession,
+                localParsed.activeAcademicYearId,
+                localParsed,
+                header.updatedAt,
+                cacheMeta.loadedTables
+              );
+            } else {
+              seedCloudSyncBaseline(
+                cloudKey,
+                localParsed.activeAcademicYearId,
+                localParsed,
+                header.updatedAt,
+                cacheMeta.loadedTables
+              );
+            }
+            const { db: withTabTables, fetchedTables } =
+              isStaffMode && staffSession
+                ? await fetchStaffMissingTables(
+                    staffSession,
+                    localParsed,
+                    neededTablesForCurrentTab
+                  )
+                : await fetchMissingCloudTables(
+                    cloudKey,
+                    localParsed,
+                    neededTablesForCurrentTab
+                  );
             if (!active) return;
             if (fetchedTables.length > 0) {
-              applyHydratedDb(withTabTables, cloudUser.id);
+              applyHydratedDb(withTabTables, cloudKey);
             }
-            const nextMeta = getCloudSessionMeta(cloudUser.id, localParsed.activeAcademicYearId);
-            writeCloudCacheMeta(cloudUser.id, localParsed.activeAcademicYearId, {
+            const nextMeta =
+              isStaffMode && staffSession
+                ? getStaffSessionMeta(cloudKey, localParsed.activeAcademicYearId)
+                : getCloudSessionMeta(cloudKey, localParsed.activeAcademicYearId);
+            writeCloudCacheMeta(cloudKey, localParsed.activeAcademicYearId, {
               cloudUpdatedAt: header.updatedAt,
               loadedTables: nextMeta?.loadedTables || cacheMeta.loadedTables,
               verifiedAt: Date.now(),
@@ -594,10 +672,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         }
 
         // Cloud version changed or cache cold: fetch ONLY core + active tab's tables
-        const cloudDb = await fetchCloudDatabase(cloudUser.id, undefined, {
-          tables: neededTablesForCurrentTab,
-          fallbackBaseDb: localParsed,
-        });
+        const cloudDb =
+          isStaffMode && staffSession
+            ? await fetchStaffDatabase(staffSession, undefined, {
+                tables: neededTablesForCurrentTab,
+                fallbackBaseDb: localParsed,
+              })
+            : await fetchCloudDatabase(cloudKey, undefined, {
+                tables: neededTablesForCurrentTab,
+                fallbackBaseDb: localParsed,
+              });
         if (!active) return;
 
         if (cloudDb) {
@@ -606,10 +690,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             preferredClassId && cloudDb.classes.some((c) => c.id === preferredClassId)
               ? { ...cloudDb, activeClassId: preferredClassId }
               : cloudDb;
-          applyHydratedDb(hydratedCloud, cloudUser.id);
-          const sessionMeta = getCloudSessionMeta(cloudUser.id, hydratedCloud.activeAcademicYearId);
+          applyHydratedDb(hydratedCloud, cloudKey);
+          const sessionMeta =
+            isStaffMode && staffSession
+              ? getStaffSessionMeta(cloudKey, hydratedCloud.activeAcademicYearId)
+              : getCloudSessionMeta(cloudKey, hydratedCloud.activeAcademicYearId);
           if (sessionMeta?.cloudUpdatedAt) {
-            writeCloudCacheMeta(cloudUser.id, hydratedCloud.activeAcademicYearId, {
+            writeCloudCacheMeta(cloudKey, hydratedCloud.activeAcademicYearId, {
               cloudUpdatedAt: sessionMeta.cloudUpdatedAt,
               loadedTables: sessionMeta.loadedTables,
               verifiedAt: Date.now(),
@@ -620,18 +707,23 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           lastHeaderCheckAtRef.current = Date.now();
           setLastRealtimeSyncAt(new Date().toISOString());
         } else if (
+          !isStaffMode &&
           localParsed &&
           (localParsed.classes.length > 0 ||
             localParsed.teachers.length > 0 ||
             Boolean(localParsed.settings.schoolName))
         ) {
-          await pushDbToCloudNow(cloudUser.id, localParsed, { forceFull: true });
+          await pushDbToCloudNow(cloudKey, localParsed, { forceFull: true });
         } else {
           setCloudSyncError(null);
           setSaveStatus('saved');
         }
       } catch (err) {
         if (!active) return;
+        if (err instanceof StaffApiError && err.status === 401) {
+          await handleStaffAuthExpired();
+          return;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         console.error('Supabase cloud hydration error:', err);
         setCloudSyncError(msg);
@@ -647,59 +739,65 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     return () => {
       active = false;
     };
-  }, [cloudUser?.id, applyHydratedDb, pushDbToCloudNow]);
+  }, [cloudKey, isStaffMode, staffSession, applyHydratedDb, pushDbToCloudNow, handleStaffAuthExpired]);
 
   // 2a. Lazy-load missing tables on tab change or when opening the Academic Year transition modal
   const ensureCloudTablesLoaded = useCallback(
     async (requiredTables: string[]) => {
-      if (!cloudUser || !initialCloudHydratedRef.current || !dbRef.current) return;
+      if (!cloudKey || !initialCloudHydratedRef.current || !dbRef.current) return;
       if (isPushingCloudRef.current || pendingCloudSnapshotRef.current) return;
       try {
         const curDb = dbRef.current;
-        const { db: nextDb, fetchedTables } = await fetchMissingCloudTables(
-          cloudUser.id,
-          curDb,
-          requiredTables
-        );
+        const { db: nextDb, fetchedTables } =
+          isStaffMode && staffSession
+            ? await fetchStaffMissingTables(staffSession, curDb, requiredTables)
+            : await fetchMissingCloudTables(cloudKey, curDb, requiredTables);
         if (fetchedTables.length === 0 || !dbRef.current) return;
         const preservedActiveClassId =
           dbRef.current.activeClassId &&
           nextDb.classes.some((c) => c.id === dbRef.current!.activeClassId)
             ? dbRef.current.activeClassId
             : nextDb.activeClassId;
-        applyHydratedDb({ ...nextDb, activeClassId: preservedActiveClassId }, cloudUser.id);
-        const sessionMeta = getCloudSessionMeta(cloudUser.id, nextDb.activeAcademicYearId);
-        const existingLocalMeta = readCloudCacheMeta(cloudUser.id, nextDb.activeAcademicYearId);
-        writeCloudCacheMeta(cloudUser.id, nextDb.activeAcademicYearId, {
+        applyHydratedDb({ ...nextDb, activeClassId: preservedActiveClassId }, cloudKey);
+        const sessionMeta =
+          isStaffMode && staffSession
+            ? getStaffSessionMeta(cloudKey, nextDb.activeAcademicYearId)
+            : getCloudSessionMeta(cloudKey, nextDb.activeAcademicYearId);
+        const existingLocalMeta = readCloudCacheMeta(cloudKey, nextDb.activeAcademicYearId);
+        writeCloudCacheMeta(cloudKey, nextDb.activeAcademicYearId, {
           cloudUpdatedAt:
             sessionMeta?.cloudUpdatedAt || existingLocalMeta?.cloudUpdatedAt || '',
           loadedTables: sessionMeta?.loadedTables || existingLocalMeta?.loadedTables || [],
           verifiedAt: Date.now(),
         });
       } catch (err) {
+        if (err instanceof StaffApiError && err.status === 401) {
+          await handleStaffAuthExpired();
+          return;
+        }
         console.error('Lazy cloud table load error:', err);
       }
     },
-    [cloudUser, applyHydratedDb]
+    [cloudKey, isStaffMode, staffSession, applyHydratedDb, handleStaffAuthExpired]
   );
 
   useEffect(() => {
-    if (!cloudUser || !db?.activeAcademicYearId || !initialCloudHydratedRef.current) return;
+    if (!cloudKey || !db?.activeAcademicYearId || !initialCloudHydratedRef.current) return;
     const req = TAB_REQUIRED_TABLES[activeTab] || [];
     if (req.length > 0) {
       void ensureCloudTablesLoaded(req);
     }
-  }, [activeTab, cloudUser, db?.activeAcademicYearId, ensureCloudTablesLoaded]);
+  }, [activeTab, cloudKey, db?.activeAcademicYearId, ensureCloudTablesLoaded]);
 
   useEffect(() => {
-    if (yearModalOpen && cloudUser && initialCloudHydratedRef.current) {
+    if (yearModalOpen && cloudKey && !isStaffMode && initialCloudHydratedRef.current) {
       void ensureCloudTablesLoaded(['attendance_records', 'class_score_sheets']);
     }
-  }, [yearModalOpen, cloudUser, ensureCloudTablesLoaded]);
+  }, [yearModalOpen, cloudKey, isStaffMode, ensureCloudTablesLoaded]);
 
   // 2b. Lightweight tab-focus cloud check (replaces Realtime WebSocket to eliminate Realtime Egress)
   useEffect(() => {
-    if (!cloudUser) {
+    if (!cloudKey) {
       setCloudRealtimeStatus('disconnected');
       return;
     }
@@ -713,8 +811,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       if (Date.now() - lastHeaderCheckAtRef.current < 90_000) return;
 
       const curDb = dbRef.current;
-      const pendingYearKey = getPendingSyncKey(cloudUser.id, curDb.activeAcademicYearId);
-      const pendingLegacyKey = getPendingSyncKey(cloudUser.id);
+      const pendingYearKey = getPendingSyncKey(cloudKey, curDb.activeAcademicYearId);
+      const pendingLegacyKey = getPendingSyncKey(cloudKey);
       if (
         (pendingYearKey && localStorage.getItem(pendingYearKey)) ||
         (pendingLegacyKey && localStorage.getItem(pendingLegacyKey))
@@ -724,9 +822,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
       lastHeaderCheckAtRef.current = Date.now();
       try {
-        const header = await fetchCloudSyncHeader(cloudUser.id);
+        const header =
+          isStaffMode && staffSession
+            ? await fetchStaffCloudHeader()
+            : await fetchCloudSyncHeader(cloudKey);
         if (!active || !header?.updatedAt) return;
-        const localMeta = readCloudCacheMeta(cloudUser.id, curDb.activeAcademicYearId);
+        const localMeta = readCloudCacheMeta(cloudKey, curDb.activeAcademicYearId);
         if (
           localMeta?.cloudUpdatedAt === header.updatedAt &&
           (!header.activeAcademicYearId ||
@@ -735,10 +836,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           return;
         }
 
-        const remoteDb = await fetchCloudDatabase(cloudUser.id, curDb.activeAcademicYearId, {
-          tables: TAB_REQUIRED_TABLES[activeTabRef.current],
-          fallbackBaseDb: curDb,
-        });
+        const remoteDb =
+          isStaffMode && staffSession
+            ? await fetchStaffDatabase(staffSession, curDb.activeAcademicYearId, {
+                tables: TAB_REQUIRED_TABLES[activeTabRef.current],
+                fallbackBaseDb: curDb,
+              })
+            : await fetchCloudDatabase(cloudKey, curDb.activeAcademicYearId, {
+                tables: TAB_REQUIRED_TABLES[activeTabRef.current],
+                fallbackBaseDb: curDb,
+              });
         if (!active || !remoteDb || !dbRef.current) return;
         const preservedActiveClassId =
           dbRef.current.activeClassId &&
@@ -747,11 +854,14 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             : remoteDb.activeClassId;
         const applied = applyHydratedDb(
           { ...remoteDb, activeClassId: preservedActiveClassId },
-          cloudUser.id
+          cloudKey
         );
-        const sessionMeta = getCloudSessionMeta(cloudUser.id, applied.activeAcademicYearId);
+        const sessionMeta =
+          isStaffMode && staffSession
+            ? getStaffSessionMeta(cloudKey, applied.activeAcademicYearId)
+            : getCloudSessionMeta(cloudKey, applied.activeAcademicYearId);
         if (sessionMeta?.cloudUpdatedAt) {
-          writeCloudCacheMeta(cloudUser.id, applied.activeAcademicYearId, {
+          writeCloudCacheMeta(cloudKey, applied.activeAcademicYearId, {
             cloudUpdatedAt: sessionMeta.cloudUpdatedAt,
             loadedTables: sessionMeta.loadedTables,
             verifiedAt: Date.now(),
@@ -762,7 +872,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         setLastRealtimeSyncAt(new Date().toISOString());
         setRealtimeToastMsg('🔄 បានទទួលទិន្នន័យថ្មីពី Supabase Cloud');
         window.setTimeout(() => setRealtimeToastMsg(''), 2400);
-      } catch {
+      } catch (err) {
+        if (err instanceof StaffApiError && err.status === 401) {
+          await handleStaffAuthExpired();
+        }
         // Ignore transient background focus checks
       }
     };
@@ -772,19 +885,19 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       active = false;
       document.removeEventListener('visibilitychange', checkCloudUpdateOnFocus);
     };
-  }, [cloudUser?.id, applyHydratedDb]);
+  }, [cloudKey, isStaffMode, staffSession, applyHydratedDb, handleStaffAuthExpired]);
 
   // 3. Auto-persist locally immediately & diff-sync real data changes to Supabase Database
   useEffect(() => {
-    if (!db || !cloudUser) return;
+    if (!db || !cloudKey) return;
 
-    setSavedActiveYearId(cloudUser.id, db.activeAcademicYearId);
+    setSavedActiveYearId(cloudKey, db.activeAcademicYearId);
     try {
       localStorage.setItem(
-        getDbStorageKey(cloudUser.id, db.activeAcademicYearId),
+        getDbStorageKey(cloudKey, db.activeAcademicYearId),
         JSON.stringify(db)
       );
-      localStorage.setItem(getDbStorageKey(cloudUser.id), JSON.stringify(db));
+      localStorage.setItem(getDbStorageKey(cloudKey), JSON.stringify(db));
     } catch {
       // ignore
     }
@@ -799,7 +912,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
     lastCloudBasisRef.current = db;
 
-    const pendingKey = getPendingSyncKey(cloudUser.id, db.activeAcademicYearId);
+    const pendingKey = getPendingSyncKey(cloudKey, db.activeAcademicYearId);
     if (pendingKey) {
       try {
         localStorage.setItem(pendingKey, String(Date.now()));
@@ -813,20 +926,20 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
-      void pushDbToCloudNow(cloudUser.id, db);
+      void pushDbToCloudNow(cloudKey, db);
     }, 1500);
-  }, [db, cloudUser, pushDbToCloudNow]);
+  }, [db, cloudKey, pushDbToCloudNow]);
 
   // Flush queued cloud save if user refreshes or closes tab right after clicking Save
   useEffect(() => {
-    if (!cloudUser) return;
+    if (!cloudKey) return;
     const flushPending = () => {
       if (pendingCloudSnapshotRef.current && !isPushingCloudRef.current) {
         if (saveTimerRef.current) {
           window.clearTimeout(saveTimerRef.current);
           saveTimerRef.current = null;
         }
-        void pushDbToCloudNow(cloudUser.id, pendingCloudSnapshotRef.current);
+        void pushDbToCloudNow(cloudKey, pendingCloudSnapshotRef.current);
       }
     };
     const handleVisibilityChange = () => {
@@ -840,35 +953,38 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       window.removeEventListener('pagehide', flushPending);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [cloudUser, pushDbToCloudNow]);
+  }, [cloudKey, pushDbToCloudNow]);
 
   const handleManualCloudSync = async () => {
-    if (!cloudUser || !db) return;
-    await pushDbToCloudNow(cloudUser.id, db, { forceFull: true });
+    if (!cloudKey || !db) return;
+    await pushDbToCloudNow(cloudKey, db, { forceFull: !isStaffMode });
   };
 
   const handleManualCloudPull = async () => {
-    if (!cloudUser) return;
+    if (!cloudKey) return;
     setCloudSyncing(true);
     try {
-      const remoteDb = await fetchCloudDatabase(
-        cloudUser.id,
-        dbRef.current?.activeAcademicYearId
-      );
+      const remoteDb =
+        isStaffMode && staffSession
+          ? await fetchStaffDatabase(staffSession, dbRef.current?.activeAcademicYearId)
+          : await fetchCloudDatabase(cloudKey, dbRef.current?.activeAcademicYearId);
       if (remoteDb) {
         try {
-          const pendingYearKey = getPendingSyncKey(cloudUser.id, remoteDb.activeAcademicYearId);
-          const pendingLegacyKey = getPendingSyncKey(cloudUser.id);
+          const pendingYearKey = getPendingSyncKey(cloudKey, remoteDb.activeAcademicYearId);
+          const pendingLegacyKey = getPendingSyncKey(cloudKey);
           if (pendingYearKey) localStorage.removeItem(pendingYearKey);
           if (pendingLegacyKey) localStorage.removeItem(pendingLegacyKey);
         } catch {
           // ignore
         }
         pendingCloudSnapshotRef.current = null;
-        applyHydratedDb(remoteDb, cloudUser.id);
-        const sessionMeta = getCloudSessionMeta(cloudUser.id, remoteDb.activeAcademicYearId);
+        applyHydratedDb(remoteDb, cloudKey);
+        const sessionMeta =
+          isStaffMode && staffSession
+            ? getStaffSessionMeta(cloudKey, remoteDb.activeAcademicYearId)
+            : getCloudSessionMeta(cloudKey, remoteDb.activeAcademicYearId);
         if (sessionMeta?.cloudUpdatedAt) {
-          writeCloudCacheMeta(cloudUser.id, remoteDb.activeAcademicYearId, {
+          writeCloudCacheMeta(cloudKey, remoteDb.activeAcademicYearId, {
             cloudUpdatedAt: sessionMeta.cloudUpdatedAt,
             loadedTables: sessionMeta.loadedTables,
             verifiedAt: Date.now(),
@@ -879,6 +995,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         setLastRealtimeSyncAt(new Date().toISOString());
       }
     } catch (err) {
+      if (err instanceof StaffApiError && err.status === 401) {
+        await handleStaffAuthExpired();
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       setCloudSyncError(msg);
       setSaveStatus('error');
@@ -1063,6 +1183,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   // ==================== SESSION & IMPERSONATION HANDLERS ====================
   const handleSelectSession = (nextSession: ActiveSession, targetClassId?: string) => {
+    if (isStaffMode) return;
     setSession(nextSession);
     navigateToTab('dashboard');
     if (targetClassId) {
@@ -1071,7 +1192,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleSwitchAcademicYear = async (rawYearId: string) => {
-    if (!db) return;
+    if (!db || isStaffMode) return;
     const targetYearId = normalizeAcademicYearId(rawYearId);
     if (targetYearId === db.activeAcademicYearId) {
       setYearModalOpen(false);
@@ -1239,6 +1360,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
    * Admin 1-Tap "Act as Teacher" — switches immediately into that Teacher's view without any login!
    */
   const handleActAsTeacher = (teacher: TeacherAccount) => {
+    if (isStaffMode) return;
     const validSet = new Set(db.classes.map((c) => c.id));
     const normalized = normalizeTeacherAccount(teacher, validSet, db.activeAcademicYearId);
     const firstClassId = normalized.homeroomClassId || normalized.assignedClassIds[0];
@@ -1266,6 +1388,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
    * Admin or Homeroom Teacher 1-Tap "Act as Class President / Vice President" (without PIN!)
    */
   const handleActAsClassLeader = (acc: ClassAccessAccount) => {
+    if (isStaffMode) return;
     const origin = session.impersonatedBy
       ? session.impersonatedBy
       : {
@@ -1977,32 +2100,46 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     source: string;
   }> => {
     try {
-      if (!cloudUser) {
+      if (!cloudKey) {
         return { ok: false, sheetsCount: 0, source: 'Supabase Cloud' };
       }
 
       const curDb = dbRef.current;
       const targetClassId = curDb?.activeClassId;
       if (curDb && targetClassId) {
-        const scoped = await fetchScopedClassUpdate(
-          cloudUser.id,
-          curDb.activeAcademicYearId,
-          targetClassId,
-          curDb
-        );
+        const scoped =
+          isStaffMode && staffSession
+            ? await fetchStaffScopedClass(
+                staffSession,
+                curDb.activeAcademicYearId,
+                targetClassId,
+                curDb
+              )
+            : await fetchScopedClassUpdate(
+                cloudKey,
+                curDb.activeAcademicYearId,
+                targetClassId,
+                curDb
+              );
         if (!scoped) {
           return { ok: false, sheetsCount: 0, source: 'Supabase Cloud' };
         }
-        applyHydratedDb(scoped.db, cloudUser.id);
+        applyHydratedDb(scoped.db, cloudKey);
         setCloudSyncError(null);
         setSaveStatus('saved');
         return { ok: true, sheetsCount: scoped.sheetsCount, source: 'Supabase Cloud' };
       }
 
-      const cloudData = await fetchCloudDatabase(cloudUser.id, curDb?.activeAcademicYearId, {
-        tables: ['class_score_sheets'],
-        fallbackBaseDb: curDb,
-      });
+      const cloudData =
+        isStaffMode && staffSession
+          ? await fetchStaffDatabase(staffSession, curDb?.activeAcademicYearId, {
+              tables: ['class_score_sheets'],
+              fallbackBaseDb: curDb,
+            })
+          : await fetchCloudDatabase(cloudKey, curDb?.activeAcademicYearId, {
+              tables: ['class_score_sheets'],
+              fallbackBaseDb: curDb,
+            });
       if (!cloudData) {
         return { ok: false, sheetsCount: 0, source: 'Supabase Cloud' };
       }
@@ -2022,7 +2159,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           }
         : latestDb;
 
-      applyHydratedDb(nextDb, cloudUser.id);
+      applyHydratedDb(nextDb, cloudKey);
       setCloudSyncError(null);
       setSaveStatus('saved');
 
@@ -2116,8 +2253,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         <div className="border-b border-slate-100 px-4 py-3 space-y-2">
           <button
             type="button"
-            onClick={() => setYearModalOpen(true)}
-            className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-extrabold transition hover:brightness-95 ${
+            disabled={isStaffMode}
+            onClick={() => {
+              if (!isStaffMode) setYearModalOpen(true);
+            }}
+            className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-extrabold transition ${
+              isStaffMode ? 'cursor-default' : 'hover:brightness-95'
+            } ${
               isYearLocked
                 ? 'border-amber-200 bg-amber-50 text-amber-900'
                 : 'border-indigo-200 bg-indigo-50/70 text-indigo-950'
@@ -2133,21 +2275,35 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 ឆ្នាំសិក្សា {activeYearPack?.label || db.settings.academicYear}
               </span>
             </span>
-            <span className="text-[10px] underline shrink-0 ml-1">
-              {session.role === 'admin' ? 'គ្រប់គ្រង' : 'ប្ដូរ'}
-            </span>
+            {!isStaffMode && (
+              <span className="text-[10px] underline shrink-0 ml-1">
+                {session.role === 'admin' ? 'គ្រប់គ្រង' : 'ប្ដូរ'}
+              </span>
+            )}
           </button>
 
-          <button
-            onClick={() => setRoleModalOpen(true)}
-            className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold transition hover:brightness-95 ${roleBadgeInfo.cls}`}
-          >
-            <span className="flex items-center gap-1.5 truncate">
-              {roleBadgeInfo.icon}
-              <span className="truncate">{session.displayName}</span>
-            </span>
-            <span className="text-[10px] underline shrink-0 ml-1">ប្ដូរ</span>
-          </button>
+          {isStaffMode ? (
+            <div
+              className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold ${roleBadgeInfo.cls}`}
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                {roleBadgeInfo.icon}
+                <span className="truncate">{session.displayName}</span>
+              </span>
+              <span className="text-[10px] opacity-80 shrink-0 ml-1">{roleBadgeInfo.label}</span>
+            </div>
+          ) : (
+            <button
+              onClick={() => setRoleModalOpen(true)}
+              className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold transition hover:brightness-95 ${roleBadgeInfo.cls}`}
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                {roleBadgeInfo.icon}
+                <span className="truncate">{session.displayName}</span>
+              </span>
+              <span className="text-[10px] underline shrink-0 ml-1">ប្ដូរ</span>
+            </button>
+          )}
         </div>
 
         {/* Classroom Quick Selector */}
@@ -2221,7 +2377,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         </nav>
 
         <div className="border-t border-slate-100 p-3.5 space-y-2.5">
-          {isSupabaseConfigured && isManager && (
+          {isSupabaseConfigured && isManager && !isStaffMode && (
             <button
               onClick={() => setCloudModalOpen(true)}
               className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold ${
@@ -2253,14 +2409,20 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             </button>
           )}
           <div className="flex items-center justify-between px-1 text-[11px] text-slate-500">
-            <span>{cloudUser ? 'Cloud Sync៖' : 'Database៖'}</span>
+            <span>{hasCloudSession ? 'Cloud Sync៖' : 'Database៖'}</span>
             {saveStatus === 'error' || cloudSyncError ? (
               <button
                 type="button"
-                onClick={() => setCloudModalOpen(true)}
+                onClick={() => {
+                  if (isStaffMode) {
+                    void handleManualCloudSync();
+                  } else {
+                    setCloudModalOpen(true);
+                  }
+                }}
                 className="inline-flex items-center gap-1 text-rose-600 font-extrabold hover:underline"
               >
-                <AlertTriangle className="h-3.5 w-3.5" /> បរាជ័យ (ចុចមើល)
+                <AlertTriangle className="h-3.5 w-3.5" /> {isStaffMode ? 'បញ្ជូនម្ដងទៀត' : 'បរាជ័យ (ចុចមើល)'}
               </button>
             ) : saveStatus === 'saving' || cloudSyncing ? (
               <span className="inline-flex items-center gap-1 text-amber-600 font-bold">
@@ -2272,7 +2434,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               </span>
             )}
           </div>
-          {cloudUser && (
+          {hasCloudSession && (
             <button
               type="button"
               onClick={async () => {
@@ -2314,7 +2476,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
             <button
               type="button"
+              disabled={isStaffMode}
               onClick={() => {
+                if (isStaffMode) return;
                 setMobileMenuOpen(false);
                 setYearModalOpen(true);
               }}
@@ -2332,22 +2496,34 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 )}
                 <span className="truncate">ឆ្នាំសិក្សា {activeYearPack?.label || db.settings.academicYear}</span>
               </span>
-              <span className="text-[10px] underline shrink-0">ប្ដូរ / ថ្មី</span>
+              {!isStaffMode && <span className="text-[10px] underline shrink-0">ប្ដូរ / ថ្មី</span>}
             </button>
 
-            <button
-              onClick={() => {
-                setMobileMenuOpen(false);
-                setRoleModalOpen(true);
-              }}
-              className={`mt-2 mb-3 flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-bold ${roleBadgeInfo.cls}`}
-            >
-              <span className="flex items-center gap-1.5 truncate">
-                {roleBadgeInfo.icon}
-                <span className="truncate">{session.displayName}</span>
-              </span>
-              <span className="text-[10px] underline shrink-0">ប្ដូរគណនី</span>
-            </button>
+            {isStaffMode ? (
+              <div
+                className={`mt-2 mb-3 flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-bold ${roleBadgeInfo.cls}`}
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  {roleBadgeInfo.icon}
+                  <span className="truncate">{session.displayName}</span>
+                </span>
+                <span className="text-[10px] opacity-80 shrink-0">{roleBadgeInfo.label}</span>
+              </div>
+            ) : (
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setRoleModalOpen(true);
+                }}
+                className={`mt-2 mb-3 flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-bold ${roleBadgeInfo.cls}`}
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  {roleBadgeInfo.icon}
+                  <span className="truncate">{session.displayName}</span>
+                </span>
+                <span className="text-[10px] underline shrink-0">ប្ដូរគណនី</span>
+              </button>
+            )}
 
             <nav className="flex-1 space-y-1 overflow-y-auto">
               {desktopNavItems.map((item) => (
@@ -2370,7 +2546,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             </nav>
 
             <div className="border-t border-slate-100 pt-3 mt-3 space-y-2">
-              {cloudUser && (
+              {hasCloudSession && (
                 <button
                   type="button"
                   onClick={async () => {
@@ -2380,7 +2556,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   }}
                   className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-bold text-rose-700"
                 >
-                  <LogOut className="h-4 w-4" /> ចាកចេញ ({cloudUser.email})
+                  <LogOut className="h-4 w-4 shrink-0" />
+                  <span className="truncate">ចាកចេញ ({accountLabel})</span>
                 </button>
               )}
             </div>
@@ -2474,8 +2651,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setYearModalOpen(true)}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold transition hover:brightness-95 ${
+                disabled={isStaffMode}
+                onClick={() => {
+                  if (!isStaffMode) setYearModalOpen(true);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold transition ${
+                  isStaffMode ? 'cursor-default' : 'hover:brightness-95'
+                } ${
                   isYearLocked
                     ? 'border-amber-300 bg-amber-50 text-amber-900'
                     : 'border-indigo-200 bg-indigo-50 text-indigo-900'
@@ -2488,7 +2670,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 )}
                 <span>{activeYearPack?.label || db.settings.academicYear}</span>
               </button>
-              {isSupabaseConfigured && isManager && (
+              {isSupabaseConfigured && isManager && !isStaffMode && (
                 <button
                   type="button"
                   onClick={() => setCloudModalOpen(true)}
@@ -2516,15 +2698,24 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   </span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setRoleModalOpen(true)}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold transition hover:brightness-95 ${roleBadgeInfo.cls}`}
-              >
-                {roleBadgeInfo.icon}
-                <span>{session.displayName}</span>
-                <span className="underline ml-1 text-[10px]">ប្ដូរ</span>
-              </button>
+              {isStaffMode ? (
+                <div
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold ${roleBadgeInfo.cls}`}
+                >
+                  {roleBadgeInfo.icon}
+                  <span>{session.displayName}</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setRoleModalOpen(true)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold transition hover:brightness-95 ${roleBadgeInfo.cls}`}
+                >
+                  {roleBadgeInfo.icon}
+                  <span>{session.displayName}</span>
+                  <span className="underline ml-1 text-[10px]">ប្ដូរ</span>
+                </button>
+              )}
             </div>
           </header>
 
@@ -2548,7 +2739,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 <div className="flex items-center gap-1.5 min-w-0">
                   <button
                     type="button"
-                    onClick={() => setYearModalOpen(true)}
+                    disabled={isStaffMode}
+                    onClick={() => {
+                      if (!isStaffMode) setYearModalOpen(true);
+                    }}
                     className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9.5px] font-extrabold shrink-0 ${
                       isYearLocked
                         ? 'border-amber-200 bg-amber-50 text-amber-800'
@@ -2602,13 +2796,28 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   + បង្កើតថ្នាក់
                 </button>
               )}
-              <button
-                onClick={() => setRoleModalOpen(true)}
-                className={`rounded-xl border p-2 shrink-0 ${roleBadgeInfo.cls}`}
-                title="ប្ដូរគណនី / តួនាទី"
-              >
-                {roleBadgeInfo.icon}
-              </button>
+              {isStaffMode ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await signOut();
+                    onNavigatePath('/login');
+                  }}
+                  className="rounded-xl border border-rose-200 bg-rose-50 p-2 text-rose-700 shrink-0"
+                  title="ចាកចេញ (Sign Out)"
+                  aria-label="ចាកចេញ"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              ) : (
+                <button
+                  onClick={() => setRoleModalOpen(true)}
+                  className={`rounded-xl border p-2 shrink-0 ${roleBadgeInfo.cls}`}
+                  title="ប្ដូរគណនី / តួនាទី"
+                >
+                  {roleBadgeInfo.icon}
+                </button>
+              )}
             </div>
           </header>
         </div>
@@ -2629,10 +2838,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               </div>
               <button
                 type="button"
-                onClick={() => setCloudModalOpen(true)}
+                onClick={() => {
+                  if (isStaffMode) {
+                    void handleManualCloudSync();
+                  } else {
+                    setCloudModalOpen(true);
+                  }
+                }}
                 className="rounded-xl bg-rose-600 px-3 py-1.5 text-[11px] font-extrabold text-white shrink-0"
               >
-                ពិនិត្យ & បញ្ជូនម្ដងទៀត
+                {isStaffMode ? 'បញ្ជូនម្ដងទៀត' : 'ពិនិត្យ & បញ្ជូនម្ដងទៀត'}
               </button>
             </div>
           )}
@@ -2684,6 +2899,18 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                       </button>
                     )}
                   </>
+                ) : isStaffMode ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await signOut();
+                      onNavigatePath('/login');
+                    }}
+                    className="inline-flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3 text-xs sm:text-sm font-extrabold text-rose-700"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    ចាកចេញ (Sign Out)
+                  </button>
                 ) : (
                   <button
                     type="button"
@@ -2821,9 +3048,15 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     onSetTeacherClassRole={handleSetTeacherClassRole}
                     onActAsTeacher={handleActAsTeacher}
                     onActAsClassLeader={handleActAsClassLeader}
-                    onOpenRoleModal={() => setRoleModalOpen(true)}
-                    onOpenCloudModal={() => setCloudModalOpen(true)}
-                    onOpenYearModal={() => setYearModalOpen(true)}
+                    onOpenRoleModal={() => {
+                      if (!isStaffMode) setRoleModalOpen(true);
+                    }}
+                    onOpenCloudModal={() => {
+                      if (!isStaffMode) setCloudModalOpen(true);
+                    }}
+                    onOpenYearModal={() => {
+                      if (!isStaffMode) setYearModalOpen(true);
+                    }}
                     isYearLocked={isYearLocked}
                     onOpenReports={() => navigateToTab('reports')}
                     onOpenTimetable={handleOpenTimetable}
@@ -2905,8 +3138,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         </nav>
       </div>
 
-      {/* 3-Role Switcher / Login Portal Modal */}
-      {roleModalOpen && (
+      {/* 3-Role Switcher / Login Portal Modal (Admin Supabase Auth session only) */}
+      {roleModalOpen && !isStaffMode && (
         <RoleLoginPortal
           db={db}
           currentSession={session}
@@ -2945,24 +3178,26 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         onCreateNewYear={handleCreateNewYear}
       />
 
-      {/* Supabase Cloud Sync Modal */}
-      <SupabaseCloudModal
-        open={cloudModalOpen}
-        onClose={() => setCloudModalOpen(false)}
-        user={cloudUser}
-        cloudSyncing={cloudSyncing}
-        cloudSyncError={cloudSyncError}
-        realtimeStatus={cloudRealtimeStatus}
-        lastRealtimeSyncAt={lastRealtimeSyncAt}
-        onManualSyncNow={handleManualCloudSync}
-        onManualPullNow={handleManualCloudPull}
-        onSignedOut={async () => {
-          await signOut();
-          setCloudRealtimeStatus('disconnected');
-          setCloudModalOpen(false);
-          onNavigatePath('/login');
-        }}
-      />
+      {/* Supabase Cloud Sync Modal (Admin Supabase Auth session only) */}
+      {!isStaffMode && (
+        <SupabaseCloudModal
+          open={cloudModalOpen}
+          onClose={() => setCloudModalOpen(false)}
+          user={cloudUser}
+          cloudSyncing={cloudSyncing}
+          cloudSyncError={cloudSyncError}
+          realtimeStatus={cloudRealtimeStatus}
+          lastRealtimeSyncAt={lastRealtimeSyncAt}
+          onManualSyncNow={handleManualCloudSync}
+          onManualPullNow={handleManualCloudPull}
+          onSignedOut={async () => {
+            await signOut();
+            setCloudRealtimeStatus('disconnected');
+            setCloudModalOpen(false);
+            onNavigatePath('/login');
+          }}
+        />
+      )}
     </div>
   );
 };

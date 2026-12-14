@@ -1,0 +1,740 @@
+import {
+  AcademicYearPack,
+  AppDatabase,
+  Assignment,
+  AssignmentSubmission,
+  AttendanceRecord,
+  BehaviorLog,
+  ClassAccessAccount,
+  ClassDailyLog,
+  Classroom,
+  ClassScoreSheet,
+  HomeroomNarrativeReport,
+  PriorYearTranscript,
+  Student,
+  TeacherAccount,
+  TeachingLog,
+} from '../types';
+import { normalizeAcademicYearId, toKhmerYearDigits } from './academicYear';
+import { normalizeAppTypography } from './khmerFonts';
+import {
+  accessAccountCoreRow,
+  attendanceCoreRow,
+  behaviorLogCoreRow,
+  buildSyncSignatureState,
+  classDailyLogCoreRow,
+  classroomCoreRow,
+  CloudSessionMeta,
+  CloudSyncHeader,
+  CloudSyncResult,
+  CORE_LOADED_TABLES,
+  filterChangedItems,
+  getDedupedValidSlices,
+  homeroomReportCoreRow,
+  mapAcademicYearRow,
+  mapAccessAccountRow,
+  mapAssignmentRow,
+  mapAttendanceRow,
+  mapBehaviorLogRow,
+  mapClassDailyLogRow,
+  mapClassroomRow,
+  mapHomeroomReportRow,
+  mapPriorTranscriptRow,
+  mapScoreSheetRow,
+  mapStudentRow,
+  mapSubmissionRow,
+  mapTeacherRow,
+  mapTeachingLogRow,
+  OPTIONAL_YEAR_TABLES,
+  priorTranscriptCoreRow,
+  scoreSheetCoreRow,
+  snapshotDatabaseCloudIds,
+  studentCoreRow,
+  SyncSignatureState,
+  teachingLogCoreRow,
+} from './supabaseSync';
+
+export type StaffRole = 'teacher' | 'class_leader';
+
+export interface StaffAuthSession {
+  role: StaffRole;
+  ownerTeacherId: string;
+  accountId: string;
+  displayName: string;
+  leaderPosition?: string;
+  homeroomClassId?: string;
+  teachingClassIds: string[];
+  assignedClassIds: string[];
+  schoolName: string;
+}
+
+export class StaffApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'StaffApiError';
+    this.status = status;
+  }
+}
+
+const staffCloudIdsByKey = new Map<string, Record<string, Set<string>>>();
+const staffSignaturesByKey = new Map<string, SyncSignatureState>();
+const staffLoadedTablesByKey = new Map<string, Set<string>>();
+const staffMetaByKey = new Map<string, CloudSessionMeta>();
+
+export function getStaffCloudKey(session: StaffAuthSession): string {
+  return `staff_${session.ownerTeacherId}_${session.accountId}`;
+}
+
+function getSnapshotKey(cloudKey: string, yearId: string): string {
+  return `${cloudKey}::${normalizeAcademicYearId(yearId)}`;
+}
+
+export function getStaffSessionMeta(cloudKey: string, yearId: string): CloudSessionMeta | null {
+  return staffMetaByKey.get(getSnapshotKey(cloudKey, yearId)) || null;
+}
+
+export function clearStaffSyncMemory(cloudKey?: string): void {
+  if (!cloudKey) {
+    staffCloudIdsByKey.clear();
+    staffSignaturesByKey.clear();
+    staffLoadedTablesByKey.clear();
+    staffMetaByKey.clear();
+    return;
+  }
+  const prefix = `${cloudKey}::`;
+  for (const k of Array.from(staffCloudIdsByKey.keys())) {
+    if (k.startsWith(prefix)) staffCloudIdsByKey.delete(k);
+  }
+  for (const k of Array.from(staffSignaturesByKey.keys())) {
+    if (k.startsWith(prefix)) staffSignaturesByKey.delete(k);
+  }
+  for (const k of Array.from(staffLoadedTablesByKey.keys())) {
+    if (k.startsWith(prefix)) staffLoadedTablesByKey.delete(k);
+  }
+  for (const k of Array.from(staffMetaByKey.keys())) {
+    if (k.startsWith(prefix)) staffMetaByKey.delete(k);
+  }
+}
+
+function recordStaffSyncedState(
+  session: StaffAuthSession,
+  yearId: string,
+  db: AppDatabase,
+  options?: { loadedTables?: Iterable<string>; cloudUpdatedAt?: string }
+): void {
+  const cloudKey = getStaffCloudKey(session);
+  const key = getSnapshotKey(cloudKey, yearId);
+  staffCloudIdsByKey.set(key, snapshotDatabaseCloudIds(db, yearId));
+  staffSignaturesByKey.set(key, buildSyncSignatureState(session.ownerTeacherId, yearId, db));
+
+  let loadedSet = staffLoadedTablesByKey.get(key);
+  if (options?.loadedTables) {
+    loadedSet = new Set(options.loadedTables);
+    staffLoadedTablesByKey.set(key, loadedSet);
+  } else if (!loadedSet) {
+    loadedSet = new Set([...CORE_LOADED_TABLES, ...OPTIONAL_YEAR_TABLES]);
+    staffLoadedTablesByKey.set(key, loadedSet);
+  }
+
+  const prevMeta = staffMetaByKey.get(key);
+  staffMetaByKey.set(key, {
+    cloudUpdatedAt:
+      options?.cloudUpdatedAt !== undefined
+        ? options.cloudUpdatedAt
+        : prevMeta?.cloudUpdatedAt || '',
+    loadedTables: Array.from(loadedSet),
+  });
+}
+
+export function seedStaffSyncBaseline(
+  session: StaffAuthSession,
+  yearId: string,
+  db: AppDatabase,
+  cloudUpdatedAt: string,
+  loadedTables: string[]
+): void {
+  const cleanYear = normalizeAcademicYearId(yearId || db.activeAcademicYearId);
+  recordStaffSyncedState(session, cleanYear, db, {
+    cloudUpdatedAt,
+    loadedTables: loadedTables.length > 0 ? loadedTables : [...CORE_LOADED_TABLES],
+  });
+}
+
+async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | null> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) return null;
+  try {
+    return (await res.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+export async function staffLogin(
+  username: string,
+  pin: string,
+  role?: StaffRole
+): Promise<StaffAuthSession> {
+  const res = await fetch('/api/staff/login', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, pin, role }),
+  });
+
+  const payload = await parseJsonSafe(res);
+  if (!payload) {
+    throw new StaffApiError(
+      'មិនអាចភ្ជាប់ /api/staff/login បានទេ។ មុខងារចូលផ្ទាល់សម្រាប់គ្រូ/ប្រធានថ្នាក់ដំណើរការនៅលើ Vercel (ឬ `vercel dev`) ដែលបានកំណត់ SUPABASE_SERVICE_ROLE_KEY។',
+      res.status || 503
+    );
+  }
+
+  if (!res.ok || !payload.session) {
+    throw new StaffApiError(
+      String(payload.error || 'ឈ្មោះអ្នកប្រើ/កូដ ឬ PIN មិនត្រឹមត្រូវទេ។'),
+      res.status || 401
+    );
+  }
+
+  return payload.session as StaffAuthSession;
+}
+
+export async function fetchStaffSession(): Promise<StaffAuthSession | null> {
+  try {
+    const res = await fetch('/api/staff/me', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const payload = await parseJsonSafe(res);
+    if (!payload?.ok || !payload.session) return null;
+    return payload.session as StaffAuthSession;
+  } catch {
+    return null;
+  }
+}
+
+export async function staffLogout(): Promise<void> {
+  clearStaffSyncMemory();
+  await fetch('/api/staff/logout', {
+    method: 'POST',
+    credentials: 'same-origin',
+  }).catch(() => {});
+}
+
+export async function fetchStaffCloudHeader(): Promise<CloudSyncHeader | null> {
+  try {
+    const res = await fetch('/api/staff/data?action=header', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    if (res.status === 401) {
+      throw new StaffApiError('សម័យចូលគណនីបានផុតកំណត់ ឬ PIN ត្រូវបានប្តូរ។ សូមចូលម្ដងទៀត។', 401);
+    }
+    if (!res.ok) return null;
+    const payload = await parseJsonSafe(res);
+    if (!payload?.ok) return null;
+    return {
+      updatedAt: String(payload.updatedAt || ''),
+      activeAcademicYearId: normalizeAcademicYearId(String(payload.activeAcademicYearId || '2026-2027')),
+    };
+  } catch (err) {
+    if (err instanceof StaffApiError) throw err;
+    return null;
+  }
+}
+
+export interface FetchStaffDatabaseOptions {
+  tables?: string[];
+  fallbackBaseDb?: AppDatabase | null;
+}
+
+export async function fetchStaffDatabase(
+  session: StaffAuthSession,
+  _requestedYearId?: string,
+  options?: FetchStaffDatabaseOptions
+): Promise<AppDatabase | null> {
+  const qs = new URLSearchParams();
+  if (options?.tables) {
+    qs.set('tables', options.tables.join(','));
+  }
+  const url = `/api/staff/data${qs.toString() ? `?${qs.toString()}` : ''}`;
+  const res = await fetch(url, {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  });
+  const payload = await parseJsonSafe(res);
+  if (res.status === 401) {
+    throw new StaffApiError('សម័យចូលគណនីបានផុតកំណត់ ឬ PIN ត្រូវបានប្តូរ។ សូមចូលម្ដងទៀត។', 401);
+  }
+  if (!res.ok || !payload?.ok) {
+    throw new StaffApiError(
+      String(payload?.error || 'មិនអាចទាញទិន្នន័យពី Server បានទេ។'),
+      res.status || 500
+    );
+  }
+
+  const prof = (payload.profile || null) as Record<string, unknown> | null;
+  const rawYearRows = Array.isArray(payload.academicYears)
+    ? (payload.academicYears as Record<string, unknown>[])
+    : [];
+  const academicYears: AcademicYearPack[] = rawYearRows.map(mapAcademicYearRow);
+
+  const resolvedActiveYearId = normalizeAcademicYearId(
+    String(payload.activeAcademicYearId || prof?.active_academic_year_id || '2026-2027')
+  );
+
+  if (!academicYears.some((y) => y.id === resolvedActiveYearId)) {
+    academicYears.push({
+      id: resolvedActiveYearId,
+      label: String(prof?.academic_year || toKhmerYearDigits(resolvedActiveYearId)),
+      locked: false,
+      activeClassId: String(prof?.active_class_id || ''),
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  const fb =
+    options?.fallbackBaseDb &&
+    normalizeAcademicYearId(options.fallbackBaseDb.activeAcademicYearId) === resolvedActiveYearId
+      ? options.fallbackBaseDb
+      : null;
+
+  const hasLoaded = (table: string) =>
+    Array.isArray(payload.loadedTables)
+      ? (payload.loadedTables as string[]).includes(table)
+      : table in payload;
+
+  const classRows = Array.isArray(payload.classrooms)
+    ? (payload.classrooms as Record<string, unknown>[])
+    : [];
+  const classes: Classroom[] = classRows.map((row, idx) => mapClassroomRow(row, idx));
+  const validClassIdSet = new Set(classes.map((c) => c.id));
+
+  const teacherRows = Array.isArray(payload.teachers)
+    ? (payload.teachers as Record<string, unknown>[])
+    : [];
+  const teachers: TeacherAccount[] = teacherRows.map((row) =>
+    mapTeacherRow(row, validClassIdSet, resolvedActiveYearId)
+  );
+
+  const students: Student[] = Array.isArray(payload.students)
+    ? (payload.students as Record<string, unknown>[]).map(mapStudentRow)
+    : [];
+
+  const teachingLogs: TeachingLog[] = hasLoaded('teaching_logs')
+    ? ((payload.teaching_logs || []) as Record<string, unknown>[]).map(mapTeachingLogRow)
+    : fb?.teachingLogs || [];
+  const attendanceRecords: AttendanceRecord[] = hasLoaded('attendance_records')
+    ? ((payload.attendance_records || []) as Record<string, unknown>[]).map(mapAttendanceRow)
+    : fb?.attendanceRecords || [];
+  const assignments: Assignment[] = hasLoaded('assignments')
+    ? ((payload.assignments || []) as Record<string, unknown>[]).map(mapAssignmentRow)
+    : fb?.assignments || [];
+  const submissions: AssignmentSubmission[] = hasLoaded('assignment_submissions')
+    ? ((payload.assignment_submissions || []) as Record<string, unknown>[]).map(mapSubmissionRow)
+    : fb?.submissions || [];
+  const scoreSheets: ClassScoreSheet[] = hasLoaded('class_score_sheets')
+    ? ((payload.class_score_sheets || []) as Record<string, unknown>[]).map(mapScoreSheetRow)
+    : fb?.scoreSheets || [];
+  const accessAccounts: ClassAccessAccount[] = Array.isArray(payload.accessAccounts)
+    ? (payload.accessAccounts as Record<string, unknown>[]).map(mapAccessAccountRow)
+    : [];
+  const behaviorLogs: BehaviorLog[] = hasLoaded('behavior_logs')
+    ? ((payload.behavior_logs || []) as Record<string, unknown>[]).map(mapBehaviorLogRow)
+    : fb?.behaviorLogs || [];
+  const classDailyLogs: ClassDailyLog[] = hasLoaded('class_daily_logs')
+    ? ((payload.class_daily_logs || []) as Record<string, unknown>[]).map(mapClassDailyLogRow)
+    : fb?.classDailyLogs || [];
+  const priorTranscripts: PriorYearTranscript[] = hasLoaded('student_prior_transcripts')
+    ? ((payload.student_prior_transcripts || []) as Record<string, unknown>[]).map(
+        mapPriorTranscriptRow
+      )
+    : fb?.priorTranscripts || [];
+  const homeroomReports: HomeroomNarrativeReport[] = hasLoaded('homeroom_narrative_reports')
+    ? ((payload.homeroom_narrative_reports || []) as Record<string, unknown>[]).map(
+        mapHomeroomReportRow
+      )
+    : fb?.homeroomReports || [];
+
+  const activeYearMeta = academicYears.find((y) => y.id === resolvedActiveYearId);
+  const preferredClass =
+    (session.homeroomClassId && classes.some((c) => c.id === session.homeroomClassId)
+      ? session.homeroomClassId
+      : '') ||
+    (session.assignedClassIds[0] && classes.some((c) => c.id === session.assignedClassIds[0])
+      ? session.assignedClassIds[0]
+      : '') ||
+    classes[0]?.id ||
+    '';
+
+  const result: AppDatabase = {
+    activeAcademicYearId: resolvedActiveYearId,
+    academicYears: academicYears.map((y) =>
+      y.id === resolvedActiveYearId ? { ...y, activeClassId: preferredClass } : y
+    ),
+    settings: {
+      schoolName: String(prof?.school_name || session.schoolName || ''),
+      departmentName: String(prof?.department_name || ''),
+      teacherName: String(prof?.teacher_name || ''),
+      teacherPhone: String(prof?.teacher_phone || ''),
+      principalName: String(prof?.principal_name || ''),
+      academicYear:
+        activeYearMeta?.label ||
+        String(prof?.academic_year || toKhmerYearDigits(resolvedActiveYearId)),
+      provinceOrCity: String(prof?.province_or_city || ''),
+      typography: normalizeAppTypography(
+        prof?.typography_settings as AppDatabase['settings']['typography']
+      ),
+    },
+    activeClassId: preferredClass,
+    teachers,
+    classes,
+    students,
+    teachingLogs,
+    attendanceRecords,
+    assignments,
+    submissions,
+    scoreSheets,
+    accessAccounts,
+    behaviorLogs,
+    classDailyLogs,
+    priorTranscripts,
+    homeroomReports,
+  };
+
+  const loadedTables = Array.isArray(payload.loadedTables)
+    ? (payload.loadedTables as string[])
+    : [...CORE_LOADED_TABLES, ...OPTIONAL_YEAR_TABLES];
+
+  recordStaffSyncedState(session, resolvedActiveYearId, result, {
+    loadedTables,
+    cloudUpdatedAt: String(prof?.updated_at || ''),
+  });
+
+  return result;
+}
+
+export async function fetchStaffMissingTables(
+  session: StaffAuthSession,
+  currentDb: AppDatabase,
+  requiredTables: string[]
+): Promise<{ db: AppDatabase; fetchedTables: string[] }> {
+  if (requiredTables.length === 0) {
+    return { db: currentDb, fetchedTables: [] };
+  }
+  const cloudKey = getStaffCloudKey(session);
+  const yearId = normalizeAcademicYearId(currentDb.activeAcademicYearId || currentDb.settings.academicYear);
+  const key = getSnapshotKey(cloudKey, yearId);
+  const loadedSet = staffLoadedTablesByKey.get(key) || new Set<string>(CORE_LOADED_TABLES);
+  const missing = Array.from(new Set(requiredTables)).filter((t) => !loadedSet.has(t));
+  if (missing.length === 0) {
+    return { db: currentDb, fetchedTables: [] };
+  }
+
+  const qs = new URLSearchParams({
+    lazy: '1',
+    tables: missing.join(','),
+  });
+  const res = await fetch(`/api/staff/data?${qs.toString()}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  });
+  const payload = await parseJsonSafe(res);
+  if (res.status === 401) {
+    throw new StaffApiError('សម័យចូលគណនីបានផុតកំណត់ ឬ PIN ត្រូវបានប្តូរ។ សូមចូលម្ដងទៀត។', 401);
+  }
+  if (!res.ok || !payload?.ok) {
+    throw new StaffApiError(String(payload?.error || 'មិនអាចទាញតារាងបន្ថែមបានទេ។'), res.status || 500);
+  }
+
+  const nextDb: AppDatabase = { ...currentDb };
+  for (const tbl of missing) {
+    const rows = Array.isArray(payload[tbl]) ? (payload[tbl] as Record<string, unknown>[]) : [];
+    switch (tbl) {
+      case 'teaching_logs':
+        nextDb.teachingLogs = rows.map(mapTeachingLogRow);
+        break;
+      case 'attendance_records':
+        nextDb.attendanceRecords = rows.map(mapAttendanceRow);
+        break;
+      case 'assignments':
+        nextDb.assignments = rows.map(mapAssignmentRow);
+        break;
+      case 'assignment_submissions':
+        nextDb.submissions = rows.map(mapSubmissionRow);
+        break;
+      case 'class_score_sheets':
+        nextDb.scoreSheets = rows.map(mapScoreSheetRow);
+        break;
+      case 'behavior_logs':
+        nextDb.behaviorLogs = rows.map(mapBehaviorLogRow);
+        break;
+      case 'class_daily_logs':
+        nextDb.classDailyLogs = rows.map(mapClassDailyLogRow);
+        break;
+      case 'student_prior_transcripts':
+        nextDb.priorTranscripts = rows.map(mapPriorTranscriptRow);
+        break;
+      case 'homeroom_narrative_reports':
+        nextDb.homeroomReports = rows.map(mapHomeroomReportRow);
+        break;
+      default:
+        break;
+    }
+    loadedSet.add(tbl);
+  }
+
+  recordStaffSyncedState(session, yearId, nextDb, { loadedTables: loadedSet });
+  return { db: nextDb, fetchedTables: missing };
+}
+
+export async function fetchStaffScopedClass(
+  session: StaffAuthSession,
+  yearId: string,
+  classId: string,
+  currentDb: AppDatabase
+): Promise<{ db: AppDatabase; sheetsCount: number } | null> {
+  const qs = new URLSearchParams({
+    scoped: '1',
+    classId,
+    yearId: normalizeAcademicYearId(yearId),
+  });
+  const res = await fetch(`/api/staff/data?${qs.toString()}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  });
+  const payload = await parseJsonSafe(res);
+  if (res.status === 401) {
+    throw new StaffApiError('សម័យចូលគណនីបានផុតកំណត់ ឬ PIN ត្រូវបានប្តូរ។ សូមចូលម្ដងទៀត។', 401);
+  }
+  if (!res.ok || !payload?.ok) {
+    return null;
+  }
+
+  const nextClasses = payload.classroom
+    ? currentDb.classes.map((c, idx) =>
+        c.id === classId ? mapClassroomRow(payload.classroom as Record<string, unknown>, idx) : c
+      )
+    : currentDb.classes;
+
+  const incomingStudents = Array.isArray(payload.students)
+    ? (payload.students as Record<string, unknown>[]).map(mapStudentRow)
+    : [];
+  const nextStudents = [
+    ...currentDb.students.filter((s) => s.classId !== classId),
+    ...incomingStudents,
+  ];
+
+  const incomingSheets = Array.isArray(payload.scoreSheets)
+    ? (payload.scoreSheets as Record<string, unknown>[]).map(mapScoreSheetRow)
+    : [];
+  const nextSheets = [
+    ...currentDb.scoreSheets.filter((s) => s.classId !== classId),
+    ...incomingSheets,
+  ];
+
+  const nextDb: AppDatabase = {
+    ...currentDb,
+    classes: nextClasses,
+    students: nextStudents,
+    scoreSheets: nextSheets,
+  };
+
+  recordStaffSyncedState(session, currentDb.activeAcademicYearId, nextDb);
+  return { db: nextDb, sheetsCount: incomingSheets.length };
+}
+
+export async function syncStaffDatabaseToCloud(
+  session: StaffAuthSession,
+  db: AppDatabase,
+  options?: { forceFull?: boolean }
+): Promise<CloudSyncResult> {
+  const ownerId = session.ownerTeacherId;
+  const cloudKey = getStaffCloudKey(session);
+  const yearId = normalizeAcademicYearId(db.activeAcademicYearId || db.settings.academicYear);
+  const snapshotKey = getSnapshotKey(cloudKey, yearId);
+  const prevState = options?.forceFull ? undefined : staffSignaturesByKey.get(snapshotKey);
+  const prevIds = staffCloudIdsByKey.get(snapshotKey) || {};
+  const loadedSet =
+    staffLoadedTablesByKey.get(snapshotKey) || new Set<string>(CORE_LOADED_TABLES);
+  const forceFull = Boolean(options?.forceFull || !prevState);
+  const nowIso = new Date().toISOString();
+
+  const nextState = buildSyncSignatureState(ownerId, yearId, db);
+  const slices = getDedupedValidSlices(db, yearId, nowIso);
+  const currentSnapshots = snapshotDatabaseCloudIds(db, yearId);
+
+  const allowedSet = new Set(session.assignedClassIds);
+  const homeroomId = session.role === 'teacher' ? session.homeroomClassId || '' : '';
+  const homeroomStudentIds = new Set(
+    slices.validStudents.filter((s) => s.classId === homeroomId).map((s) => s.id)
+  );
+
+  const changes: Record<string, Record<string, unknown>[]> = {};
+  const deletes: Record<string, string[]> = {};
+
+  const collectDiff = <T extends { id: string }>(
+    table: string,
+    items: T[],
+    toRow: (item: T) => Record<string, unknown>,
+    skipDeletes = false
+  ) => {
+    const canDelete = !skipDeletes && (forceFull || loadedSet.has(table));
+    const changed = filterChangedItems(
+      items,
+      nextState.tables[table],
+      prevState?.tables[table],
+      forceFull
+    );
+    if (changed.length > 0) {
+      changes[table] = changed.map(toRow);
+    }
+    if (canDelete && prevIds[table]) {
+      const removed = Array.from(prevIds[table]).filter((id) => !currentSnapshots[table]?.has(id));
+      if (removed.length > 0) {
+        deletes[table] = removed;
+      }
+    }
+  };
+
+  // Shared write tables (for both teacher & class_leader within assigned classes)
+  collectDiff(
+    'attendance_records',
+    slices.validAtt.filter((r) => allowedSet.has(r.classId)),
+    (r) => attendanceCoreRow(ownerId, r)
+  );
+  collectDiff(
+    'class_daily_logs',
+    slices.validDaily.filter((d) => allowedSet.has(d.classId)),
+    (d) => classDailyLogCoreRow(ownerId, d)
+  );
+  collectDiff(
+    'teaching_logs',
+    slices.validLogs.filter((l) => allowedSet.has(l.classId)),
+    (l) => teachingLogCoreRow(ownerId, l)
+  );
+
+  let selfTeacherPayload: Record<string, unknown> | undefined;
+
+  if (session.role === 'teacher') {
+    const selfRow = slices.teachers.find((t) => t.id === session.accountId);
+    if (selfRow) {
+      const prevSelfSig = prevState?.tables.school_teacher_accounts?.get(selfRow.id);
+      const nextSelfSig = nextState.tables.school_teacher_accounts?.get(selfRow.id);
+      if (prevSelfSig !== undefined && prevSelfSig !== nextSelfSig) {
+        selfTeacherPayload = {
+          id: selfRow.id,
+          full_name: selfRow.fullName,
+          phone: selfRow.phone,
+          email: selfRow.email || '',
+          photo_url: selfRow.photoUrl || '',
+          teaching_subjects: selfRow.teachingSubjects || '',
+          schedule_code: selfRow.scheduleCode || '',
+          extra_hours: selfRow.extraHours || 0,
+        };
+        if (selfRow.pin && selfRow.pin.trim().length > 0) {
+          selfTeacherPayload.pin_code = selfRow.pin.trim();
+        }
+      }
+    }
+
+    if (homeroomId) {
+      collectDiff(
+        'classrooms',
+        slices.classes.filter((c) => c.id === homeroomId),
+        (c) => classroomCoreRow(ownerId, c),
+        true
+      );
+      collectDiff(
+        'students',
+        slices.validStudents.filter((s) => s.classId === homeroomId),
+        (s) => studentCoreRow(ownerId, s)
+      );
+      collectDiff(
+        'behavior_logs',
+        slices.validBehavior.filter((b) => b.classId === homeroomId),
+        (b) => behaviorLogCoreRow(ownerId, b)
+      );
+      collectDiff(
+        'class_score_sheets',
+        slices.validSheets.filter((sh) => sh.classId === homeroomId),
+        (sh) => scoreSheetCoreRow(ownerId, sh)
+      );
+      collectDiff(
+        'class_access_accounts',
+        slices.validAccounts.filter((a) => a.classId === homeroomId),
+        (a) => accessAccountCoreRow(ownerId, a)
+      );
+      collectDiff(
+        'student_prior_transcripts',
+        slices.validPrior.filter((p) => homeroomStudentIds.has(p.studentId)),
+        (p) => priorTranscriptCoreRow(ownerId, p)
+      );
+      collectDiff(
+        'homeroom_narrative_reports',
+        slices.validReports.filter((r) => r.classId === homeroomId),
+        (r) => homeroomReportCoreRow(ownerId, r)
+      );
+    }
+  }
+
+  const hasChanges =
+    Object.keys(changes).length > 0 ||
+    Object.keys(deletes).length > 0 ||
+    Boolean(selfTeacherPayload);
+
+  if (!hasChanges) {
+    const prevMeta = staffMetaByKey.get(snapshotKey);
+    return {
+      wroteAnything: false,
+      cloudUpdatedAt: prevMeta?.cloudUpdatedAt || '',
+      loadedTables: Array.from(loadedSet),
+    };
+  }
+
+  const res = await fetch('/api/staff/data', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      yearId,
+      changes,
+      deletes,
+      selfTeacher: selfTeacherPayload,
+    }),
+  });
+
+  const payload = await parseJsonSafe(res);
+  if (res.status === 401) {
+    throw new StaffApiError('សម័យចូលគណនីបានផុតកំណត់ ឬ PIN ត្រូវបានប្តូរ។ សូមចូលម្ដងទៀត។', 401);
+  }
+  if (!res.ok || !payload?.ok) {
+    throw new StaffApiError(
+      String(payload?.error || 'មិនអាចរក្សាទុកទិន្នន័យទៅ Server បានទេ។'),
+      res.status || 500
+    );
+  }
+
+  const wroteAnything = Boolean(payload.wroteAnything);
+  const prevMeta = staffMetaByKey.get(snapshotKey);
+  const cloudUpdatedAt = String(payload.cloudUpdatedAt || prevMeta?.cloudUpdatedAt || '');
+
+  recordStaffSyncedState(session, yearId, db, {
+    loadedTables: loadedSet,
+    cloudUpdatedAt,
+  });
+
+  return {
+    wroteAnything,
+    cloudUpdatedAt,
+    loadedTables: Array.from(loadedSet),
+  };
+}

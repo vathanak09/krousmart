@@ -1,0 +1,892 @@
+import {
+  assertSameOrigin,
+  buildStaffSessionCookie,
+  jsonError,
+  normalizeAcademicYearId,
+  normalizePin,
+  sha256Hex,
+  signStaffToken,
+  VerifiedStaffContext,
+  verifyLiveStaffSession,
+} from '../_lib/staffServer';
+
+export const config = {
+  runtime: 'nodejs',
+};
+
+const CORE_TABLES = [
+  'school_academic_years',
+  'school_teacher_accounts',
+  'classrooms',
+  'students',
+  'class_access_accounts',
+] as const;
+
+const OPTIONAL_TABLES = [
+  'teaching_logs',
+  'attendance_records',
+  'assignments',
+  'assignment_submissions',
+  'class_score_sheets',
+  'behavior_logs',
+  'class_daily_logs',
+  'student_prior_transcripts',
+  'homeroom_narrative_reports',
+] as const;
+
+const CLASS_LEADER_READ_TABLES = new Set([
+  'attendance_records',
+  'class_daily_logs',
+  'teaching_logs',
+]);
+
+const CLASS_LEADER_WRITE_TABLES = new Set([
+  'attendance_records',
+  'class_daily_logs',
+  'teaching_logs',
+]);
+
+const TEACHER_SHARED_WRITE_TABLES = new Set([
+  'attendance_records',
+  'class_daily_logs',
+  'teaching_logs',
+]);
+
+const TEACHER_HOMEROOM_WRITE_TABLES = new Set([
+  'classrooms',
+  'students',
+  'behavior_logs',
+  'class_score_sheets',
+  'class_access_accounts',
+  'student_prior_transcripts',
+  'homeroom_narrative_reports',
+]);
+
+const LEADER_HIDDEN_STUDENT_FIELDS = [
+  'student_phone',
+  'father_job',
+  'father_phone',
+  'mother_job',
+  'mother_phone',
+  'guardian_job',
+  'guardian_phone',
+  'telegram',
+  'social_status',
+  'health_notes',
+  'behavior_notes',
+  'other_notes',
+] as const;
+
+function isMissingYearColErr(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const msg = String(err.message || '').toLowerCase();
+  return err.code === '42703' || msg.includes('academic_year_id');
+}
+
+function isMissingTableErr(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const msg = String(err.message || '').toLowerCase();
+  return err.code === 'PGRST205' || err.code === '42P01' || msg.includes('could not find the table');
+}
+
+function filterByYear<T extends Record<string, unknown>>(rows: T[], yearId: string): T[] {
+  return rows.filter(
+    (row) => !row.academic_year_id || normalizeAcademicYearId(row.academic_year_id) === yearId
+  );
+}
+
+function stripStudentForLeader(row: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...row };
+  for (const field of LEADER_HIDDEN_STUDENT_FIELDS) {
+    if (field === 'social_status') {
+      copy[field] = 'ធម្មតា';
+    } else {
+      copy[field] = '';
+    }
+  }
+  return copy;
+}
+
+function sanitizeTeacherRowForStaff(
+  row: Record<string, unknown>,
+  ctx: VerifiedStaffContext
+): Record<string, unknown> {
+  const isSelf = ctx.payload.role === 'teacher' && String(row.id) === ctx.payload.accountId;
+  return {
+    ...row,
+    // Never send any teacher PIN back to the browser
+    pin_code: '',
+    access_code: isSelf ? String(row.access_code || '') : '',
+    email: isSelf ? String(row.email || '') : '',
+    phone: isSelf ? String(row.phone || '') : '',
+  };
+}
+
+function sanitizeAccessAccountForStaff(
+  row: Record<string, unknown>
+): Record<string, unknown> {
+  return {
+    ...row,
+    pin_code: '',
+  };
+}
+
+async function queryScopedYearRows(
+  ctx: VerifiedStaffContext,
+  table: string,
+  options: {
+    yearId: string;
+    classIds?: string[];
+    studentIds?: string[];
+    orderCol?: string;
+    ascending?: boolean;
+    idFilterCol?: 'id' | 'class_id' | 'student_id';
+  }
+): Promise<Record<string, unknown>[]> {
+  const idCol = options.idFilterCol || 'class_id';
+  const targetIds = idCol === 'student_id' ? options.studentIds || [] : options.classIds || [];
+  if (targetIds.length === 0) return [];
+
+  const run = async (withYearFilter: boolean) => {
+    let q = ctx.supabase
+      .from(table)
+      .select('*')
+      .eq('teacher_id', ctx.payload.ownerTeacherId)
+      .in(idCol, targetIds);
+    if (withYearFilter) {
+      q = q.eq('academic_year_id', options.yearId);
+    }
+    if (options.orderCol) {
+      q = q.order(options.orderCol, { ascending: options.ascending ?? true });
+    }
+    return q;
+  };
+
+  let res = await run(true);
+  if (res.error && isMissingYearColErr(res.error)) {
+    res = await run(false);
+    if (!res.error && Array.isArray(res.data)) {
+      return filterByYear(res.data as Record<string, unknown>[], options.yearId);
+    }
+  }
+  if (res.error && isMissingTableErr(res.error)) return [];
+  if (res.error) throw new Error(`${table}: ${res.error.message}`);
+  return filterByYear((res.data || []) as Record<string, unknown>[], options.yearId);
+}
+
+async function queryHomeroomStudentIds(ctx: VerifiedStaffContext): Promise<Set<string>> {
+  if (!ctx.homeroomClassId) return new Set();
+  const rows = await queryScopedYearRows(ctx, 'students', {
+    yearId: ctx.activeYearId,
+    classIds: [ctx.homeroomClassId],
+  });
+  return new Set(rows.map((r) => String(r.id)));
+}
+
+async function queryAllowedStudentIds(ctx: VerifiedStaffContext): Promise<string[]> {
+  const allowedList = Array.from(ctx.allowedClassIds);
+  if (allowedList.length === 0) return [];
+  const rows = await queryScopedYearRows(ctx, 'students', {
+    yearId: ctx.activeYearId,
+    classIds: allowedList,
+  });
+  return rows.map((r) => String(r.id));
+}
+
+function getAllowedReadTables(ctx: VerifiedStaffContext, requested: string[] | null): Set<string> {
+  const base = requested
+    ? requested.filter((t) => (OPTIONAL_TABLES as readonly string[]).includes(t))
+    : [...OPTIONAL_TABLES];
+  const allowed = new Set<string>();
+  for (const tbl of base) {
+    if (ctx.payload.role === 'class_leader') {
+      if (CLASS_LEADER_READ_TABLES.has(tbl)) allowed.add(tbl);
+    } else {
+      allowed.add(tbl);
+    }
+  }
+  return allowed;
+}
+
+export async function GET(request: Request): Promise<Response> {
+  const ctx = await verifyLiveStaffSession(request);
+  if (!ctx) {
+    return jsonError('Unauthorized', 401, { 'Cache-Control': 'no-store' });
+  }
+
+  const url = new URL(request.url);
+  const action = url.searchParams.get('action') || '';
+  const ownerId = ctx.payload.ownerTeacherId;
+  const yearId = ctx.activeYearId;
+
+  try {
+    // 1. Lightweight ~150-byte version gate
+    if (action === 'header') {
+      const { data, error } = await ctx.supabase
+        .from('teacher_profiles')
+        .select('updated_at, active_academic_year_id, academic_year')
+        .eq('teacher_id', ownerId)
+        .maybeSingle();
+      if (error) {
+        return jsonError(error.message, 500, { 'Cache-Control': 'no-store' });
+      }
+      const row = (data || {}) as Record<string, unknown>;
+      return Response.json(
+        {
+          ok: true,
+          updatedAt: String(row.updated_at || ''),
+          activeAcademicYearId: normalizeAcademicYearId(
+            row.active_academic_year_id || row.academic_year || yearId
+          ),
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    // 2. Single-class pull
+    if (url.searchParams.get('scoped') === '1') {
+      const classId = (url.searchParams.get('classId') || '').trim();
+      if (!classId || !ctx.allowedClassIds.has(classId)) {
+        return jsonError('អ្នកគ្មានសិទ្ធិមើលទិន្នន័យថ្នាក់នេះទេ។', 403, {
+          'Cache-Control': 'no-store',
+        });
+      }
+
+      const [classRows, studentRows, sheetRows] = await Promise.all([
+        queryScopedYearRows(ctx, 'classrooms', {
+          yearId,
+          classIds: [classId],
+          idFilterCol: 'id',
+        }),
+        queryScopedYearRows(ctx, 'students', {
+          yearId,
+          classIds: [classId],
+          orderCol: 'created_at',
+          ascending: true,
+        }),
+        ctx.payload.role === 'teacher'
+          ? queryScopedYearRows(ctx, 'class_score_sheets', {
+              yearId,
+              classIds: [classId],
+            })
+          : Promise.resolve([] as Record<string, unknown>[]),
+      ]);
+
+      return Response.json(
+        {
+          ok: true,
+          activeAcademicYearId: yearId,
+          classroom: classRows[0] || null,
+          students:
+            ctx.payload.role === 'class_leader'
+              ? studentRows.map(stripStudentForLeader)
+              : studentRows,
+          scoreSheets: ctx.payload.role === 'class_leader' ? [] : sheetRows,
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    // 3. Full or lazy-only fetch
+    const rawTables = url.searchParams.get('tables');
+    const requestedTables =
+      rawTables === null
+        ? null
+        : rawTables
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean);
+    const lazyOnly = url.searchParams.get('lazy') === '1';
+    const allowedOptional = getAllowedReadTables(ctx, requestedTables);
+    const allowedClassIdsList = Array.from(ctx.allowedClassIds);
+
+    let profile: Record<string, unknown> | null = null;
+    let academicYears: Record<string, unknown>[] = [];
+    let teachers: Record<string, unknown>[] = [];
+    let classrooms: Record<string, unknown>[] = [];
+    let students: Record<string, unknown>[] = [];
+    let accessAccounts: Record<string, unknown>[] = [];
+    let allowedStudentIds: string[] = [];
+
+    if (!lazyOnly) {
+      const [profRes, yearsRes, teachersRes, classRows, studentRows, accRows] =
+        await Promise.all([
+          ctx.supabase
+            .from('teacher_profiles')
+            .select('*')
+            .eq('teacher_id', ownerId)
+            .maybeSingle(),
+          ctx.supabase
+            .from('school_academic_years')
+            .select('*')
+            .eq('teacher_id', ownerId)
+            .order('created_at', { ascending: true }),
+          ctx.supabase
+            .from('school_teacher_accounts')
+            .select('*')
+            .eq('teacher_id', ownerId),
+          queryScopedYearRows(ctx, 'classrooms', {
+            yearId,
+            classIds: allowedClassIdsList,
+            idFilterCol: 'id',
+            orderCol: 'created_at',
+            ascending: true,
+          }),
+          queryScopedYearRows(ctx, 'students', {
+            yearId,
+            classIds: allowedClassIdsList,
+            orderCol: 'created_at',
+            ascending: true,
+          }),
+          ctx.payload.role === 'class_leader'
+            ? ctx.supabase
+                .from('class_access_accounts')
+                .select('*')
+                .eq('teacher_id', ownerId)
+                .eq('id', ctx.payload.accountId)
+            : queryScopedYearRows(ctx, 'class_access_accounts', {
+                yearId,
+                classIds: allowedClassIdsList,
+              }).then((rows) => ({ data: rows, error: null })),
+        ]);
+
+      if (profRes.error && profRes.error.code !== 'PGRST116') {
+        throw new Error(`teacher_profiles: ${profRes.error.message}`);
+      }
+      profile = (profRes.data as Record<string, unknown> | null) || null;
+      academicYears =
+        !yearsRes.error && Array.isArray(yearsRes.data)
+          ? (yearsRes.data as Record<string, unknown>[])
+          : [];
+      teachers =
+        !teachersRes.error && Array.isArray(teachersRes.data)
+          ? (teachersRes.data as Record<string, unknown>[]).map((r) =>
+              sanitizeTeacherRowForStaff(r, ctx)
+            )
+          : [];
+      classrooms = classRows;
+      allowedStudentIds = studentRows.map((s) => String(s.id));
+      students =
+        ctx.payload.role === 'class_leader'
+          ? studentRows.map(stripStudentForLeader)
+          : studentRows;
+
+      const rawAccs =
+        'data' in accRows && Array.isArray(accRows.data)
+          ? (accRows.data as Record<string, unknown>[])
+          : [];
+      accessAccounts = rawAccs.map(sanitizeAccessAccountForStaff);
+    } else if (
+      allowedOptional.has('student_prior_transcripts') ||
+      allowedOptional.has('assignment_submissions')
+    ) {
+      allowedStudentIds = await queryAllowedStudentIds(ctx);
+    }
+
+    const [
+      teaching_logs,
+      attendance_records,
+      assignments,
+      class_score_sheets,
+      behavior_logs,
+      class_daily_logs,
+      student_prior_transcripts,
+      homeroom_narrative_reports,
+    ] = await Promise.all([
+      allowedOptional.has('teaching_logs')
+        ? queryScopedYearRows(ctx, 'teaching_logs', {
+            yearId,
+            classIds: allowedClassIdsList,
+            orderCol: 'taught_date',
+            ascending: false,
+          })
+        : Promise.resolve(undefined),
+      allowedOptional.has('attendance_records')
+        ? queryScopedYearRows(ctx, 'attendance_records', {
+            yearId,
+            classIds: allowedClassIdsList,
+            orderCol: 'att_date',
+            ascending: false,
+          })
+        : Promise.resolve(undefined),
+      allowedOptional.has('assignments')
+        ? queryScopedYearRows(ctx, 'assignments', {
+            yearId,
+            classIds: allowedClassIdsList,
+            orderCol: 'due_date',
+            ascending: false,
+          })
+        : Promise.resolve(undefined),
+      allowedOptional.has('class_score_sheets')
+        ? queryScopedYearRows(ctx, 'class_score_sheets', {
+            yearId,
+            classIds: allowedClassIdsList,
+          })
+        : Promise.resolve(undefined),
+      allowedOptional.has('behavior_logs')
+        ? queryScopedYearRows(ctx, 'behavior_logs', {
+            yearId,
+            classIds: allowedClassIdsList,
+            orderCol: 'log_date',
+            ascending: false,
+          })
+        : Promise.resolve(undefined),
+      allowedOptional.has('class_daily_logs')
+        ? queryScopedYearRows(ctx, 'class_daily_logs', {
+            yearId,
+            classIds: allowedClassIdsList,
+            orderCol: 'log_date',
+            ascending: false,
+          })
+        : Promise.resolve(undefined),
+      allowedOptional.has('student_prior_transcripts')
+        ? queryScopedYearRows(ctx, 'student_prior_transcripts', {
+            yearId,
+            studentIds: allowedStudentIds,
+            idFilterCol: 'student_id',
+          })
+        : Promise.resolve(undefined),
+      allowedOptional.has('homeroom_narrative_reports')
+        ? queryScopedYearRows(ctx, 'homeroom_narrative_reports', {
+            yearId,
+            classIds: ctx.homeroomClassId ? [ctx.homeroomClassId] : [],
+          })
+        : Promise.resolve(undefined),
+    ]);
+
+    let assignment_submissions: Record<string, unknown>[] | undefined;
+    if (allowedOptional.has('assignment_submissions')) {
+      assignment_submissions =
+        allowedStudentIds.length > 0
+          ? await queryScopedYearRows(ctx, 'assignment_submissions', {
+              yearId,
+              studentIds: allowedStudentIds,
+              idFilterCol: 'student_id',
+            })
+          : [];
+    }
+
+    const optionalPayload: Record<string, Record<string, unknown>[]> = {};
+    if (teaching_logs !== undefined) optionalPayload.teaching_logs = teaching_logs;
+    if (attendance_records !== undefined) optionalPayload.attendance_records = attendance_records;
+    if (assignments !== undefined) optionalPayload.assignments = assignments;
+    if (assignment_submissions !== undefined) {
+      optionalPayload.assignment_submissions = assignment_submissions;
+    }
+    if (class_score_sheets !== undefined) optionalPayload.class_score_sheets = class_score_sheets;
+    if (behavior_logs !== undefined) optionalPayload.behavior_logs = behavior_logs;
+    if (class_daily_logs !== undefined) optionalPayload.class_daily_logs = class_daily_logs;
+    if (student_prior_transcripts !== undefined) {
+      optionalPayload.student_prior_transcripts = student_prior_transcripts;
+    }
+    if (homeroom_narrative_reports !== undefined) {
+      optionalPayload.homeroom_narrative_reports = homeroom_narrative_reports;
+    }
+
+    // Track requested optional tables (even forbidden ones for class_leader stay empty & marked loaded so client doesn't loop)
+    const loadedTables = lazyOnly
+      ? Array.from(new Set(requestedTables || []))
+      : Array.from(new Set([...CORE_TABLES, ...(requestedTables ?? [...OPTIONAL_TABLES])]));
+
+    return Response.json(
+      lazyOnly
+        ? {
+            ok: true,
+            activeAcademicYearId: yearId,
+            ...optionalPayload,
+            loadedTables,
+          }
+        : {
+            ok: true,
+            activeAcademicYearId: yearId,
+            profile,
+            academicYears,
+            teachers,
+            classrooms,
+            students,
+            accessAccounts,
+            ...optionalPayload,
+            loadedTables,
+          },
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
+    );
+  } catch (err) {
+    return jsonError(
+      err instanceof Error ? err.message : 'Server error while loading staff data',
+      500,
+      { 'Cache-Control': 'no-store' }
+    );
+  }
+}
+
+interface StaffWriteBody {
+  yearId?: string;
+  changes?: Record<string, Record<string, unknown>[]>;
+  deletes?: Record<string, string[]>;
+  selfTeacher?: Record<string, unknown>;
+}
+
+const ALLOWED_SELF_TEACHER_FIELDS = [
+  'full_name',
+  'phone',
+  'email',
+  'photo_url',
+  'teaching_subjects',
+  'schedule_code',
+  'extra_hours',
+] as const;
+
+async function upsertScopedRows(
+  ctx: VerifiedStaffContext,
+  table: string,
+  rows: Record<string, unknown>[],
+  yearId: string,
+  nowIso: string
+): Promise<number> {
+  if (rows.length === 0) return 0;
+  let rowsToWrite: Record<string, unknown>[] = rows.map((row) => ({
+    ...row,
+    teacher_id: ctx.payload.ownerTeacherId,
+    academic_year_id: yearId,
+    updated_at: nowIso,
+  }));
+
+  let { error } = await ctx.supabase
+    .from(table)
+    .upsert(rowsToWrite, { onConflict: 'teacher_id,id' });
+  if (error && isMissingYearColErr(error)) {
+    rowsToWrite = rowsToWrite.map(({ academic_year_id: _yr, ...rest }) => rest);
+    const retry = await ctx.supabase
+      .from(table)
+      .upsert(rowsToWrite, { onConflict: 'teacher_id,id' });
+    error = retry.error;
+  }
+  if (error && String(error.message || '').toLowerCase().includes('updated_at')) {
+    rowsToWrite = rowsToWrite.map(({ updated_at: _u, ...rest }) => rest);
+    const retry = await ctx.supabase
+      .from(table)
+      .upsert(rowsToWrite, { onConflict: 'teacher_id,id' });
+    error = retry.error;
+  }
+  if (error && isMissingTableErr(error)) return 0;
+  if (error) throw new Error(`${table}: ${error.message}`);
+  return rows.length;
+}
+
+export async function POST(request: Request): Promise<Response> {
+  if (!assertSameOrigin(request)) {
+    return jsonError('Invalid request origin', 403);
+  }
+  const ctx = await verifyLiveStaffSession(request);
+  if (!ctx) {
+    return jsonError('Unauthorized', 401, { 'Cache-Control': 'no-store' });
+  }
+
+  let body: StaffWriteBody;
+  try {
+    body = (await request.json()) as StaffWriteBody;
+  } catch {
+    return jsonError('Invalid JSON payload', 400);
+  }
+
+  const ownerId = ctx.payload.ownerTeacherId;
+  const yearId = ctx.activeYearId;
+  const nowIso = new Date().toISOString();
+  const changes = body.changes && typeof body.changes === 'object' ? body.changes : {};
+  const deletes = body.deletes && typeof body.deletes === 'object' ? body.deletes : {};
+
+  let wroteCount = 0;
+  let refreshedCookie: string | null = null;
+  let homeroomStudentIds: Set<string> | null = null;
+
+  const ensureHomeroomStudentIds = async (): Promise<Set<string>> => {
+    if (!homeroomStudentIds) {
+      homeroomStudentIds = await queryHomeroomStudentIds(ctx);
+    }
+    return homeroomStudentIds;
+  };
+
+  try {
+    // 1. Validate & apply selfTeacher profile update (teachers only)
+    if (body.selfTeacher && typeof body.selfTeacher === 'object') {
+      if (ctx.payload.role !== 'teacher') {
+        return jsonError('អ្នកគ្មានសិទ្ធិកែប្រែព័ត៌មានគ្រូបង្រៀនទេ។', 403);
+      }
+      if (String(body.selfTeacher.id || '') !== ctx.payload.accountId) {
+        return jsonError('អ្នកអាចកែប្រែបានតែគណនីផ្ទាល់ខ្លួនប៉ុណ្ណោះ។', 403);
+      }
+
+      const updateFields: Record<string, unknown> = { updated_at: nowIso };
+      for (const field of ALLOWED_SELF_TEACHER_FIELDS) {
+        if (field in body.selfTeacher && body.selfTeacher[field] !== undefined) {
+          updateFields[field] = body.selfTeacher[field];
+        }
+      }
+
+      const incomingPin = normalizePin(body.selfTeacher.pin_code);
+      if (incomingPin) {
+        updateFields.pin_code = incomingPin;
+      }
+
+      const { error } = await ctx.supabase
+        .from('school_teacher_accounts')
+        .update(updateFields)
+        .eq('teacher_id', ownerId)
+        .eq('id', ctx.payload.accountId);
+      if (error) throw new Error(`school_teacher_accounts: ${error.message}`);
+      wroteCount += 1;
+
+      if (incomingPin) {
+        const nextToken = signStaffToken({
+          role: 'teacher',
+          ownerTeacherId: ownerId,
+          accountId: ctx.payload.accountId,
+          displayName: String(updateFields.full_name || ctx.payload.displayName),
+          pinHash: sha256Hex(incomingPin),
+        });
+        refreshedCookie = buildStaffSessionCookie(request, nextToken);
+      }
+    }
+
+    // 2. Process table upserts with strict server-side role & class scoping
+    for (const [table, rawRows] of Object.entries(changes)) {
+      if (!Array.isArray(rawRows) || rawRows.length === 0) continue;
+
+      if (ctx.payload.role === 'class_leader') {
+        if (!CLASS_LEADER_WRITE_TABLES.has(table)) {
+          return jsonError(`ប្រធាន/អនុប្រធានថ្នាក់គ្មានសិទ្ធិកែប្រែតារាង ${table} ទេ។`, 403);
+        }
+        for (const row of rawRows) {
+          const cid = String(row.class_id || '');
+          if (!cid || !ctx.allowedClassIds.has(cid)) {
+            return jsonError('អ្នកគ្មានសិទ្ធិកែប្រែទិន្នន័យថ្នាក់ផ្សេងទេ។', 403);
+          }
+        }
+        wroteCount += await upsertScopedRows(ctx, table, rawRows, yearId, nowIso);
+        continue;
+      }
+
+      // Role === 'teacher'
+      if (TEACHER_SHARED_WRITE_TABLES.has(table)) {
+        for (const row of rawRows) {
+          const cid = String(row.class_id || '');
+          if (!cid || !ctx.allowedClassIds.has(cid)) {
+            return jsonError('អ្នកគ្មានសិទ្ធិកែប្រែទិន្នន័យថ្នាក់ដែលមិនមែនជាថ្នាក់អ្នកទេ។', 403);
+          }
+        }
+        wroteCount += await upsertScopedRows(ctx, table, rawRows, yearId, nowIso);
+        continue;
+      }
+
+      if (!TEACHER_HOMEROOM_WRITE_TABLES.has(table)) {
+        return jsonError(`គណនីគ្រូគ្មានសិទ្ធិកែប្រែតារាង ${table} ទេ។`, 403);
+      }
+      if (!ctx.homeroomClassId) {
+        return jsonError('អ្នកមិនទាន់មានថ្នាក់ទទួលបន្ទុកទេ។', 403);
+      }
+
+      if (table === 'classrooms') {
+        for (const row of rawRows) {
+          if (String(row.id || '') !== ctx.homeroomClassId) {
+            return jsonError('អ្នកអាចកែប្រែបានតែថ្នាក់ទទួលបន្ទុករបស់អ្នកប៉ុណ្ណោះ។', 403);
+          }
+        }
+        // Only update existing classroom row; never create arbitrary classes
+        const { data: existingCls } = await ctx.supabase
+          .from('classrooms')
+          .select('id')
+          .eq('teacher_id', ownerId)
+          .eq('id', ctx.homeroomClassId)
+          .maybeSingle();
+        if (!existingCls) {
+          return jsonError('រកមិនឃើញថ្នាក់ទទួលបន្ទុកទេ។', 404);
+        }
+        wroteCount += await upsertScopedRows(ctx, table, rawRows, yearId, nowIso);
+        continue;
+      }
+
+      if (table === 'student_prior_transcripts') {
+        const studentIdSet = await ensureHomeroomStudentIds();
+        for (const row of rawRows) {
+          if (!studentIdSet.has(String(row.student_id || ''))) {
+            return jsonError('អ្នកគ្មានសិទ្ធិកែប្រែពិន្ទុឆ្នាំមុនរបស់សិស្សថ្នាក់ផ្សេងទេ។', 403);
+          }
+        }
+        wroteCount += await upsertScopedRows(ctx, table, rawRows, yearId, nowIso);
+        continue;
+      }
+
+      if (table === 'class_access_accounts') {
+        for (const row of rawRows) {
+          if (String(row.class_id || '') !== ctx.homeroomClassId) {
+            return jsonError('អ្នកអាចកំណត់ប្រធាន/អនុប្រធានបានតែថ្នាក់ទទួលបន្ទុករបស់អ្នកប៉ុណ្ណោះ។', 403);
+          }
+        }
+
+        // Preserve existing PIN when client sends blank pin_code (because GET masks PINs)
+        const { data: existingAccs } = await ctx.supabase
+          .from('class_access_accounts')
+          .select('id, class_id, leader_position, pin_code')
+          .eq('teacher_id', ownerId)
+          .eq('class_id', ctx.homeroomClassId);
+
+        const existingById = new Map(
+          ((existingAccs || []) as Record<string, unknown>[]).map((r) => [String(r.id), r])
+        );
+        const existingBySlot = new Map(
+          ((existingAccs || []) as Record<string, unknown>[]).map((r) => [
+            `${String(r.class_id)}::${String(r.leader_position)}`,
+            r,
+          ])
+        );
+
+        const mergedRows: Record<string, unknown>[] = rawRows.map((row) => {
+          const incomingPin = normalizePin(row.pin_code);
+          if (incomingPin) return { ...row, pin_code: incomingPin };
+          const prev =
+            existingById.get(String(row.id || '')) ||
+            existingBySlot.get(`${ctx.homeroomClassId}::${String(row.leader_position || '')}`);
+          return {
+            ...row,
+            pin_code: prev ? String(prev.pin_code || '') : '',
+          };
+        });
+
+        // Prevent 23505 conflict on unique(teacher_id, class_id, leader_position) strictly inside homeroomClassId
+        if (Array.isArray(existingAccs) && existingAccs.length > 0) {
+          const targetBySlot = new Map(
+            mergedRows.map((r) => [`${ctx.homeroomClassId}::${String(r.leader_position || '')}`, String(r.id || '')])
+          );
+          const targetById = new Map(
+            mergedRows.map((r) => [String(r.id || ''), `${ctx.homeroomClassId}::${String(r.leader_position || '')}`])
+          );
+          const conflictIds = (existingAccs as Record<string, unknown>[])
+            .filter((r) => {
+              const rid = String(r.id);
+              const slot = `${String(r.class_id)}::${String(r.leader_position)}`;
+              const expId = targetBySlot.get(slot);
+              const expSlot = targetById.get(rid);
+              return (expId && expId !== rid) || (expSlot && expSlot !== slot);
+            })
+            .map((r) => String(r.id));
+          if (conflictIds.length > 0) {
+            await ctx.supabase
+              .from('class_access_accounts')
+              .delete()
+              .eq('teacher_id', ownerId)
+              .eq('class_id', ctx.homeroomClassId)
+              .in('id', conflictIds);
+          }
+        }
+
+        wroteCount += await upsertScopedRows(ctx, table, mergedRows, yearId, nowIso);
+        continue;
+      }
+
+      // students, behavior_logs, class_score_sheets, homeroom_narrative_reports
+      for (const row of rawRows) {
+        if (String(row.class_id || '') !== ctx.homeroomClassId) {
+          return jsonError('អ្នកអាចកែប្រែបានតែទិន្នន័យថ្នាក់ទទួលបន្ទុករបស់អ្នកប៉ុណ្ណោះ។', 403);
+        }
+      }
+      wroteCount += await upsertScopedRows(ctx, table, rawRows, yearId, nowIso);
+    }
+
+    // 3. Process table deletes with strict server-side scoping
+    for (const [table, rawIds] of Object.entries(deletes)) {
+      const ids = Array.isArray(rawIds) ? rawIds.map(String).filter(Boolean) : [];
+      if (ids.length === 0) continue;
+
+      if (ctx.payload.role === 'class_leader') {
+        if (!CLASS_LEADER_WRITE_TABLES.has(table)) {
+          return jsonError(`ប្រធាន/អនុប្រធានថ្នាក់គ្មានសិទ្ធិលុបទិន្នន័យ ${table} ទេ។`, 403);
+        }
+        const onlyClassId = Array.from(ctx.allowedClassIds)[0];
+        if (!onlyClassId) continue;
+        const { error } = await ctx.supabase
+          .from(table)
+          .delete()
+          .eq('teacher_id', ownerId)
+          .eq('class_id', onlyClassId)
+          .in('id', ids);
+        if (error && !isMissingTableErr(error)) throw new Error(`${table} delete: ${error.message}`);
+        wroteCount += ids.length;
+        continue;
+      }
+
+      if (TEACHER_SHARED_WRITE_TABLES.has(table)) {
+        const allowedList = Array.from(ctx.allowedClassIds);
+        if (allowedList.length === 0) continue;
+        const { error } = await ctx.supabase
+          .from(table)
+          .delete()
+          .eq('teacher_id', ownerId)
+          .in('class_id', allowedList)
+          .in('id', ids);
+        if (error && !isMissingTableErr(error)) throw new Error(`${table} delete: ${error.message}`);
+        wroteCount += ids.length;
+        continue;
+      }
+
+      if (!TEACHER_HOMEROOM_WRITE_TABLES.has(table) || table === 'classrooms') {
+        return jsonError(`គណនីគ្រូគ្មានសិទ្ធិលុបទិន្នន័យ ${table} ទេ។`, 403);
+      }
+      if (!ctx.homeroomClassId) {
+        return jsonError('អ្នកមិនទាន់មានថ្នាក់ទទួលបន្ទុកទេ។', 403);
+      }
+
+      if (table === 'student_prior_transcripts') {
+        const studentIdSet = await ensureHomeroomStudentIds();
+        const studentIds = Array.from(studentIdSet);
+        if (studentIds.length === 0) continue;
+        const { error } = await ctx.supabase
+          .from(table)
+          .delete()
+          .eq('teacher_id', ownerId)
+          .in('student_id', studentIds)
+          .in('id', ids);
+        if (error && !isMissingTableErr(error)) throw new Error(`${table} delete: ${error.message}`);
+        wroteCount += ids.length;
+        continue;
+      }
+
+      const { error } = await ctx.supabase
+        .from(table)
+        .delete()
+        .eq('teacher_id', ownerId)
+        .eq('class_id', ctx.homeroomClassId)
+        .in('id', ids);
+      if (error && !isMissingTableErr(error)) throw new Error(`${table} delete: ${error.message}`);
+      wroteCount += ids.length;
+    }
+
+    const wroteAnything = wroteCount > 0;
+    if (wroteAnything) {
+      await ctx.supabase
+        .from('teacher_profiles')
+        .update({ updated_at: nowIso })
+        .eq('teacher_id', ownerId);
+    }
+
+    const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
+    if (refreshedCookie) {
+      headers['Set-Cookie'] = refreshedCookie;
+    }
+
+    return Response.json(
+      {
+        ok: true,
+        wroteAnything,
+        cloudUpdatedAt: wroteAnything ? nowIso : undefined,
+        activeAcademicYearId: yearId,
+      },
+      { status: 200, headers }
+    );
+  } catch (err) {
+    return jsonError(
+      err instanceof Error ? err.message : 'Server error while saving staff data',
+      500,
+      { 'Cache-Control': 'no-store' }
+    );
+  }
+}

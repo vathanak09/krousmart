@@ -1084,10 +1084,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const { mobileNavItems, desktopNavItems } = useMemo(() => {
     if (session.role === 'class_leader') {
       const items: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
-        { id: 'dashboard', label: 'ទំព័រដើមថ្នាក់', shortLabel: 'ដើម', icon: <Home className="h-5 w-5" /> },
-        { id: 'attendance', label: 'ចុះវត្តមានសិស្ស', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-5 w-5" /> },
-        { id: 'teaching', label: 'កត់កំណត់ត្រាមេរៀន', shortLabel: 'មេរៀន', icon: <BookOpen className="h-5 w-5" /> },
-        { id: 'students', label: 'បញ្ជីសិស្ស & ប្លង់តុ', shortLabel: 'សិស្ស', icon: <Users className="h-5 w-5" /> },
+        { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-5 w-5" /> },
+        { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-5 w-5" /> },
+        { id: 'teaching', label: 'មេរៀន', shortLabel: 'មេរៀន', icon: <BookOpen className="h-5 w-5" /> },
+        { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-5 w-5" /> },
       ];
       return { mobileNavItems: items, desktopNavItems: items };
     }
@@ -1097,24 +1097,19 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-5 w-5" /> },
       { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-5 w-5" /> },
       { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-5 w-5" /> },
-      { id: 'gradebook', label: 'ពិន្ទុ Excel', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-5 w-5" /> },
+      { id: 'gradebook', label: 'ពិន្ទុ', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-5 w-5" /> },
       { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-5 w-5" /> },
-      { id: 'settings', label: 'កំណត់ (Setting)', shortLabel: 'កំណត់', icon: <Settings className="h-5 w-5" /> },
+      { id: 'settings', label: 'ការកំណត់', shortLabel: 'កំណត់', icon: <Settings className="h-5 w-5" /> },
     ];
 
     const desktop: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
-      { id: 'dashboard', label: session.role === 'admin' ? 'ទំព័រដើម Admin សាលា' : 'ទំព័រដើមគ្រូបង្រៀន', shortLabel: 'ដើម', icon: <Home className="h-4 w-4" /> },
-      { id: 'attendance', label: 'វត្តមាន & អនុម័ត', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4" /> },
-      { id: 'students', label: 'ព័ត៌មានសិស្ស (៤៥-៦០)', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4" /> },
-      { id: 'teaching', label: 'កាលវិភាគ & កំណត់ត្រាមេរៀន', shortLabel: 'កាលវិភាគ', icon: <BookOpen className="h-4 w-4" /> },
-      { id: 'gradebook', label: session.role === 'admin' ? 'បញ្ចូលពិន្ទុ (៧–១២) & មេគុណ' : 'ទាញពិន្ទុ & លទ្ធផល', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4" /> },
-      { id: 'reports', label: 'លិខិតរដ្ឋបាល & របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4" /> },
-      {
-        id: 'settings',
-        label: session.role === 'admin' ? 'កំណត់ (Setting) • គណនី & ថ្នាក់' : 'កំណត់ (Setting) • គណនី & ថ្នាក់',
-        shortLabel: 'កំណត់',
-        icon: <Settings className="h-4 w-4" />,
-      },
+      { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-4 w-4 shrink-0" /> },
+      { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
+      { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4 shrink-0" /> },
+      { id: 'teaching', label: 'កាលវិភាគ', shortLabel: 'កាលវិភាគ', icon: <BookOpen className="h-4 w-4 shrink-0" /> },
+      { id: 'gradebook', label: 'ពិន្ទុ', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4 shrink-0" /> },
+      { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4 shrink-0" /> },
+      { id: 'settings', label: 'ការកំណត់', shortLabel: 'កំណត់', icon: <Settings className="h-4 w-4 shrink-0" /> },
     ];
     return { mobileNavItems: mobile, desktopNavItems: desktop };
   }, [session.role]);
@@ -2234,7 +2229,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   return (
     <div className="min-h-screen flex bg-slate-50">
       {/* ==================== DESKTOP LEFT SIDEBAR ==================== */}
-      <aside className="hidden lg:flex lg:sticky lg:top-0 lg:h-screen lg:w-72 flex-col border-r border-slate-200 bg-white no-print shrink-0">
+      <aside className="hidden lg:flex lg:sticky lg:top-0 lg:h-screen lg:w-64 flex-col border-r border-slate-200 bg-white no-print shrink-0">
         <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-4">
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-900 to-blue-700 text-amber-300 shadow-sm">
             <GraduationCap className="h-6 w-6" />
@@ -2362,9 +2357,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <span className="flex items-center gap-3">
+                <span className="flex items-center gap-3 min-w-0">
                   {item.icon}
-                  <span>{item.label}</span>
+                  <span className="truncate">{item.label}</span>
                 </span>
                 {item.id === 'attendance' && isManager && pendingAttendanceCount > 0 && (
                   <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-950">

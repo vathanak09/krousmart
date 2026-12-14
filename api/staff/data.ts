@@ -8,11 +8,7 @@ import {
   signStaffToken,
   VerifiedStaffContext,
   verifyLiveStaffSession,
-} from '../_lib/staffServer';
-
-export const config = {
-  runtime: 'nodejs',
-};
+} from '../_lib/staffServer.js';
 
 const CORE_TABLES = [
   'school_academic_years',

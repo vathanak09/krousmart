@@ -17,11 +17,7 @@ import {
   signStaffToken,
   StaffPublicSession,
   timingSafeStringEqual,
-} from '../_lib/staffServer';
-
-export const config = {
-  runtime: 'nodejs',
-};
+} from '../_lib/staffServer.js';
 
 interface LoginBody {
   username?: string;
@@ -30,9 +26,10 @@ interface LoginBody {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  if (!assertSameOrigin(request)) {
-    return jsonError('Invalid request origin', 403);
-  }
+  try {
+    if (!assertSameOrigin(request)) {
+      return jsonError('Invalid request origin', 403);
+    }
   if (!isStaffApiConfigured()) {
     return jsonError(
       'មិនទាន់បានកំណត់ SUPABASE_SERVICE_ROLE_KEY នៅលើ Server (Vercel Environment Variables) ទេ។ សូមឱ្យ Admin កំណត់ជាមុនសិន។',
@@ -291,14 +288,22 @@ export async function POST(request: Request): Promise<Response> {
     pinHash: sha256Hex(picked.pinNorm),
   });
 
-  return Response.json(
-    { ok: true, session },
-    {
-      status: 200,
-      headers: {
-        'Set-Cookie': buildStaffSessionCookie(request, token),
-        'Cache-Control': 'no-store',
-      },
-    }
-  );
+    return Response.json(
+      { ok: true, session },
+      {
+        status: 200,
+        headers: {
+          'Set-Cookie': buildStaffSessionCookie(request, token),
+          'Cache-Control': 'no-store',
+        },
+      }
+    );
+  } catch (err) {
+    console.error('/api/staff/login error:', err);
+    return jsonError(
+      err instanceof Error ? err.message : 'Internal server error',
+      500,
+      { 'Cache-Control': 'no-store' }
+    );
+  }
 }

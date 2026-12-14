@@ -1,8 +1,4 @@
-import { assertSameOrigin, buildClearStaffCookie, jsonError } from '../_lib/staffServer';
-
-export const config = {
-  runtime: 'nodejs',
-};
+import { assertSameOrigin, buildClearStaffCookie, jsonError } from '../_lib/staffServer.js';
 
 export async function POST(request: Request): Promise<Response> {
   if (!assertSameOrigin(request)) {

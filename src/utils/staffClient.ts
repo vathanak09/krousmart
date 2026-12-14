@@ -185,8 +185,14 @@ export async function staffLogin(
 
   const payload = await parseJsonSafe(res);
   if (!payload) {
+    const isLocalDevFallback = res.status === 404 || res.status === 200;
+    const vercelErr = res.headers.get('x-vercel-error');
     throw new StaffApiError(
-      'មិនអាចភ្ជាប់ /api/staff/login បានទេ។ មុខងារចូលផ្ទាល់សម្រាប់គ្រូ/ប្រធានថ្នាក់ដំណើរការនៅលើ Vercel (ឬ `vercel dev`) ដែលបានកំណត់ SUPABASE_SERVICE_ROLE_KEY។',
+      isLocalDevFallback
+        ? 'មិនអាចភ្ជាប់ /api/staff/login បានទេ។ មុខងារចូលផ្ទាល់សម្រាប់គ្រូ/ប្រធានថ្នាក់ដំណើរការនៅលើ Vercel (ឬ `vercel dev`) ដែលបានកំណត់ SUPABASE_SERVICE_ROLE_KEY។'
+        : `មានបញ្ហានៅលើ Server (/api/staff/login HTTP ${res.status}${
+            vercelErr ? `: ${vercelErr}` : ''
+          })។ សូមពិនិត្យ Vercel Logs ឬ Deployment ចុងក្រោយ។`,
       res.status || 503
     );
   }

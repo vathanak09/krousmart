@@ -3,6 +3,8 @@ import {
   ArrowRight,
   Cloud,
   Crown,
+  Eye,
+  EyeOff,
   GraduationCap,
   KeyRound,
   ShieldCheck,
@@ -18,6 +20,10 @@ import {
   TeacherAccount,
   UserRole,
 } from '../types';
+import {
+  findClassLeaderByCredentials,
+  findTeacherByCredentials,
+} from '../utils/authMatch';
 
 interface RoleLoginPortalProps {
   db: AppDatabase;
@@ -49,6 +55,7 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
       : ''
   );
   const [pinInput, setPinInput] = useState('');
+  const [showPin, setShowPin] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const handleAdminEnter = () => {
@@ -104,8 +111,6 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
     e.preventDefault();
     setErrorMsg('');
     const rawUser = classCodeInput.trim();
-    const cleanCode = rawUser.toUpperCase();
-    const cleanLower = rawUser.toLowerCase();
     const cleanPin = pinInput.trim();
 
     if (!rawUser || !cleanPin) {
@@ -114,34 +119,23 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
     }
 
     if (selectedRole === 'teacher') {
-      const matched = db.teachers.find((t) => {
-        if (!t.active) return false;
-        const storedSecret = t.pin.trim();
-        if (!storedSecret || storedSecret !== cleanPin) return false;
-        const matchesAccess = Boolean(t.accessCode.trim()) && t.accessCode.trim().toUpperCase() === cleanCode;
-        const matchesSchedule = Boolean(t.scheduleCode?.trim()) && t.scheduleCode!.trim().toUpperCase() === cleanCode;
-        const matchesEmail = Boolean(t.email?.trim()) && t.email!.trim().toLowerCase() === cleanLower;
-        const matchesName = t.fullName.trim().toLowerCase() === cleanLower;
-        return matchesAccess || matchesSchedule || matchesEmail || matchesName;
-      });
-      if (!matched) {
-        setErrorMsg('ឈ្មោះអ្នកប្រើ/កូដ ឬ ពាក្យសម្ងាត់គ្រូបង្រៀនមិនត្រឹមត្រូវទេ។ សូមសួរ Admin សាលា។');
+      const res = findTeacherByCredentials(db.teachers, rawUser, cleanPin);
+      if (!res.ok) {
+        setErrorMsg(
+          res.reason === 'account_disabled'
+            ? 'គណនីគ្រូនេះមិនទាន់បើក PIN ចូល App ទេ។ សូមឱ្យ Admin បើកក្នុង «Setting → គ្រូបង្រៀន»។'
+            : 'ឈ្មោះអ្នកប្រើ/កូដ ឬ ពាក្យសម្ងាត់/PIN គ្រូបង្រៀនមិនត្រឹមត្រូវទេ។ សូមសួរ Admin សាលា។'
+        );
         return;
       }
-      loginAsTeacher(matched, false);
+      loginAsTeacher(res.teacher, false);
       return;
     }
 
     if (selectedRole === 'class_leader') {
-      const matched = db.accessAccounts.find(
-        (a) =>
-          a.active &&
-          a.role === 'class_leader' &&
-          a.accessCode.trim().toUpperCase() === cleanCode &&
-          a.pin.trim() === cleanPin
-      );
+      const matched = findClassLeaderByCredentials(db, rawUser, cleanPin);
       if (!matched) {
-        setErrorMsg('កូដថ្នាក់ ឬ PIN ប្រធាន/អនុប្រធានថ្នាក់មិនត្រឹមត្រូវទេ។');
+        setErrorMsg('ឈ្មោះអ្នកប្រើ/កូដថ្នាក់ ឬ PIN ប្រធាន/អនុប្រធានថ្នាក់មិនត្រឹមត្រូវទេ។');
         return;
       }
       loginAsClassLeader(matched);
@@ -190,6 +184,7 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
               type="button"
               onClick={() => {
                 setSelectedRole('teacher');
+                setPinInput('');
                 setErrorMsg('');
               }}
               className={`flex items-center justify-center gap-2 rounded-2xl border-2 px-3 py-3 text-center transition ${
@@ -210,6 +205,7 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
               type="button"
               onClick={() => {
                 setSelectedRole('class_leader');
+                setPinInput('');
                 setErrorMsg('');
               }}
               className={`flex items-center justify-center gap-2 rounded-2xl border-2 px-3 py-3 text-center transition ${
@@ -393,7 +389,7 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   {selectedRole === 'teacher'
                     ? 'ឈ្មោះអ្នកប្រើ ឬ កូដ (User Name / Code)'
-                    : 'លេខកូដថ្នាក់ (Class Code)'}
+                    : 'ឈ្មោះសិស្ស / ថ្នាក់ / កូដថ្នាក់ (Username / Code)'}
                 </label>
                 <input
                   type="text"
@@ -401,8 +397,8 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
                   onChange={(e) => setClassCodeInput(e.target.value)}
                   placeholder={
                     selectedRole === 'teacher'
-                      ? 'បញ្ចូលឈ្មោះអ្នកប្រើ ឬ កូដគ្រូ...'
-                      : 'បញ្ចូលកូដថ្នាក់...'
+                      ? 'បញ្ចូលឈ្មោះគ្រូ ឬ កូដ (ឧ. TCH-01)...'
+                      : 'បញ្ចូលឈ្មោះ ថ្នាក់ (10C) ឬ កូដ (CLS-10C)...'
                   }
                   className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold focus:border-indigo-500 focus:outline-none"
                 />
@@ -417,14 +413,22 @@ export const RoleLoginPortal: React.FC<RoleLoginPortalProps> = ({
                 <div className="relative">
                   <KeyRound className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
                   <input
-                    type="password"
+                    type={showPin ? 'text' : 'password'}
                     inputMode={selectedRole === 'class_leader' ? 'numeric' : 'text'}
-                    maxLength={selectedRole === 'class_leader' ? 6 : 32}
+                    maxLength={32}
                     value={pinInput}
                     onChange={(e) => setPinInput(e.target.value)}
                     placeholder="••••••"
-                    className="w-full rounded-xl border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm font-bold tracking-[0.2em] focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-300 pl-10 pr-10 py-2.5 text-sm font-bold tracking-[0.2em] focus:border-indigo-500 focus:outline-none"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPin((v) => !v)}
+                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600"
+                    aria-label="មើល PIN"
+                  >
+                    {showPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
                 </div>
               </div>
 

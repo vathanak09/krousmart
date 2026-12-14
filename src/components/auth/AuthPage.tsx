@@ -79,7 +79,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           : `${trimmedUser}@${defaultDomain.replace(/^@/, '')}`;
 
       if (!resolvedIdentifier.includes('@')) {
-        throw new Error('សូមបញ្ចូលឈ្មោះអ្នកប្រើជាទម្រង់អ៊ីមែល (ឧ. name@school.edu.kh)។');
+        throw new Error(
+          'ទំព័រនេះប្រើសម្រាប់ចូលគណនីសាលា Supabase Auth (Email + Password) ជាមុនសិន។ ដើម្បីចូលជា «គ្រូបង្រៀន» ឬ «ប្រធាន/អនុប្រធានថ្នាក់» ដោយប្រើ User Name និង PIN សូមឱ្យ Admin ចូលគណនីសាលាជាមុន រួចចុចប៊ូតុង «ប្ដូរ» នៅក្នុងកម្មវិធី។'
+        );
       }
 
       if (mode === 'forgot') {
@@ -147,8 +149,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 </p>
                 <p className="text-[11px] text-slate-500 truncate">
                   {loginRole === 'admin'
-                    ? 'បញ្ចូលឈ្មោះអ្នកប្រើ Admin និងពាក្យសម្ងាត់'
-                    : 'បញ្ចូលឈ្មោះអ្នកប្រើប្រាស់ និងពាក្យសម្ងាត់'}
+                    ? 'បញ្ចូលអ៊ីមែល Admin និងពាក្យសម្ងាត់ (Supabase Auth)'
+                    : 'ចូលគណនីសាលា (Email) ជាមុន រួចប្ដូរទៅគ្រូ/ប្រធានដោយ PIN'}
                 </p>
               </div>
               <button
@@ -194,8 +196,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   {loginRole === 'admin'
-                    ? 'ឈ្មោះអ្នកប្រើប្រាស់ Admin (Username / Email) *'
-                    : 'ឈ្មោះអ្នកប្រើប្រាស់ (User Name) *'}
+                    ? 'អ៊ីមែល Admin (Supabase Email) *'
+                    : 'អ៊ីមែលសាលា (School Email) *'}
                 </label>
                 <div className="relative">
                   <User className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />

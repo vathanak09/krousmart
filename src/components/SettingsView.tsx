@@ -72,6 +72,7 @@ import {
   downloadStudentExcelTemplate,
 } from '../utils/excelHelper';
 import { Calendar, Lock } from 'lucide-react';
+import { normalizeLoginPin } from '../utils/authMatch';
 import { StudentImportConflictModal } from './StudentImportConflictModal';
 import { AppSelect } from './ui/SystemControls';
 
@@ -637,7 +638,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         ? editingTeacher.accessCode.trim() ||
           `TCH-${Math.random().toString(36).slice(2, 5).toUpperCase()}`
         : '',
-      pin: hasAcc ? editingTeacher.pin.trim() || generateSixDigitPin() : '',
+      pin: hasAcc ? normalizeLoginPin(editingTeacher.pin) || generateSixDigitPin() : '',
       scheduleCode: (editingTeacher.scheduleCode || '').trim().toUpperCase(),
       extraHours: Math.max(0, Number(editingTeacher.extraHours) || 0),
       homeroomClassId: hrId,
@@ -794,8 +795,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onSaveTeacherAccount({
       ...teacherProfileForm,
       fullName: teacherProfileForm.fullName.trim(),
+      hasAppAccount: true,
       accessCode: teacherProfileForm.accessCode.trim() || 'TCH-01',
-      pin: teacherProfileForm.pin.trim() || generateSixDigitPin(),
+      pin: normalizeLoginPin(teacherProfileForm.pin) || generateSixDigitPin(),
     });
     triggerToast('បានរក្សាទុកព័ត៌មានគណនីរបស់អ្នក!');
   };

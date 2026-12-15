@@ -6,6 +6,7 @@ import {
   KeyRound,
   Printer,
   RefreshCw,
+  Scissors,
   Search,
   Sparkles,
   Trash2,
@@ -41,6 +42,8 @@ export const StudentAccessCardsPanel: React.FC<StudentAccessCardsPanelProps> = (
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftPin, setDraftPin] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'has_pin' | 'missing_pin'>('all');
+  const [showPhotoOnCard, setShowPhotoOnCard] = useState(false);
+  const [cardDensity, setCardDensity] = useState<'compact' | 'standard'>('compact');
 
   const activeStudents = useMemo(
     () =>
@@ -373,62 +376,155 @@ export const StudentAccessCardsPanel: React.FC<StudentAccessCardsPanelProps> = (
         </table>
       </div>
 
-      {/* Printable A4 Student Access Cards Grid (Visible in Preview & Print) */}
+      {/* Printable A4 Student Access Cards Grid — Ink-Save Black & White Design */}
       {printableCards.length > 0 && (
         <div className="space-y-3">
-          <p className="no-print text-xs font-extrabold text-slate-700 flex items-center gap-1.5 px-1">
-            <Printer className="h-4 w-4 text-indigo-600" />
-            <span>មើលជាមុនកាតសម្រាប់ Print (2 × 4 = 8 កាត / ទំព័រ A4)</span>
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 print:grid-cols-2 print:gap-2.5">
-            {printableCards.map((s, idx) => (
-              <div
-                key={s.id}
-                className="break-inside-avoid rounded-2xl border-2 border-indigo-900/20 bg-white overflow-hidden shadow-2xs print:shadow-none print:border print:border-slate-400"
-              >
-                <div className="bg-gradient-to-r from-indigo-950 to-blue-800 px-3.5 py-2 text-white flex items-center justify-between gap-2 print:bg-indigo-900">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-extrabold truncate">
-                      {settings.schoolName || 'Krou.Smart'}
-                    </p>
-                    <p className="text-[9.5px] text-indigo-100 truncate">
-                      កាតចូលប្រព័ន្ធសិស្ស • {settings.academicYear || classroom.academicYear}
-                    </p>
-                  </div>
-                  <span className="rounded-lg bg-amber-400 px-2 py-0.5 text-[11px] font-extrabold text-indigo-950 shrink-0">
-                    {classroom.name}
-                  </span>
-                </div>
-
-                <div className="p-3 flex items-center gap-3">
-                  <img
-                    src={resolveStudentAvatarUrl(s.photoUrl, s.fullNameKh, s.gender, idx)}
-                    alt={s.fullNameKh}
-                    className="h-14 w-14 rounded-xl object-cover border border-slate-200 shrink-0"
-                  />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <p className="text-sm font-extrabold text-slate-900 truncate">{s.fullNameKh}</p>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-700">
-                      <span>
-                        អត្តលេខ៖ <strong className="font-mono text-indigo-900">{s.studentCode || '—'}</strong>
-                      </span>
-                      <span>ភេទ៖ {s.gender}</span>
-                    </div>
-                    <div className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 border border-emerald-300 px-2.5 py-1">
-                      <span className="text-[10px] font-bold text-emerald-800">PIN៖</span>
-                      <span className="font-mono text-sm font-black tracking-widest text-emerald-950">
-                        {s.loginPin}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-slate-50 border-t border-slate-200 px-3 py-1.5 text-[9.5px] text-slate-600 flex items-center justify-between gap-2">
-                  <span className="truncate">ចូល៖ <strong>{loginHost}</strong></span>
-                  <span className="shrink-0">ជ្រើស «សិស្ស» → {classroom.name}</span>
-                </div>
+          <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
+            <p className="text-xs font-extrabold text-slate-700 flex items-center gap-1.5">
+              <Scissors className="h-4 w-4 text-slate-600 shrink-0" />
+              <span>
+                គំរូកាតសន្សំទឹកថ្នាំ (Ink-Save •{' '}
+                {cardDensity === 'compact' ? '2 × 5 = 10 កាត/ទំព័រ A4' : '2 × 4 = 8 កាត/ទំព័រ A4'})
+              </span>
+            </p>
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-bold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showPhotoOnCard}
+                  onChange={(e) => setShowPhotoOnCard(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>រូបថត (ស-ខ្មៅ)</span>
+              </label>
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCardDensity('compact')}
+                  className={`rounded-md px-2 py-0.5 font-bold transition ${
+                    cardDensity === 'compact'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  2×5
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCardDensity('standard')}
+                  className={`rounded-md px-2 py-0.5 font-bold transition ${
+                    cardDensity === 'standard'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  2×4
+                </button>
               </div>
-            ))}
+            </div>
+          </div>
+
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-2 ${
+              cardDensity === 'compact'
+                ? 'gap-2.5 print:grid-cols-2 print:gap-2'
+                : 'gap-3 print:grid-cols-2 print:gap-3'
+            }`}
+          >
+            {printableCards.map((s) => {
+              const hasRealPhoto =
+                showPhotoOnCard &&
+                Boolean(s.photoUrl) &&
+                !s.photoUrl.startsWith('data:image/svg+xml');
+              const compact = cardDensity === 'compact';
+              return (
+                <div
+                  key={s.id}
+                  className={`break-inside-avoid border border-dashed border-slate-500 bg-white text-slate-950 ${
+                    compact ? 'rounded-md' : 'rounded-lg'
+                  }`}
+                >
+                  {/* Minimal white header with thin bottom line (0 ink fill) */}
+                  <div
+                    className={`flex items-center justify-between gap-2 border-b border-slate-800 ${
+                      compact ? 'px-2.5 py-1.5' : 'px-3 py-2'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-[10.5px] font-extrabold text-slate-950 truncate leading-tight">
+                        {settings.schoolName || 'Krou.Smart'}
+                      </p>
+                      <p className="text-[9px] text-slate-600 truncate leading-tight">
+                        កាតចូលប្រព័ន្ធសិស្ស • {settings.academicYear || classroom.academicYear}
+                      </p>
+                    </div>
+                    <span className="rounded border border-slate-900 bg-white px-1.5 py-0.5 text-[10.5px] font-extrabold text-slate-950 shrink-0 leading-none">
+                      {classroom.name}
+                    </span>
+                  </div>
+
+                  {/* Body: pure white, optional grayscale real photo, outlined high-contrast PIN */}
+                  <div
+                    className={`flex items-center gap-2.5 ${
+                      compact ? 'px-2.5 py-2' : 'px-3 py-2.5'
+                    }`}
+                  >
+                    {hasRealPhoto && (
+                      <img
+                        src={s.photoUrl}
+                        alt={s.fullNameKh}
+                        className={`${
+                          compact ? 'h-11 w-11' : 'h-14 w-14'
+                        } rounded border border-slate-400 object-cover grayscale shrink-0`}
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <p
+                          className={`${
+                            compact ? 'text-[13px]' : 'text-sm'
+                          } font-extrabold text-slate-950 truncate leading-snug`}
+                        >
+                          {s.fullNameKh}
+                        </p>
+                        <p className="text-[10.5px] text-slate-700 leading-tight">
+                          អត្តលេខ៖{' '}
+                          <strong className="font-mono text-slate-950">
+                            {s.studentCode || '—'}
+                          </strong>
+                          <span className="mx-1.5 text-slate-400">|</span>
+                          ភេទ៖ {s.gender}
+                        </p>
+                      </div>
+                      <div className="shrink-0 rounded border-[1.5px] border-slate-900 bg-white px-2 py-1 text-center">
+                        <p className="text-[8px] font-bold uppercase tracking-wider text-slate-600 leading-none">
+                          PIN
+                        </p>
+                        <p
+                          className={`font-mono ${
+                            compact ? 'text-[13px]' : 'text-sm'
+                          } font-black tracking-wider text-slate-950 leading-tight mt-0.5`}
+                        >
+                          {s.loginPin}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Minimal hairline footer */}
+                  <div
+                    className={`border-t border-slate-300 bg-white text-[9px] text-slate-700 flex items-center justify-between gap-2 ${
+                      compact ? 'px-2.5 py-1' : 'px-3 py-1.5'
+                    }`}
+                  >
+                    <span className="truncate">
+                      ចូល៖ <strong className="text-slate-950">{loginHost}</strong>
+                    </span>
+                    <span className="shrink-0">ជ្រើស «សិស្ស» → {classroom.name}</span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

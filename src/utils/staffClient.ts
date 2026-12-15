@@ -651,6 +651,11 @@ export async function syncStaffDatabaseToCloud(
     const selfStudentPayload: Record<string, unknown> = {
       id: selfStu.id,
       full_name_en: selfStu.fullNameEn,
+      dob: selfStu.dob || '',
+      nationality: selfStu.nationality || 'ខ្មែរ',
+      ethnicity: selfStu.ethnicity || 'ខ្មែរ',
+      previous_grade: selfStu.previousGrade || '',
+      previous_school: selfStu.previousSchool || '',
       photo_url: selfStu.photoUrl || '',
       student_phone: selfStu.studentPhone || '',
       telegram: selfStu.telegram || '',
@@ -677,9 +682,6 @@ export async function syncStaffDatabaseToCloud(
       guardian_phone: selfStu.guardianPhone || '',
       health_notes: selfStu.healthNotes || '',
     };
-    if (selfStu.loginPin && selfStu.loginPin.trim().length > 0) {
-      selfStudentPayload.login_pin = selfStu.loginPin.trim();
-    }
 
     const res = await fetch('/api/staff/data', {
       method: 'POST',

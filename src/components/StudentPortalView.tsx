@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -6,22 +6,30 @@ import {
   Camera,
   CheckCircle2,
   ClipboardPaste,
+  Copy,
+  Eye,
+  EyeOff,
   GraduationCap,
-  KeyRound,
   Loader2,
+  Lock,
   LogOut,
   Save,
+  Upload,
   User,
 } from 'lucide-react';
-import { AppDatabase, Student } from '../types';
+import { AppDatabase, Student, StudentGender } from '../types';
 import {
+  calculateAgeFromDob,
+  composeKhmerLocation,
   DAYS_OF_WEEK_KH,
+  OCCUPATION_OPTIONS,
   resolveStudentAvatarUrl,
   resolveTimetableRowForSlot,
   TIMETABLE_PERIOD_ROWS,
 } from '../utils/constants';
 import { processAndUploadImage } from '../utils/imageHelper';
-import { AppSelect } from './ui/SystemControls';
+import { CambodiaAddressSelector } from './ui/CambodiaAddressSelector';
+import { AppCombobox, AppDatePicker, AppSelect } from './ui/SystemControls';
 
 interface StudentPortalViewProps {
   db: AppDatabase;
@@ -33,6 +41,12 @@ interface StudentPortalViewProps {
 }
 
 type PortalTab = 'profile' | 'results' | 'timetable';
+
+function missingInputCls(val: string | undefined): string {
+  return !(val || '').trim()
+    ? 'border-amber-400 bg-amber-50/45 focus:border-amber-500'
+    : 'border-slate-200 bg-white focus:border-emerald-500';
+}
 
 export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   db,
@@ -62,14 +76,60 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   }, [results, selectedPeriodId]);
 
   const [form, setForm] = useState<Student | null>(student || null);
-  const [newPin, setNewPin] = useState('');
+  const [showGuardianFields, setShowGuardianFields] = useState<boolean>(() =>
+    Boolean(
+      student?.hasGuardian ||
+        student?.guardianName ||
+        student?.guardianPhone ||
+        student?.guardianJob
+    )
+  );
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
 
-  React.useEffect(() => {
-    if (student) setForm(student);
-  }, [student?.id, student?.photoUrl, student?.studentPhone, student?.address]);
+  useEffect(() => {
+    if (student) {
+      setForm(student);
+      if (student.hasGuardian || student.guardianName || student.guardianPhone) {
+        setShowGuardianFields(true);
+      }
+    }
+  }, [student?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((tr) => tr.stop());
+      }
+    };
+  }, []);
+
+  const missingFieldLabels = useMemo(() => {
+    if (!form) return [];
+    const checks: Array<[string, string | undefined]> = [
+      ['ថ្ងៃខែឆ្នាំកំណើត', form.dob],
+      ['លេខទូរស័ព្ទសិស្ស', form.studentPhone],
+      ['ខេត្ត/រាជធានីកំណើត', form.pobProvince],
+      ['ស្រុក/ក្រុង/ខណ្ឌកំណើត', form.pobDistrict],
+      ['ឃុំ/សង្កាត់កំណើត', form.pobCommune],
+      ['ភូមិកំណើត', form.pobVillage],
+      ['ខេត្ត/រាជធានីបច្ចុប្បន្ន', form.addrProvince],
+      ['ស្រុក/ក្រុង/ខណ្ឌបច្ចុប្បន្ន', form.addrDistrict],
+      ['ឃុំ/សង្កាត់បច្ចុប្បន្ន', form.addrCommune],
+      ['ភូមិបច្ចុប្បន្ន', form.addrVillage],
+      ['ឈ្មោះឪពុក', form.fatherName],
+      ['មុខរបរឪពុក', form.fatherJob],
+      ['លេខទូរស័ព្ទឪពុក', form.fatherPhone],
+      ['ឈ្មោះម្ដាយ', form.motherName],
+      ['មុខរបរម្ដាយ', form.motherJob],
+      ['លេខទូរស័ព្ទម្ដាយ', form.motherPhone],
+    ];
+    return checks.filter(([, v]) => !(v || '').trim()).map(([label]) => label);
+  }, [form]);
 
   const teacherNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -110,6 +170,51 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     );
   }
 
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((tr) => tr.stop());
+      streamRef.current = null;
+    }
+    setCameraOpen(false);
+  };
+
+  const startCamera = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user' },
+      });
+      streamRef.current = stream;
+      setCameraOpen(true);
+      window.setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+        }
+      }, 60);
+    } catch {
+      // ignore if camera denied
+    }
+  };
+
+  const captureCameraFrame = async () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 320;
+    canvas.height = video.videoHeight || 320;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    stopCamera();
+    setUploadingPhoto(true);
+    try {
+      const url = await processAndUploadImage(dataUrl, { squareCrop: true, maxSize: 320 });
+      setForm((prev) => (prev ? { ...prev, photoUrl: url } : prev));
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
   const handlePhotoFile = async (file: File) => {
     setUploadingPhoto(true);
     try {
@@ -135,39 +240,60 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanedPin = newPin.replace(/\s+/g, '').trim();
+    const pobComposed = composeKhmerLocation(
+      form.pobVillage,
+      form.pobCommune,
+      form.pobDistrict,
+      form.pob,
+      form.pobProvince
+    );
+    const addrComposed = composeKhmerLocation(
+      form.addrVillage,
+      form.addrCommune,
+      form.addrDistrict,
+      form.address,
+      form.addrProvince
+    );
+
     const updated: Student = {
       ...student,
       fullNameEn: form.fullNameEn,
+      dob: form.dob,
+      nationality: form.nationality || 'ខ្មែរ',
+      ethnicity: form.ethnicity || 'ខ្មែរ',
+      previousGrade: form.previousGrade || '',
+      previousSchool: form.previousSchool || '',
       photoUrl: form.photoUrl,
       studentPhone: form.studentPhone,
       telegram: form.telegram,
-      pob: form.pob,
-      pobProvince: form.pobProvince,
-      pobDistrict: form.pobDistrict,
-      pobCommune: form.pobCommune,
-      pobVillage: form.pobVillage,
-      address: form.address,
-      addrProvince: form.addrProvince,
-      addrDistrict: form.addrDistrict,
-      addrCommune: form.addrCommune,
-      addrVillage: form.addrVillage,
+      pobProvince: form.pobProvince || '',
+      pobDistrict: form.pobDistrict || '',
+      pobCommune: form.pobCommune || '',
+      pobVillage: form.pobVillage || '',
+      pob: pobComposed || form.pob || '',
+      addrProvince: form.addrProvince || '',
+      addrDistrict: form.addrDistrict || '',
+      addrCommune: form.addrCommune || '',
+      addrVillage: form.addrVillage || '',
+      address: addrComposed || form.address || '',
       fatherName: form.fatherName,
       fatherJob: form.fatherJob,
       fatherPhone: form.fatherPhone,
       motherName: form.motherName,
       motherJob: form.motherJob,
       motherPhone: form.motherPhone,
-      hasGuardian: form.hasGuardian,
-      guardianName: form.guardianName,
-      guardianGender: form.guardianGender,
-      guardianJob: form.guardianJob,
-      guardianPhone: form.guardianPhone,
-      healthNotes: form.healthNotes,
-      loginPin: cleanedPin || '',
+      hasGuardian: Boolean(
+        showGuardianFields || form.guardianName || form.guardianPhone || form.guardianJob
+      ),
+      guardianName: form.guardianName || '',
+      guardianGender: form.guardianGender || 'ស្រី',
+      guardianJob: form.guardianJob || '',
+      guardianPhone: form.guardianPhone || '',
+      healthNotes: form.healthNotes || '',
+      // Keep loginPin untouched — students cannot change their own PIN
+      loginPin: student.loginPin,
     };
     onUpdateOwnStudent(updated);
-    setNewPin('');
     setSavedNotice('បានផ្ញើការរក្សាទុកព័ត៌មានផ្ទាល់ខ្លួន!');
     window.setTimeout(() => setSavedNotice(''), 2800);
   };
@@ -176,7 +302,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-emerald-50/30 to-indigo-50/40 pb-20 lg:pb-10">
       {/* Top Sticky Header */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md no-print">
-        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <img
               src={resolveStudentAvatarUrl(student.photoUrl, student.fullNameKh, student.gender, 0)}
@@ -233,7 +359,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         </div>
       </header>
 
-      <div className="max-w-5xl mx-auto p-4 sm:p-5 space-y-4">
+      <div className="max-w-4xl mx-auto p-3.5 sm:p-5 space-y-4">
         {cloudSyncError && (
           <div className="rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-900">
             មិនទាន់រក្សាទុកបានទេ៖ {cloudSyncError}
@@ -275,262 +401,573 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
           })}
         </div>
 
-        {/* ==================== TAB 1: OWN PROFILE ==================== */}
+        {/* ==================== TAB 1: OWN PROFILE (Matches Admin Student Modal) ==================== */}
         {tab === 'profile' && (
           <form
             onSubmit={handleSaveProfile}
             onPaste={handlePaste}
-            className="space-y-4 rounded-3xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs"
+            className="rounded-3xl bg-white shadow-xs border border-slate-200 overflow-hidden"
           >
-            {/* Read-only Identity Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-4 border-b border-slate-100">
-              <div className="relative self-start">
-                <img
-                  src={resolveStudentAvatarUrl(form.photoUrl, student.fullNameKh, student.gender, 0)}
-                  alt={student.fullNameKh}
-                  className="h-20 w-20 rounded-2xl object-cover border-2 border-emerald-200 shadow-xs"
-                />
-                {uploadingPhoto && (
-                  <div className="absolute inset-0 rounded-2xl bg-slate-900/50 flex items-center justify-center">
-                    <Loader2 className="h-5 w-5 animate-spin text-white" />
-                  </div>
-                )}
+            {/* Header matching Admin Student Modal */}
+            <div className="border-b border-slate-100 px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                  ព័ត៌មានសិស្សវិទ្យាល័យ ({classroom.name})
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  សូមពិនិត្យ និងបំពេញព័ត៌មានណាដែលមិនទាន់មាន (ទីកន្លែងកំណើត អាសយដ្ឋាន និងឪពុកម្ដាយ)
+                </p>
               </div>
-              <div className="space-y-2 min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-base font-extrabold text-slate-900">{student.fullNameKh}</h2>
-                  <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                    {student.role}
-                  </span>
-                  <span className="rounded-lg bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800">
-                    អត្តលេខ៖ {student.studentCode || '—'}
-                  </span>
-                  <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
-                    សីលធម៌៖ {student.conductGrade || 'ល្អណាស់'}
-                  </span>
+              {missingFieldLabels.length > 0 ? (
+                <span className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-extrabold text-amber-900 shrink-0">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                  ខ្វះ {missingFieldLabels.length} ប្រអប់
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-extrabold text-emerald-800 shrink-0">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                  បំពេញគ្រប់គ្រាន់
+                </span>
+              )}
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4">
+              {missingFieldLabels.length > 0 && (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-[11px] text-amber-950">
+                  <p className="font-extrabold">សូមបំពេញព័ត៌មានដែលមិនទាន់មាន (ប្រអប់ស៊ុមពណ៌លឿង)៖</p>
+                  <p className="mt-0.5 text-amber-900 leading-relaxed">
+                    {missingFieldLabels.join(' • ')}
+                  </p>
+                </div>
+              )}
+
+              {/* Photo Upload / Camera / Ctrl+V */}
+              <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-slate-50 p-3">
+                <div className="relative shrink-0">
+                  <img
+                    src={resolveStudentAvatarUrl(
+                      form.photoUrl,
+                      form.fullNameKh || 'ស',
+                      form.gender
+                    )}
+                    alt="preview"
+                    className="h-16 w-16 rounded-2xl object-cover border border-slate-200"
+                  />
+                  {uploadingPhoto && (
+                    <div className="absolute inset-0 rounded-2xl bg-slate-900/50 flex items-center justify-center">
+                      <Loader2 className="h-5 w-5 animate-spin text-white" />
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <input
                     ref={fileRef}
                     type="file"
                     accept="image/*"
-                    className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (f) void handlePhotoFile(f);
                     }}
+                    className="hidden"
                   />
                   <button
                     type="button"
+                    disabled={uploadingPhoto}
                     onClick={() => fileRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-[11px] font-extrabold text-white"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
                   >
-                    <Camera className="h-3.5 w-3.5" /> ប្តូររូបថត
+                    <Upload className="h-3.5 w-3.5" /> ជ្រើសរូបថត
                   </button>
-                  <span className="inline-flex items-center gap-1 rounded-xl border border-dashed border-slate-300 px-2.5 py-1.5 text-[10.5px] text-slate-500">
-                    <ClipboardPaste className="h-3 w-3" /> ឬ Ctrl+V បិទភ្ជាប់រូប
+                  <button
+                    type="button"
+                    onClick={() => void startCamera()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                  >
+                    <Camera className="h-3.5 w-3.5" /> ថតរូបផ្ទាល់
+                  </button>
+                  <span className="inline-flex items-center gap-1 rounded-xl border border-dashed border-slate-300 px-2.5 py-2 text-[10.5px] text-slate-500">
+                    <ClipboardPaste className="h-3 w-3" /> Ctrl+V បិទភ្ជាប់រូប
                   </span>
                 </div>
               </div>
-            </div>
 
-            {/* Editable Personal Details */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">ឈ្មោះអង់គ្លេស (English Name)</label>
-                <input
-                  type="text"
-                  value={form.fullNameEn || ''}
-                  onChange={(e) => setForm({ ...form, fullNameEn: e.target.value })}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-emerald-500 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">លេខទូរស័ព្ទសិស្ស</label>
-                <input
-                  type="text"
-                  value={form.studentPhone || ''}
-                  onChange={(e) => setForm({ ...form, studentPhone: e.target.value })}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-emerald-500 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Telegram</label>
-                <input
-                  type="text"
-                  value={form.telegram || ''}
-                  onChange={(e) => setForm({ ...form, telegram: e.target.value })}
-                  placeholder="@username ឬលេខទូរស័ព្ទ"
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-emerald-500 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">សុខភាព / កំណត់ចំណាំផ្ទាល់ខ្លួន</label>
-                <input
-                  type="text"
-                  value={form.healthNotes || ''}
-                  onChange={(e) => setForm({ ...form, healthNotes: e.target.value })}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-emerald-500 focus:outline-none"
-                />
-              </div>
-            </div>
+              {cameraOpen && (
+                <div className="rounded-2xl bg-slate-900 p-3 text-center space-y-2">
+                  <video ref={videoRef} autoPlay playsInline className="mx-auto max-h-56 rounded-xl" />
+                  <div className="flex justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void captureCameraFrame()}
+                      className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white"
+                    >
+                      ថតយករូប
+                    </button>
+                    <button
+                      type="button"
+                      onClick={stopCamera}
+                      className="rounded-xl bg-slate-700 px-4 py-2 text-xs font-bold text-white"
+                    >
+                      បោះបង់
+                    </button>
+                  </div>
+                </div>
+              )}
 
-            {/* POB & Current Address */}
-            <div className="pt-2 border-t border-slate-100 space-y-2.5 text-xs">
-              <p className="font-extrabold text-slate-800">ទីកន្លែងកំណើត & អាសយដ្ឋានបច្ចុប្បន្ន</p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                <input
-                  type="text"
-                  placeholder="ភូមិកំណើត"
-                  value={form.pobVillage || ''}
-                  onChange={(e) => setForm({ ...form, pobVillage: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="ឃុំ/សង្កាត់កំណើត"
-                  value={form.pobCommune || ''}
-                  onChange={(e) => setForm({ ...form, pobCommune: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="ស្រុក/ក្រុង/ខណ្ឌកំណើត"
-                  value={form.pobDistrict || ''}
-                  onChange={(e) => setForm({ ...form, pobDistrict: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="ខេត្ត/រាជធានីកំណើត"
-                  value={form.pobProvince || ''}
-                  onChange={(e) => setForm({ ...form, pobProvince: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="ភូមិបច្ចុប្បន្ន"
-                  value={form.addrVillage || ''}
-                  onChange={(e) => setForm({ ...form, addrVillage: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="ឃុំ/សង្កាត់បច្ចុប្បន្ន"
-                  value={form.addrCommune || ''}
-                  onChange={(e) => setForm({ ...form, addrCommune: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="ស្រុក/ក្រុង/ខណ្ឌបច្ចុប្បន្ន"
-                  value={form.addrDistrict || ''}
-                  onChange={(e) => setForm({ ...form, addrDistrict: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="ខេត្ត/រាជធានីបច្ចុប្បន្ន"
-                  value={form.addrProvince || ''}
-                  onChange={(e) => setForm({ ...form, addrProvince: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
+              {/* 1. Core Identity (Read-only administrative fields + editable English name) */}
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1 flex items-center gap-1">
+                    <Lock className="h-3 w-3 text-slate-400" /> អត្តលេខ
+                  </label>
+                  <div className="rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs font-bold font-mono text-slate-700 truncate">
+                    {student.studentCode || '—'}
+                  </div>
+                </div>
+                <div className="sm:col-span-2 min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1 flex items-center gap-1">
+                    <Lock className="h-3 w-3 text-slate-400" /> គោត្តនាម និងនាម
+                  </label>
+                  <div className="rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs font-extrabold text-slate-800 truncate">
+                    {student.fullNameKh}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1 flex items-center gap-1">
+                    <Lock className="h-3 w-3 text-slate-400" /> ភេទ
+                  </label>
+                  <div className="rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700">
+                    {student.gender}
+                  </div>
+                </div>
               </div>
-            </div>
 
-            {/* Parents / Guardian */}
-            <div className="pt-2 border-t border-slate-100 space-y-2.5 text-xs">
-              <p className="font-extrabold text-slate-800">ព័ត៌មានឪពុកម្ដាយ & អាណាព្យាបាល</p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <input
-                  type="text"
-                  placeholder="ឈ្មោះឪពុក"
-                  value={form.fatherName || ''}
-                  onChange={(e) => setForm({ ...form, fatherName: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="មុខរបរឪពុក"
-                  value={form.fatherJob || ''}
-                  onChange={(e) => setForm({ ...form, fatherJob: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="លេខទូរស័ព្ទឪពុក"
-                  value={form.fatherPhone || ''}
-                  onChange={(e) => setForm({ ...form, fatherPhone: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="ឈ្មោះម្ដាយ"
-                  value={form.motherName || ''}
-                  onChange={(e) => setForm({ ...form, motherName: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="មុខរបរម្ដាយ"
-                  value={form.motherJob || ''}
-                  onChange={(e) => setForm({ ...form, motherJob: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="លេខទូរស័ព្ទម្ដាយ"
-                  value={form.motherPhone || ''}
-                  onChange={(e) => setForm({ ...form, motherPhone: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="ឈ្មោះអាណាព្យាបាល"
-                  value={form.guardianName || ''}
-                  onChange={(e) => setForm({ ...form, guardianName: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="មុខរបរអាណាព្យាបាល"
-                  value={form.guardianJob || ''}
-                  onChange={(e) => setForm({ ...form, guardianJob: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="លេខទូរស័ព្ទអាណាព្យាបាល"
-                  value={form.guardianPhone || ''}
-                  onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2"
-                />
+              {/* 2. DOB (Khmer Calendar AppDatePicker + dd/mm/yyyy), Auto Age, Phone, English Name, Telegram */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-5 min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    ថ្ងៃខែឆ្នាំកំណើត (ជ្រើស ឬវាយ dd/mm/yyyy)
+                  </label>
+                  <AppDatePicker
+                    allowTextInput
+                    value={form.dob}
+                    onChange={(iso) => setForm({ ...form, dob: iso })}
+                    title="ជ្រើសថ្ងៃខែឆ្នាំកំណើត"
+                    placeholder="dd/mm/yyyy (ឧ. 14/05/2009)"
+                  />
+                </div>
+                <div className="sm:col-span-3 min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    អាយុ (Auto)
+                  </label>
+                  <div className="flex h-9 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 text-xs font-extrabold text-indigo-900">
+                    {calculateAgeFromDob(form.dob) !== null
+                      ? `${calculateAgeFromDob(form.dob)} ឆ្នាំ`
+                      : '—'}
+                  </div>
+                </div>
+                <div className="sm:col-span-4 min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    លេខទូរស័ព្ទសិស្ស
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={form.studentPhone || ''}
+                    onChange={(e) => setForm({ ...form, studentPhone: e.target.value })}
+                    placeholder="0xx xxx xxx"
+                    className={`w-full rounded-xl border px-3 py-2 text-xs focus:outline-none ${missingInputCls(
+                      form.studentPhone
+                    )}`}
+                  />
+                </div>
+                <div className="sm:col-span-6 min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    ឈ្មោះអង់គ្លេស (English Name)
+                  </label>
+                  <input
+                    type="text"
+                    value={form.fullNameEn || ''}
+                    onChange={(e) => setForm({ ...form, fullNameEn: e.target.value })}
+                    placeholder="ឧ. SOK DARA"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-6 min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Telegram
+                  </label>
+                  <input
+                    type="text"
+                    value={form.telegram || ''}
+                    onChange={(e) => setForm({ ...form, telegram: e.target.value })}
+                    placeholder="@username ឬលេខទូរស័ព្ទ"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
               </div>
-            </div>
 
-            {/* Optional PIN change */}
-            <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs items-end">
-              <div>
-                <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
-                  <KeyRound className="h-3.5 w-3.5 text-amber-600" />
-                  <span>ប្តូរលេខកូដ PIN ផ្ទាល់ខ្លួន (ស្រេចចិត្ត)</span>
-                </label>
-                <input
-                  type="text"
-                  maxLength={24}
-                  value={newPin}
-                  onChange={(e) => setNewPin(e.target.value)}
-                  placeholder="ទុកទំនេរ បើមិនចង់ប្តូរ PIN"
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono focus:border-amber-500 focus:outline-none"
-                />
+              {/* 3. Class (locked), មកពីថ្នាក់, មកពីសាលា, ប្រភព (locked) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 rounded-2xl bg-indigo-50/50 border border-indigo-100 p-3">
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-indigo-900 mb-1 flex items-center gap-1">
+                    <Lock className="h-3 w-3 opacity-60" /> ថ្នាក់ទី(បច្ចុប្បន្ន)
+                  </label>
+                  <div className="rounded-xl border border-indigo-200/70 bg-white/70 px-2.5 py-2 text-xs font-extrabold text-indigo-950 truncate">
+                    {classroom.name}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-indigo-900 mb-1">មកពីថ្នាក់</label>
+                  <input
+                    type="text"
+                    value={form.previousGrade || ''}
+                    onChange={(e) => setForm({ ...form, previousGrade: e.target.value })}
+                    placeholder="ឧ. ១១A ឬ ថ្នាក់ទី ៦"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-indigo-900 mb-1">មកពីសាលា</label>
+                  <input
+                    type="text"
+                    value={form.previousSchool || ''}
+                    onChange={(e) => setForm({ ...form, previousSchool: e.target.value })}
+                    placeholder={db.settings.schoolName}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-indigo-900 mb-1 flex items-center gap-1">
+                    <Lock className="h-3 w-3 opacity-60" /> ប្រភព (ឡើង/ផ្ទេរ)
+                  </label>
+                  <div className="rounded-xl border border-indigo-200/70 bg-white/70 px-2.5 py-2 text-xs font-bold text-slate-700 truncate">
+                    {student.enrollmentType || 'ឡើងថ្នាក់'}
+                  </div>
+                </div>
               </div>
-              <button
-                type="submit"
-                className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-md hover:bg-emerald-700"
-              >
-                <Save className="h-4 w-4" />
-                <span>រក្សាទុកព័ត៌មានផ្ទាល់ខ្លួន</span>
-              </button>
+
+              {/* 4. ទីកន្លែងកំណើត (Cambodia Gazetteer: ខេត្ត -> ស្រុក/ក្រុង -> ឃុំ/សង្កាត់ -> ភូមិ) */}
+              <CambodiaAddressSelector
+                title="ទីកន្លែងកំណើត (ខេត្ត → ស្រុក/ក្រុង → ឃុំ/សង្កាត់ → ភូមិ)"
+                variant="indigo"
+                value={{
+                  province: form.pobProvince || '',
+                  district: form.pobDistrict || '',
+                  commune: form.pobCommune || '',
+                  village: form.pobVillage || '',
+                }}
+                onChange={(loc) =>
+                  setForm({
+                    ...form,
+                    pobProvince: loc.province,
+                    pobDistrict: loc.district,
+                    pobCommune: loc.commune,
+                    pobVillage: loc.village,
+                  })
+                }
+              />
+
+              {/* 5. ទីលំនៅបច្ចុប្បន្ន (Cambodia Gazetteer + Copy from POB) */}
+              <CambodiaAddressSelector
+                title="ទីលំនៅបច្ចុប្បន្ន (ខេត្ត → ស្រុក/ក្រុង → ឃុំ/សង្កាត់ → ភូមិ)"
+                variant="emerald"
+                value={{
+                  province: form.addrProvince || '',
+                  district: form.addrDistrict || '',
+                  commune: form.addrCommune || '',
+                  village: form.addrVillage || '',
+                }}
+                onChange={(loc) =>
+                  setForm({
+                    ...form,
+                    addrProvince: loc.province,
+                    addrDistrict: loc.district,
+                    addrCommune: loc.commune,
+                    addrVillage: loc.village,
+                  })
+                }
+                rightAction={
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm({
+                        ...form,
+                        addrProvince: form.pobProvince || '',
+                        addrDistrict: form.pobDistrict || '',
+                        addrCommune: form.pobCommune || '',
+                        addrVillage: form.pobVillage || '',
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-50"
+                  >
+                    <Copy className="h-3 w-3" /> ដូចទីកន្លែងកំណើត
+                  </button>
+                }
+              />
+
+              {/* 6. ព័ត៌មានឪពុក និងម្ដាយ (AppCombobox មុខរបរ + លេខទូរស័ព្ទ) */}
+              <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-3">
+                <p className="text-[11px] font-extrabold text-slate-800">ព័ត៌មានឪពុក និងម្ដាយ</p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      ឈ្មោះឪពុក
+                    </label>
+                    <input
+                      type="text"
+                      value={form.fatherName}
+                      onChange={(e) => setForm({ ...form, fatherName: e.target.value })}
+                      className={`w-full rounded-xl border px-2.5 py-2 text-xs focus:outline-none ${missingInputCls(
+                        form.fatherName
+                      )}`}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      មុខរបរឪពុក
+                    </label>
+                    <AppCombobox
+                      value={form.fatherJob}
+                      onChange={(val) => setForm({ ...form, fatherJob: val })}
+                      presets={OCCUPATION_OPTIONS}
+                      title="ជ្រើស ឬវាយមុខរបរឪពុក"
+                      placeholder="ជ្រើស ឬវាយមុខរបរ..."
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      លេខទូរស័ព្ទឪពុក
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      value={form.fatherPhone || ''}
+                      onChange={(e) => setForm({ ...form, fatherPhone: e.target.value })}
+                      placeholder="0xx xxx xxx"
+                      className={`w-full rounded-xl border px-2.5 py-2 text-xs focus:outline-none ${missingInputCls(
+                        form.fatherPhone
+                      )}`}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 border-t border-slate-100">
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      ឈ្មោះម្ដាយ
+                    </label>
+                    <input
+                      type="text"
+                      value={form.motherName}
+                      onChange={(e) => setForm({ ...form, motherName: e.target.value })}
+                      className={`w-full rounded-xl border px-2.5 py-2 text-xs focus:outline-none ${missingInputCls(
+                        form.motherName
+                      )}`}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      មុខរបរម្ដាយ
+                    </label>
+                    <AppCombobox
+                      value={form.motherJob}
+                      onChange={(val) => setForm({ ...form, motherJob: val })}
+                      presets={OCCUPATION_OPTIONS}
+                      title="ជ្រើស ឬវាយមុខរបរម្ដាយ"
+                      placeholder="ជ្រើស ឬវាយមុខរបរ..."
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      លេខទូរស័ព្ទម្ដាយ
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      value={form.motherPhone || ''}
+                      onChange={(e) => setForm({ ...form, motherPhone: e.target.value })}
+                      placeholder="0xx xxx xxx"
+                      className={`w-full rounded-xl border px-2.5 py-2 text-xs focus:outline-none ${missingInputCls(
+                        form.motherPhone
+                      )}`}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 7. អាណាព្យាបាល — ដាក់ជាជម្រើស លាក់/បង្ហាញ */}
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/45 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-amber-950">អាណាព្យាបាល</p>
+                    <p className="text-[10px] text-amber-800">
+                      ជម្រើសលាក់ / បង្ហាញ (សម្រាប់សិស្សស្នាក់នៅជាមួយអាណាព្យាបាល)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowGuardianFields((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold transition shrink-0 ${
+                      showGuardianFields
+                        ? 'border-amber-400 bg-amber-500 text-white'
+                        : 'border-amber-300 bg-white text-amber-900 hover:bg-amber-50'
+                    }`}
+                  >
+                    {showGuardianFields ? (
+                      <>
+                        <EyeOff className="h-3.5 w-3.5" /> លាក់
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="h-3.5 w-3.5" /> បង្ហាញ
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {showGuardianFields && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-1 border-t border-amber-200/70">
+                    <div className="min-w-0">
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                        ឈ្មោះអាណាព្យាបាល
+                      </label>
+                      <input
+                        type="text"
+                        value={form.guardianName || ''}
+                        onChange={(e) => setForm({ ...form, guardianName: e.target.value })}
+                        placeholder="ឈ្មោះអាណាព្យាបាល..."
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">ភេទ</label>
+                      <AppSelect
+                        value={form.guardianGender || 'ស្រី'}
+                        onChange={(val) =>
+                          setForm({ ...form, guardianGender: val as StudentGender })
+                        }
+                        title="ភេទអាណាព្យាបាល"
+                        options={[
+                          { value: 'ស្រី', label: 'ស្រី' },
+                          { value: 'ប្រុស', label: 'ប្រុស' },
+                        ]}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">មុខរបរ</label>
+                      <AppCombobox
+                        value={form.guardianJob || ''}
+                        onChange={(val) => setForm({ ...form, guardianJob: val })}
+                        presets={OCCUPATION_OPTIONS}
+                        title="ជ្រើស ឬវាយមុខរបរអាណាព្យាបាល"
+                        placeholder="ជ្រើស ឬវាយមុខរបរ..."
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                        លេខទូរស័ព្ទ
+                      </label>
+                      <input
+                        type="tel"
+                        inputMode="tel"
+                        value={form.guardianPhone || ''}
+                        onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })}
+                        placeholder="0xx xxx xxx"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 8. សញ្ជាតិ / ជនជាតិ / សុខភាព + Read-only Administrative Status */}
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                      សញ្ជាតិ
+                    </label>
+                    <input
+                      type="text"
+                      value={form.nationality || 'ខ្មែរ'}
+                      onChange={(e) => setForm({ ...form, nationality: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                      ជនជាតិ
+                    </label>
+                    <input
+                      type="text"
+                      value={form.ethnicity || 'ខ្មែរ'}
+                      onChange={(e) => setForm({ ...form, ethnicity: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                      សុខភាព / កំណត់ចំណាំ
+                    </label>
+                    <input
+                      type="text"
+                      value={form.healthNotes || ''}
+                      onChange={(e) => setForm({ ...form, healthNotes: e.target.value })}
+                      placeholder="បើមានបញ្ហាសុខភាព..."
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2">
+                    <p className="text-[9.5px] font-bold text-slate-500 flex items-center gap-1">
+                      <Lock className="h-2.5 w-2.5" /> តួនាទីក្នុងថ្នាក់
+                    </p>
+                    <p className="text-xs font-bold text-slate-700 mt-0.5 truncate">{student.role}</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2">
+                    <p className="text-[9.5px] font-bold text-slate-500 flex items-center gap-1">
+                      <Lock className="h-2.5 w-2.5" /> អាកប្បកិរិយា
+                    </p>
+                    <p className="text-xs font-bold text-slate-700 mt-0.5 truncate">
+                      {student.conductGrade || 'ល្អណាស់'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2">
+                    <p className="text-[9.5px] font-bold text-slate-500 flex items-center gap-1">
+                      <Lock className="h-2.5 w-2.5" /> ស្ថានភាព
+                    </p>
+                    <p className="text-xs font-bold text-slate-700 mt-0.5 truncate">{student.status}</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2">
+                    <p className="text-[9.5px] font-bold text-slate-500 flex items-center gap-1">
+                      <Lock className="h-2.5 w-2.5" /> ស្ថានភាពសង្គម
+                    </p>
+                    <p className="text-xs font-bold text-slate-700 mt-0.5 truncate">
+                      {student.socialStatus || 'ធម្មតា'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Pinned PIN-lock notice + Save Button */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
+                <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                  <span>
+                    សិស្សមិនអាចប្តូរលេខសម្ងាត់ (PIN) ខ្លួនឯងបានទេ។ បើចង់ប្តូរ សូមទាក់ទងគ្រូបន្ទុកថ្នាក់ ឬ Admin។
+                  </span>
+                </p>
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-md hover:bg-emerald-700 shrink-0"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>រក្សាទុកព័ត៌មាន</span>
+                </button>
+              </div>
             </div>
           </form>
         )}

@@ -77,6 +77,11 @@ const LEADER_HIDDEN_STUDENT_FIELDS = [
 
 const ALLOWED_SELF_STUDENT_FIELDS = [
   'full_name_en',
+  'dob',
+  'nationality',
+  'ethnicity',
+  'previous_grade',
+  'previous_school',
   'photo_url',
   'student_phone',
   'telegram',
@@ -841,10 +846,7 @@ export async function POST(request: Request): Promise<Response> {
             updateFields[field] = body.selfStudent[field];
           }
         }
-        const incomingPin = normalizePin(body.selfStudent.login_pin);
-        if (incomingPin) {
-          updateFields.login_pin = incomingPin;
-        }
+        // Students are strictly forbidden from changing their own login_pin (ignored server-side)
         let { error } = await ctx.supabase
           .from('students')
           .update(updateFields)
@@ -863,22 +865,8 @@ export async function POST(request: Request): Promise<Response> {
         }
         if (error) throw new Error(`students: ${error.message}`);
         wroteCount += 1;
-
-        if (incomingPin) {
-          const nextToken = signStaffToken({
-            role: 'student',
-            ownerTeacherId: ownerId,
-            accountId: ctx.payload.accountId,
-            classId: stuClassId,
-            displayName: ctx.payload.displayName,
-            pinHash: sha256Hex(incomingPin),
-          });
-          refreshedCookie = buildStaffSessionCookie(request, nextToken);
-        }
       }
 
-      const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
-      if (refreshedCookie) headers['Set-Cookie'] = refreshedCookie;
       return Response.json(
         {
           ok: true,
@@ -886,7 +874,7 @@ export async function POST(request: Request): Promise<Response> {
           cloudUpdatedAt: wroteCount > 0 ? nowIso : undefined,
           activeAcademicYearId: yearId,
         },
-        { status: 200, headers }
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
       );
     }
 

@@ -407,6 +407,36 @@ export async function processAndUploadImage(
   return thumbDataUrl;
 }
 
+/**
+ * Deletes old/discarded R2 photo pairs (`-thumb` + `-orig`) via `/api/staff/upload` (`action: 'delete'`).
+ * Safe to fire-and-forget: ignores data/blob/empty URLs and swallows network errors.
+ */
+export async function deleteUploadedMediaUrls(urls: Array<string | null | undefined>): Promise<void> {
+  const cleanUrls = Array.from(
+    new Set(
+      urls
+        .map((u) => String(u || '').trim())
+        .filter((u) => /^https?:\/\//i.test(u))
+    )
+  ).slice(0, 20);
+  if (cleanUrls.length === 0) return;
+
+  try {
+    const authHeaders = await getAuthHeaders();
+    await fetch('/api/staff/upload', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: authHeaders,
+      body: JSON.stringify({
+        action: 'delete',
+        urls: cleanUrls,
+      }),
+    });
+  } catch {
+    // Best-effort cleanup; never block UI saving/deleting
+  }
+}
+
 export async function uploadAttachmentFile(
   file: File
 ): Promise<{ url: string; name: string }> {

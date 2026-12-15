@@ -58,7 +58,7 @@ import {
 } from '../utils/excelHelper';
 import { StudentImportConflictModal } from './StudentImportConflictModal';
 import { calculatePeriodResults } from '../utils/grading';
-import { processAndUploadImage } from '../utils/imageHelper';
+import { deleteUploadedMediaUrls, processAndUploadImage } from '../utils/imageHelper';
 import { OfficialSchoolHeader } from './OfficialSchoolHeader';
 import { StudentAccessCardsPanel } from './StudentAccessCardsPanel';
 import { AvatarCropModal } from './ui/AvatarCropModal';
@@ -131,7 +131,23 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [showProfileGuardian, setShowProfileGuardian] = useState<boolean>(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [cropPending, setCropPending] = useState<{ source: File | string; title: string } | null>(null);
+  const sessionPhotoUploadsRef = useRef<Set<string>>(new Set());
   const [photoViewer, setPhotoViewer] = useState<{ src: string; title: string; subtitle?: string } | null>(null);
+
+  const discardSessionStudentUploads = (keepUrl?: string) => {
+    const keep = (keepUrl || '').trim();
+    const toDelete = Array.from(sessionPhotoUploadsRef.current).filter((u) => u && u !== keep);
+    sessionPhotoUploadsRef.current.clear();
+    if (toDelete.length > 0) {
+      void deleteUploadedMediaUrls(toDelete);
+    }
+  };
+
+  const closeStudentEditModal = () => {
+    stopCamera();
+    discardSessionStudentUploads();
+    setEditingStudent(null);
+  };
 
   // Behavior log inline form inside viewingStudent modal
   const [behForm, setBehForm] = useState<{
@@ -441,6 +457,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       hasGuardian: showGuardianFields,
       photoUrl: finalPhoto,
     });
+    discardSessionStudentUploads(finalPhoto);
     stopCamera();
     setEditingStudent(null);
   };
@@ -1598,8 +1615,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           className="ks-modal-backdrop no-print"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
-              stopCamera();
-              setEditingStudent(null);
+              closeStudentEditModal();
             }
           }}
         >
@@ -1620,10 +1636,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  stopCamera();
-                  setEditingStudent(null);
-                }}
+                onClick={closeStudentEditModal}
                 className="rounded-xl border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 shrink-0"
               >
                 <X className="h-4 w-4" />
@@ -1683,6 +1696,23 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   >
                     <Camera className="h-3.5 w-3.5" /> ថតរូបផ្ទាល់
                   </button>
+                  {editingStudent.photoUrl && (
+                    <button
+                      type="button"
+                      disabled={uploadingPhoto}
+                      onClick={() => {
+                        const cur = (editingStudent.photoUrl || '').trim();
+                        if (cur && sessionPhotoUploadsRef.current.has(cur)) {
+                          sessionPhotoUploadsRef.current.delete(cur);
+                          void deleteUploadedMediaUrls([cur]);
+                        }
+                        setEditingStudent((prev) => (prev ? { ...prev, photoUrl: '' } : prev));
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> លុបរូប
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -2263,10 +2293,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <div className="shrink-0 flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 rounded-b-3xl">
               <button
                 type="button"
-                onClick={() => {
-                  stopCamera();
-                  setEditingStudent(null);
-                }}
+                onClick={closeStudentEditModal}
                 className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700"
               >
                 បោះបង់
@@ -2321,7 +2348,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             const uploadedUrl = await processAndUploadImage(cropPending.source, {
               customThumbDataUrl: croppedThumbDataUrl,
             });
-            setEditingStudent((prev) => (prev ? { ...prev, photoUrl: uploadedUrl } : prev));
+            if (/^https?:\/\//i.test(uploadedUrl)) {
+              sessionPhotoUploadsRef.current.add(uploadedUrl);
+            }
+            setEditingStudent((prev) => {
+              if (!prev) return prev;
+              const prevTemp = (prev.photoUrl || '').trim();
+              if (prevTemp && prevTemp !== uploadedUrl && sessionPhotoUploadsRef.current.has(prevTemp)) {
+                sessionPhotoUploadsRef.current.delete(prevTemp);
+                void deleteUploadedMediaUrls([prevTemp]);
+              }
+              return { ...prev, photoUrl: uploadedUrl };
+            });
             setCropPending(null);
           } finally {
             setUploadingPhoto(false);

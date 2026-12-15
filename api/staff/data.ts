@@ -1,3 +1,4 @@
+import { deletePhotoPairFromR2ByUrls, safeR2Segment } from '../_lib/r2.js';
 import {
   assertSameOrigin,
   buildStaffSessionCookie,
@@ -812,6 +813,17 @@ export async function POST(request: Request): Promise<Response> {
   let wroteCount = 0;
   let refreshedCookie: string | null = null;
   let homeroomStudentIds: Set<string> | null = null;
+  const stalePhotoUrls: string[] = [];
+  const schoolR2Prefix = `krousmart/${safeR2Segment(ownerId)}/`;
+
+  const flushStalePhotos = async (): Promise<void> => {
+    if (stalePhotoUrls.length === 0) return;
+    try {
+      await deletePhotoPairFromR2ByUrls(stalePhotoUrls, schoolR2Prefix);
+    } catch (r2Err) {
+      console.error('/api/staff/data R2 cleanup error:', r2Err);
+    }
+  };
 
   const ensureHomeroomStudentIds = async (): Promise<Set<string>> => {
     if (!homeroomStudentIds) {
@@ -846,6 +858,17 @@ export async function POST(request: Request): Promise<Response> {
             updateFields[field] = body.selfStudent[field];
           }
         }
+        let prevStudentPhotoUrl = '';
+        if ('photo_url' in updateFields) {
+          const { data: prevStu } = await ctx.supabase
+            .from('students')
+            .select('photo_url')
+            .eq('teacher_id', ownerId)
+            .eq('id', ctx.payload.accountId)
+            .eq('class_id', stuClassId)
+            .maybeSingle();
+          prevStudentPhotoUrl = String((prevStu as Record<string, unknown> | null)?.photo_url || '').trim();
+        }
         // Students are strictly forbidden from changing their own login_pin (ignored server-side)
         let { error } = await ctx.supabase
           .from('students')
@@ -865,6 +888,13 @@ export async function POST(request: Request): Promise<Response> {
         }
         if (error) throw new Error(`students: ${error.message}`);
         wroteCount += 1;
+        if ('photo_url' in updateFields) {
+          const nextStudentPhotoUrl = String(updateFields.photo_url || '').trim();
+          if (prevStudentPhotoUrl && prevStudentPhotoUrl !== nextStudentPhotoUrl) {
+            stalePhotoUrls.push(prevStudentPhotoUrl);
+            await flushStalePhotos();
+          }
+        }
       }
 
       return Response.json(
@@ -899,6 +929,17 @@ export async function POST(request: Request): Promise<Response> {
         updateFields.pin_code = incomingPin;
       }
 
+      let prevTeacherPhotoUrl = '';
+      if ('photo_url' in updateFields) {
+        const { data: prevTch } = await ctx.supabase
+          .from('school_teacher_accounts')
+          .select('photo_url')
+          .eq('teacher_id', ownerId)
+          .eq('id', ctx.payload.accountId)
+          .maybeSingle();
+        prevTeacherPhotoUrl = String((prevTch as Record<string, unknown> | null)?.photo_url || '').trim();
+      }
+
       const { error } = await ctx.supabase
         .from('school_teacher_accounts')
         .update(updateFields)
@@ -906,6 +947,12 @@ export async function POST(request: Request): Promise<Response> {
         .eq('id', ctx.payload.accountId);
       if (error) throw new Error(`school_teacher_accounts: ${error.message}`);
       wroteCount += 1;
+      if ('photo_url' in updateFields) {
+        const nextTeacherPhotoUrl = String(updateFields.photo_url || '').trim();
+        if (prevTeacherPhotoUrl && prevTeacherPhotoUrl !== nextTeacherPhotoUrl) {
+          stalePhotoUrls.push(prevTeacherPhotoUrl);
+        }
+      }
 
       if (incomingPin) {
         const nextToken = signStaffToken({
@@ -1060,7 +1107,36 @@ export async function POST(request: Request): Promise<Response> {
           return jsonError('អ្នកអាចកែប្រែបានតែទិន្នន័យថ្នាក់ទទួលបន្ទុករបស់អ្នកប៉ុណ្ណោះ។', 403);
         }
       }
+      const prevStudentPhotos = new Map<string, string>();
+      if (table === 'students') {
+        const photoEditIds = rawRows
+          .filter((r) => 'photo_url' in r && r.id)
+          .map((r) => String(r.id));
+        if (photoEditIds.length > 0) {
+          const { data: existingPhotoRows } = await ctx.supabase
+            .from('students')
+            .select('id, photo_url')
+            .eq('teacher_id', ownerId)
+            .eq('class_id', ctx.homeroomClassId)
+            .in('id', photoEditIds);
+          for (const rec of (existingPhotoRows || []) as Record<string, unknown>[]) {
+            const urlVal = String(rec.photo_url || '').trim();
+            if (urlVal) prevStudentPhotos.set(String(rec.id), urlVal);
+          }
+        }
+      }
       wroteCount += await upsertScopedRows(ctx, table, rawRows, yearId, nowIso);
+      if (table === 'students' && prevStudentPhotos.size > 0) {
+        for (const row of rawRows) {
+          if (!('photo_url' in row)) continue;
+          const sid = String(row.id || '');
+          const oldUrl = prevStudentPhotos.get(sid) || '';
+          const newUrl = String(row.photo_url || '').trim();
+          if (oldUrl && oldUrl !== newUrl) {
+            stalePhotoUrls.push(oldUrl);
+          }
+        }
+      }
     }
 
     // 3. Process table deletes with strict server-side scoping
@@ -1121,6 +1197,18 @@ export async function POST(request: Request): Promise<Response> {
         continue;
       }
 
+      let deletedStudentPhotoUrls: string[] = [];
+      if (table === 'students') {
+        const { data: delPhotoRows } = await ctx.supabase
+          .from('students')
+          .select('photo_url')
+          .eq('teacher_id', ownerId)
+          .eq('class_id', ctx.homeroomClassId)
+          .in('id', ids);
+        deletedStudentPhotoUrls = ((delPhotoRows || []) as Record<string, unknown>[])
+          .map((r) => String(r.photo_url || '').trim())
+          .filter(Boolean);
+      }
       const { error } = await ctx.supabase
         .from(table)
         .delete()
@@ -1129,6 +1217,9 @@ export async function POST(request: Request): Promise<Response> {
         .in('id', ids);
       if (error && !isMissingTableErr(error)) throw new Error(`${table} delete: ${error.message}`);
       wroteCount += ids.length;
+      if (deletedStudentPhotoUrls.length > 0) {
+        stalePhotoUrls.push(...deletedStudentPhotoUrls);
+      }
     }
 
     const wroteAnything = wroteCount > 0;
@@ -1137,6 +1228,7 @@ export async function POST(request: Request): Promise<Response> {
         .from('teacher_profiles')
         .update({ updated_at: nowIso })
         .eq('teacher_id', ownerId);
+      await flushStalePhotos();
     }
 
     const headers: Record<string, string> = { 'Cache-Control': 'no-store' };

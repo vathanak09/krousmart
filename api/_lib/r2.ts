@@ -226,3 +226,171 @@ export async function putObjectToR2(params: {
   }
   return signed.publicObjectUrl;
 }
+
+const EMPTY_SHA256_HEX = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+export function safeR2Segment(raw: string): string {
+  return String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'user';
+}
+
+export function extractR2KeyFromPublicUrl(rawUrl: string, config: R2Config): string | null {
+  const clean = String(rawUrl || '').trim();
+  if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) return null;
+  if (/(?:^|\/)(?:\.\.|%2e%2e|%2e\.|\.%2e)(?:\/|$|\?|#)/i.test(clean)) return null;
+  let target: URL;
+  let base: URL;
+  try {
+    target = new URL(clean);
+    base = new URL(config.publicUrl);
+  } catch {
+    return null;
+  }
+  if (target.origin !== base.origin) return null;
+  const basePrefix = base.pathname.replace(/\/+$/, '');
+  const expectedPrefix = `${basePrefix}/`;
+  if (!target.pathname.startsWith(expectedPrefix)) return null;
+
+  const encodedRel = target.pathname.slice(expectedPrefix.length);
+  if (!encodedRel) return null;
+  let decodedSegments: string[];
+  try {
+    decodedSegments = encodedRel.split('/').map((seg) => decodeURIComponent(seg));
+  } catch {
+    return null;
+  }
+  if (
+    decodedSegments.some(
+      (seg) => !seg || seg === '.' || seg === '..' || seg.includes('\\') || seg.includes('/') || /[\x00-\x1f]/.test(seg)
+    )
+  ) {
+    return null;
+  }
+  return decodedSegments.join('/');
+}
+
+/**
+ * Expands a deterministic thumbnail key (`...-thumb-<origExt>.<thumbExt>`) into both
+ * the thumbnail key and its sibling full-resolution original key (`...-orig.<origExt>`).
+ */
+export function expandDualPhotoKeys(objectKey: string): string[] {
+  const cleanKey = objectKey.replace(/^\/+/, '');
+  const match = cleanKey.match(/^(.*)-thumb-(jpg|png|webp)\.(webp|jpg|png)$/i);
+  if (match) {
+    return [cleanKey, `${match[1]}-orig.${match[2].toLowerCase()}`];
+  }
+  return [cleanKey];
+}
+
+export function signR2DeleteHeaders(params: {
+  config: R2Config;
+  objectKey: string;
+  now?: Date;
+}): { endpointUrl: string; headers: Record<string, string> } {
+  const { config, objectKey } = params;
+  const now = params.now || new Date();
+  const { amzDate, dateStamp } = formatAmzDate(now);
+  const host = `${config.accountId}.r2.cloudflarestorage.com`;
+  const cleanKey = objectKey.replace(/^\/+/, '');
+  const canonicalUri = `/${encodeURIComponent(config.bucketName)}/${encodeObjectPath(cleanKey)}`;
+  const region = 'auto';
+  const service = 's3';
+
+  const canonicalHeaders =
+    `host:${host}\n` +
+    `x-amz-content-sha256:${EMPTY_SHA256_HEX}\n` +
+    `x-amz-date:${amzDate}\n`;
+  const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
+
+  const canonicalRequest = [
+    'DELETE',
+    canonicalUri,
+    '',
+    canonicalHeaders,
+    signedHeaders,
+    EMPTY_SHA256_HEX,
+  ].join('\n');
+
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join('\n');
+
+  const kSigning = deriveSigningKey(config.secretAccessKey, dateStamp, region, service);
+  const signature = crypto
+    .createHmac('sha256', kSigning)
+    .update(stringToSign, 'utf8')
+    .digest('hex');
+
+  const authorization =
+    `AWS4-HMAC-SHA256 Credential=${config.accessKeyId}/${credentialScope}, ` +
+    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  return {
+    endpointUrl: `https://${host}${canonicalUri}`,
+    headers: {
+      'x-amz-content-sha256': EMPTY_SHA256_HEX,
+      'x-amz-date': amzDate,
+      Authorization: authorization,
+    },
+  };
+}
+
+export async function deleteObjectFromR2(objectKey: string, configOverride?: R2Config): Promise<boolean> {
+  const config = configOverride || getR2Config();
+  if (!config) return false;
+  const signed = signR2DeleteHeaders({ config, objectKey });
+  const res = await fetch(signed.endpointUrl, {
+    method: 'DELETE',
+    headers: signed.headers,
+  });
+  if (res.ok || res.status === 204 || res.status === 404) {
+    return true;
+  }
+  const text = await res.text().catch(() => '');
+  throw new Error(`R2 delete failed (HTTP ${res.status}): ${text.slice(0, 180)}`);
+}
+
+/**
+ * Deletes both `-thumb` and `-orig` R2 objects for any matching URLs strictly inside `allowedPrefix`.
+ * Silently ignores non-R2 URLs, missing env config, and keys outside the caller's tenant prefix.
+ */
+export async function deletePhotoPairFromR2ByUrls(
+  urls: Array<string | null | undefined>,
+  allowedPrefix: string
+): Promise<{ deletedKeys: string[]; failedKeys: string[] }> {
+  const config = getR2Config();
+  if (!config) return { deletedKeys: [], failedKeys: [] };
+
+  const normalizedPrefix = allowedPrefix.replace(/^\/+/, '');
+  const safePrefix = normalizedPrefix.endsWith('/') ? normalizedPrefix : `${normalizedPrefix}/`;
+  const keySet = new Set<string>();
+
+  for (const rawUrl of urls) {
+    if (!rawUrl) continue;
+    const baseKey = extractR2KeyFromPublicUrl(rawUrl, config);
+    if (!baseKey || !baseKey.startsWith(safePrefix)) continue;
+    for (const expanded of expandDualPhotoKeys(baseKey)) {
+      if (expanded.startsWith(safePrefix)) {
+        keySet.add(expanded);
+      }
+    }
+  }
+
+  const keys = Array.from(keySet);
+  if (keys.length === 0) return { deletedKeys: [], failedKeys: [] };
+
+  const results = await Promise.allSettled(keys.map((key) => deleteObjectFromR2(key, config)));
+  const deletedKeys: string[] = [];
+  const failedKeys: string[] = [];
+  results.forEach((r, idx) => {
+    if (r.status === 'fulfilled' && r.value) {
+      deletedKeys.push(keys[idx]);
+    } else {
+      failedKeys.push(keys[idx]);
+    }
+  });
+  return { deletedKeys, failedKeys };
+}

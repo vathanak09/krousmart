@@ -65,7 +65,7 @@ import {
   KHMER_GOOGLE_FONTS,
   normalizeAppTypography,
 } from '../utils/khmerFonts';
-import { processAndUploadImage } from '../utils/imageHelper';
+import { deleteUploadedMediaUrls, processAndUploadImage } from '../utils/imageHelper';
 import {
   AnalyzedStudentImport,
   analyzeSchoolStudentExcelImport,
@@ -305,8 +305,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [teacherCropPending, setTeacherCropPending] = useState<{
     file: File;
     title: string;
+    scope: 'modal' | 'self';
     onUrl: (url: string) => void;
   } | null>(null);
+  const teacherModalUploadsRef = useRef<Set<string>>(new Set());
+  const teacherSelfUploadsRef = useRef<Set<string>>(new Set());
+
+  const discardTeacherTempUploads = (scope: 'modal' | 'self', keepUrl?: string) => {
+    const bucket = scope === 'modal' ? teacherModalUploadsRef.current : teacherSelfUploadsRef.current;
+    const keep = (keepUrl || '').trim();
+    const toDelete = Array.from(bucket).filter((u) => u && u !== keep);
+    bucket.clear();
+    if (toDelete.length > 0) {
+      void deleteUploadedMediaUrls(toDelete);
+    }
+  };
+
+  const closeEditingTeacherModal = () => {
+    discardTeacherTempUploads('modal');
+    setEditingTeacher(null);
+  };
   const [pendingStudentImport, setPendingStudentImport] = useState<AnalyzedStudentImport | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const bulkStudentImportRef = useRef<HTMLInputElement>(null);
@@ -375,10 +393,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return null;
   };
 
-  const applyTeacherPhotoFile = (file: File, onUrl: (url: string) => void, title?: string) => {
+  const applyTeacherPhotoFile = (
+    file: File,
+    onUrl: (url: string) => void,
+    title?: string,
+    scope: 'modal' | 'self' = 'modal'
+  ) => {
     setTeacherCropPending({
       file,
       title: title || 'កាត់រូបភាពគ្រូបង្រៀន',
+      scope,
       onUrl,
     });
   };
@@ -387,7 +411,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     photoUrl: string | undefined,
     fullName: string,
     onUrl: (url: string) => void,
-    inputId: string
+    inputId: string,
+    scope: 'modal' | 'self' = 'modal'
   ) => (
     <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3 flex flex-col sm:flex-row sm:items-center gap-3">
       <div className="relative h-16 w-16 shrink-0 rounded-2xl overflow-hidden border border-slate-200 bg-white flex items-center justify-center shadow-2xs">
@@ -438,13 +463,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onChange={(e) => {
               const f = e.target.files?.[0];
               e.target.value = '';
-              if (f) applyTeacherPhotoFile(f, onUrl, fullName || 'កាត់រូបភាពគ្រូបង្រៀន');
+              if (f) applyTeacherPhotoFile(f, onUrl, fullName || 'កាត់រូបភាពគ្រូបង្រៀន', scope);
             }}
           />
           {photoUrl && (
             <button
               type="button"
-              onClick={() => onUrl('')}
+              onClick={() => {
+                const bucket = scope === 'modal' ? teacherModalUploadsRef.current : teacherSelfUploadsRef.current;
+                const cur = (photoUrl || '').trim();
+                if (cur && bucket.has(cur)) {
+                  bucket.delete(cur);
+                  void deleteUploadedMediaUrls([cur]);
+                }
+                onUrl('');
+              }}
               className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-700"
             >
               <Trash2 className="h-3.5 w-3.5" /> លុបរូប
@@ -458,7 +491,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             if (img) {
               e.preventDefault();
               e.stopPropagation();
-              applyTeacherPhotoFile(img, onUrl, fullName || 'កាត់រូបភាពគ្រូបង្រៀន');
+              applyTeacherPhotoFile(img, onUrl, fullName || 'កាត់រូបភាពគ្រូបង្រៀន', scope);
             }
           }}
           className="rounded-xl border border-dashed border-indigo-300 bg-white px-2.5 py-1.5 text-[11px] text-indigo-800 focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -660,6 +693,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       teachingClassIds: teachIds,
       assignedClassIds: unionIds,
     });
+    discardTeacherTempUploads('modal', editingTeacher.photoUrl);
     setEditingTeacher(null);
     triggerToast(
       hasAcc ? 'បានរក្សាទុកព័ត៌មាន និងគណនីគ្រូរួចរាល់!' : 'បានរក្សាទុកព័ត៌មានគ្រូបង្រៀនរួចរាល់!'
@@ -814,6 +848,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       accessCode: teacherProfileForm.accessCode.trim() || 'TCH-01',
       pin: normalizeLoginPin(teacherProfileForm.pin) || generateSixDigitPin(),
     });
+    discardTeacherTempUploads('self', teacherProfileForm.photoUrl);
     triggerToast('បានរក្សាទុកព័ត៌មានគណនីរបស់អ្នក!');
   };
 
@@ -1390,8 +1425,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               const img = extractClipboardImageFile(e);
               if (img) {
                 e.preventDefault();
-                void applyTeacherPhotoFile(img, (url) =>
-                  setTeacherProfileForm((prev) => (prev ? { ...prev, photoUrl: url } : prev))
+                applyTeacherPhotoFile(
+                  img,
+                  (url) => {
+                    const bucket = teacherSelfUploadsRef.current;
+                    if (/^https?:\/\//i.test(url)) bucket.add(url);
+                    setTeacherProfileForm((prev) => {
+                      if (!prev) return prev;
+                      const prevTemp = (prev.photoUrl || '').trim();
+                      if (prevTemp && prevTemp !== url && bucket.has(prevTemp)) {
+                        bucket.delete(prevTemp);
+                        void deleteUploadedMediaUrls([prevTemp]);
+                      }
+                      return { ...prev, photoUrl: url };
+                    });
+                  },
+                  teacherProfileForm.fullName || 'កាត់រូបភាពគ្រូបង្រៀន',
+                  'self'
                 );
               }
             }}
@@ -1410,8 +1460,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {renderTeacherPhotoEditor(
               teacherProfileForm.photoUrl,
               teacherProfileForm.fullName,
-              (url) => setTeacherProfileForm((prev) => (prev ? { ...prev, photoUrl: url } : prev)),
-              'teacher-self-photo-upload'
+              (url) => {
+                const bucket = teacherSelfUploadsRef.current;
+                if (/^https?:\/\//i.test(url)) bucket.add(url);
+                setTeacherProfileForm((prev) => {
+                  if (!prev) return prev;
+                  const prevTemp = (prev.photoUrl || '').trim();
+                  if (prevTemp && prevTemp !== url && bucket.has(prevTemp)) {
+                    bucket.delete(prevTemp);
+                    void deleteUploadedMediaUrls([prevTemp]);
+                  }
+                  return { ...prev, photoUrl: url };
+                });
+              },
+              'teacher-self-photo-upload',
+              'self'
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2929,7 +2992,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div
           className="ks-modal-backdrop no-print"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setEditingTeacher(null);
+            if (e.target === e.currentTarget) closeEditingTeacherModal();
           }}
         >
           <form
@@ -2938,8 +3001,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               const img = extractClipboardImageFile(e);
               if (img) {
                 e.preventDefault();
-                void applyTeacherPhotoFile(img, (url) =>
-                  setEditingTeacher((prev) => (prev ? { ...prev, photoUrl: url } : prev))
+                applyTeacherPhotoFile(
+                  img,
+                  (url) => {
+                    const bucket = teacherModalUploadsRef.current;
+                    if (/^https?:\/\//i.test(url)) bucket.add(url);
+                    setEditingTeacher((prev) => {
+                      if (!prev) return prev;
+                      const prevTemp = (prev.photoUrl || '').trim();
+                      if (prevTemp && prevTemp !== url && bucket.has(prevTemp)) {
+                        bucket.delete(prevTemp);
+                        void deleteUploadedMediaUrls([prevTemp]);
+                      }
+                      return { ...prev, photoUrl: url };
+                    });
+                  },
+                  editingTeacher.fullName || 'កាត់រូបភាពគ្រូបង្រៀន',
+                  'modal'
                 );
               }
             }}
@@ -2950,7 +3028,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <KeyRound className="h-4 w-4 text-purple-600 shrink-0" />
                 <span className="truncate">ព័ត៌មានគ្រូបង្រៀន (បន្ទុកថ្នាក់ & កាលវិភាគ)</span>
               </h3>
-              <button type="button" onClick={() => setEditingTeacher(null)}>
+              <button type="button" onClick={closeEditingTeacherModal}>
                 <X className="h-5 w-5 text-slate-400" />
               </button>
             </div>
@@ -2958,8 +3036,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {renderTeacherPhotoEditor(
               editingTeacher.photoUrl,
               editingTeacher.fullName,
-              (url) => setEditingTeacher((prev) => (prev ? { ...prev, photoUrl: url } : prev)),
-              'admin-teacher-photo-upload'
+              (url) => {
+                const bucket = teacherModalUploadsRef.current;
+                if (/^https?:\/\//i.test(url)) bucket.add(url);
+                setEditingTeacher((prev) => {
+                  if (!prev) return prev;
+                  const prevTemp = (prev.photoUrl || '').trim();
+                  if (prevTemp && prevTemp !== url && bucket.has(prevTemp)) {
+                    bucket.delete(prevTemp);
+                    void deleteUploadedMediaUrls([prevTemp]);
+                  }
+                  return { ...prev, photoUrl: url };
+                });
+              },
+              'admin-teacher-photo-upload',
+              'modal'
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

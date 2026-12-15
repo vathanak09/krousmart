@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import {
+  deletePhotoPairFromR2ByUrls,
   getR2Config,
   isR2Configured,
   putObjectToR2,
+  safeR2Segment,
   signR2PresignedPutUrl,
 } from '../_lib/r2.js';
 import {
@@ -22,9 +24,7 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/png': 'png',
 };
 
-function safeSegment(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'user';
-}
+const safeSegment = safeR2Segment;
 
 function normalizeImageMime(raw: unknown): string | null {
   const mime = String(raw || '').trim().toLowerCase();
@@ -43,7 +43,9 @@ function decodeDataUrl(dataUrl: string): { contentType: string; ext: string; buf
 }
 
 interface UploadBody {
-  action?: 'presign';
+  action?: 'presign' | 'delete';
+  // For action === 'delete'
+  urls?: string[];
   // For action === 'presign'
   originalContentType?: string;
   originalBytes?: number;
@@ -110,6 +112,32 @@ export async function POST(request: Request): Promise<Response> {
     const config = getR2Config()!;
     const rand = crypto.randomBytes(6).toString('hex');
     const basePrefix = `krousmart/${safeSegment(ownerId)}/${folder}/${Date.now()}-${rand}`;
+
+    // 1b. Delete mode: safely remove old `-thumb` + `-orig` pairs strictly inside the caller's allowed prefix
+    if (body.action === 'delete') {
+      const urls = Array.isArray(body.urls)
+        ? body.urls.map((u) => String(u || '').trim()).filter(Boolean).slice(0, 20)
+        : [];
+      if (urls.length === 0) {
+        return Response.json(
+          { ok: true, deletedCount: 0, failedCount: 0 },
+          { status: 200, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+      const allowedPrefix =
+        folder === 'admin'
+          ? `krousmart/${safeSegment(ownerId)}/`
+          : `krousmart/${safeSegment(ownerId)}/${folder}/`;
+      const result = await deletePhotoPairFromR2ByUrls(urls, allowedPrefix);
+      return Response.json(
+        {
+          ok: true,
+          deletedCount: result.deletedKeys.length,
+          failedCount: result.failedKeys.length,
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
 
     // 2. Presign mode: browser uploads untouched original + small thumbnail straight to R2
     if (body.action === 'presign') {

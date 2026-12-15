@@ -81,6 +81,7 @@ import {
 } from './utils/seedData';
 import { applyTypographyCssVariables } from './utils/khmerFonts';
 import { applyPresetMaxScoresToSubjects, SUBJECT_PRESETS } from './utils/constants';
+import { deleteUploadedMediaUrls } from './utils/imageHelper';
 import { DashboardView } from './components/DashboardView';
 import { AttendanceSlotTarget, AttendanceView } from './components/AttendanceView';
 import { StudentsView } from './components/StudentsView';
@@ -1745,6 +1746,11 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleSaveTeacherAccount = (teacher: TeacherAccount) => {
+    const prevPhoto = db?.teachers.find((t) => t.id === teacher.id)?.photoUrl?.trim() || '';
+    const nextPhoto = (teacher.photoUrl || '').trim();
+    if (session.role === 'admin' && prevPhoto && prevPhoto !== nextPhoto) {
+      void deleteUploadedMediaUrls([prevPhoto]);
+    }
     setDb((prev) => {
       if (!prev) return prev;
       const validSet = new Set(prev.classes.map((c) => c.id));
@@ -1780,6 +1786,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleDeleteTeacherAccount = (teacherId: string) => {
+    const prevPhoto = db?.teachers.find((t) => t.id === teacherId)?.photoUrl?.trim() || '';
+    if (session.role === 'admin' && prevPhoto) {
+      void deleteUploadedMediaUrls([prevPhoto]);
+    }
     setDb((prev) =>
       prev ? { ...prev, teachers: prev.teachers.filter((t) => t.id !== teacherId) } : prev
     );
@@ -1787,6 +1797,11 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleSaveStudent = (student: Student) => {
     if (!guardEditableYear()) return;
+    const prevPhoto = db?.students.find((s) => s.id === student.id)?.photoUrl?.trim() || '';
+    const nextPhoto = (student.photoUrl || '').trim();
+    if (session.role === 'admin' && prevPhoto && prevPhoto !== nextPhoto) {
+      void deleteUploadedMediaUrls([prevPhoto]);
+    }
     setDb((prev) => {
       if (!prev) return prev;
       const exists = prev.students.some((s) => s.id === student.id);
@@ -1863,6 +1878,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleDeleteStudent = (studentId: string) => {
     if (!guardEditableYear()) return;
+    const prevPhoto = db?.students.find((s) => s.id === studentId)?.photoUrl?.trim() || '';
+    if (session.role === 'admin' && prevPhoto) {
+      void deleteUploadedMediaUrls([prevPhoto]);
+    }
     setDb((prev) =>
       prev
         ? {

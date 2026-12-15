@@ -14,6 +14,7 @@ import {
   Lock,
   LogOut,
   Save,
+  Trash2,
   Upload,
   User,
 } from 'lucide-react';
@@ -27,7 +28,7 @@ import {
   resolveTimetableRowForSlot,
   TIMETABLE_PERIOD_ROWS,
 } from '../utils/constants';
-import { processAndUploadImage } from '../utils/imageHelper';
+import { deleteUploadedMediaUrls, processAndUploadImage } from '../utils/imageHelper';
 import { AvatarCropModal } from './ui/AvatarCropModal';
 import { CambodiaAddressSelector } from './ui/CambodiaAddressSelector';
 import { PhotoViewerModal } from './ui/PhotoViewerModal';
@@ -88,6 +89,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   );
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [cropPending, setCropPending] = useState<File | string | null>(null);
+  const sessionPhotoUploadsRef = useRef<Set<string>>(new Set());
   const [cameraOpen, setCameraOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
   const [photoViewer, setPhotoViewer] = useState<{ src: string; title: string; subtitle?: string } | null>(null);
@@ -247,6 +249,15 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
       form.address,
       form.addrProvince
     );
+
+    const finalPhoto = (form.photoUrl || '').trim();
+    const unusedTemp = Array.from(sessionPhotoUploadsRef.current).filter(
+      (u) => u && u !== finalPhoto
+    );
+    sessionPhotoUploadsRef.current.clear();
+    if (unusedTemp.length > 0) {
+      void deleteUploadedMediaUrls(unusedTemp);
+    }
 
     const updated: Student = {
       ...student,
@@ -509,6 +520,23 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                   >
                     <Camera className="h-3.5 w-3.5" /> ថតរូបផ្ទាល់
                   </button>
+                  {form.photoUrl && (
+                    <button
+                      type="button"
+                      disabled={uploadingPhoto}
+                      onClick={() => {
+                        const cur = (form.photoUrl || '').trim();
+                        if (cur && sessionPhotoUploadsRef.current.has(cur)) {
+                          sessionPhotoUploadsRef.current.delete(cur);
+                          void deleteUploadedMediaUrls([cur]);
+                        }
+                        setForm((prev) => (prev ? { ...prev, photoUrl: '' } : prev));
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> លុបរូប
+                    </button>
+                  )}
                   <span className="inline-flex items-center gap-1 rounded-xl border border-dashed border-slate-300 px-2.5 py-2 text-[10.5px] text-slate-500">
                     <ClipboardPaste className="h-3 w-3" /> Ctrl+V បិទភ្ជាប់រូប
                   </span>
@@ -1202,7 +1230,18 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             const url = await processAndUploadImage(cropPending, {
               customThumbDataUrl: croppedThumbDataUrl,
             });
-            setForm((prev) => (prev ? { ...prev, photoUrl: url } : prev));
+            if (/^https?:\/\//i.test(url)) {
+              sessionPhotoUploadsRef.current.add(url);
+            }
+            setForm((prev) => {
+              if (!prev) return prev;
+              const prevTemp = (prev.photoUrl || '').trim();
+              if (prevTemp && prevTemp !== url && sessionPhotoUploadsRef.current.has(prevTemp)) {
+                sessionPhotoUploadsRef.current.delete(prevTemp);
+                void deleteUploadedMediaUrls([prevTemp]);
+              }
+              return { ...prev, photoUrl: url };
+            });
             setCropPending(null);
           } finally {
             setUploadingPhoto(false);

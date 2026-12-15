@@ -44,12 +44,26 @@ function encodeObjectPath(path: string): string {
     .join('/');
 }
 
+function encodeRfc3986(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
 function formatAmzDate(date: Date): { amzDate: string; dateStamp: string } {
   const iso = date.toISOString().replace(/[:-]|\.\d{3}/g, '');
   return {
-    amzDate: iso, // e.g. 20261215T063500Z
-    dateStamp: iso.slice(0, 8), // e.g. 20261215
+    amzDate: iso,
+    dateStamp: iso.slice(0, 8),
   };
+}
+
+function deriveSigningKey(secretAccessKey: string, dateStamp: string, region = 'auto', service = 's3'): Buffer {
+  const kDate = hmac(`AWS4${secretAccessKey}`, dateStamp);
+  const kRegion = hmac(kDate, region);
+  const kService = hmac(kRegion, service);
+  return hmac(kService, 'aws4_request');
 }
 
 export function signR2PutHeaders(params: {
@@ -95,10 +109,7 @@ export function signR2PutHeaders(params: {
     sha256Hex(canonicalRequest),
   ].join('\n');
 
-  const kDate = hmac(`AWS4${config.secretAccessKey}`, dateStamp);
-  const kRegion = hmac(kDate, region);
-  const kService = hmac(kRegion, service);
-  const kSigning = hmac(kService, 'aws4_request');
+  const kSigning = deriveSigningKey(config.secretAccessKey, dateStamp, region, service);
   const signature = crypto
     .createHmac('sha256', kSigning)
     .update(stringToSign, 'utf8')
@@ -118,6 +129,70 @@ export function signR2PutHeaders(params: {
       'x-amz-date': amzDate,
       Authorization: authorization,
     },
+  };
+}
+
+/**
+ * Generates a short-lived SigV4 presigned PUT URL so browsers can upload large untouched
+ * original photos directly to Cloudflare R2 (bypassing Vercel's 4.5 MB request body limit).
+ */
+export function signR2PresignedPutUrl(params: {
+  config: R2Config;
+  objectKey: string;
+  contentType: string;
+  expiresInSeconds?: number;
+  now?: Date;
+}): { uploadUrl: string; publicObjectUrl: string } {
+  const { config, objectKey, contentType } = params;
+  const expires = Math.max(30, Math.min(900, Math.floor(params.expiresInSeconds ?? 120)));
+  const now = params.now || new Date();
+  const { amzDate, dateStamp } = formatAmzDate(now);
+  const host = `${config.accountId}.r2.cloudflarestorage.com`;
+  const cleanKey = objectKey.replace(/^\/+/, '');
+  const canonicalUri = `/${encodeURIComponent(config.bucketName)}/${encodeObjectPath(cleanKey)}`;
+  const region = 'auto';
+  const service = 's3';
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+
+  const queryParams: Array<[string, string]> = [
+    ['X-Amz-Algorithm', 'AWS4-HMAC-SHA256'],
+    ['X-Amz-Credential', `${config.accessKeyId}/${credentialScope}`],
+    ['X-Amz-Date', amzDate],
+    ['X-Amz-Expires', String(expires)],
+    ['X-Amz-SignedHeaders', 'content-type;host'],
+  ];
+  queryParams.sort((a, b) => a[0].localeCompare(b[0]));
+  const canonicalQuery = queryParams
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .join('&');
+
+  const canonicalHeaders = `content-type:${contentType}\nhost:${host}\n`;
+  const signedHeaders = 'content-type;host';
+  const canonicalRequest = [
+    'PUT',
+    canonicalUri,
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaders,
+    'UNSIGNED-PAYLOAD',
+  ].join('\n');
+
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join('\n');
+
+  const kSigning = deriveSigningKey(config.secretAccessKey, dateStamp, region, service);
+  const signature = crypto
+    .createHmac('sha256', kSigning)
+    .update(stringToSign, 'utf8')
+    .digest('hex');
+
+  return {
+    uploadUrl: `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`,
+    publicObjectUrl: `${config.publicUrl}/${encodeObjectPath(cleanKey)}`,
   };
 }
 

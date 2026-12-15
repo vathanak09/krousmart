@@ -8,24 +8,28 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { resolveOriginalPhotoUrl } from '../../utils/constants';
 
 interface PhotoViewerModalProps {
   open: boolean;
   src: string;
+  /** Optional explicit full-resolution URL; defaults to sibling original via `resolveOriginalPhotoUrl(src)` */
+  originalSrc?: string;
   title?: string;
   subtitle?: string;
   onClose: () => void;
 }
 
 const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 3;
+const MAX_ZOOM = 4;
 const ZOOM_STEP = 0.25;
 
 function buildSafeFilename(title: string | undefined, src: string, contentType?: string): string {
-  const base = (title || 'profile-photo')
-    .trim()
-    .replace(/[\\/:*?"<>|]+/g, '_')
-    .slice(0, 60) || 'profile-photo';
+  const base =
+    (title || 'profile-photo')
+      .trim()
+      .replace(/[\\/:*?"<>|]+/g, '_')
+      .slice(0, 60) || 'profile-photo';
 
   const mime = (contentType || '').toLowerCase();
   if (mime.includes('webp') || src.startsWith('data:image/webp') || /\.webp(\?|$)/i.test(src)) {
@@ -42,27 +46,56 @@ function buildSafeFilename(title: string | undefined, src: string, contentType?:
 
 /**
  * Full-screen mobile-safe Photo Lightbox Modal (z-[65] above primary modals z-[60], below toasts z-[70]).
- * Supports Zoom In/Out, Reset, Drag-to-Pan, Mouse Wheel Zoom, Keyboard Shortcuts, and Download.
+ * Displays the thumbnail immediately while preloading the full untouched original resolution photo
+ * for crisp zooming and full-quality downloads.
  */
 export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
   open,
   src,
+  originalSrc,
   title,
   subtitle,
   onClose,
 }) => {
+  const resolvedOriginal = originalSrc || resolveOriginalPhotoUrl(src) || src;
+  const hasSeparateOriginal = Boolean(resolvedOriginal && resolvedOriginal !== src);
+
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [hdLoaded, setHdLoaded] = useState(false);
+  const [hdFailed, setHdFailed] = useState(false);
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const dragStartRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setZoom(1);
     setOffset({ x: 0, y: 0 });
+    setHdLoaded(false);
+    setHdFailed(false);
+    setNaturalSize(null);
+
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+
+    let cancelled = false;
+    if (hasSeparateOriginal) {
+      const preloader = new Image();
+      preloader.onload = () => {
+        if (!cancelled) {
+          setHdLoaded(true);
+          if (preloader.naturalWidth && preloader.naturalHeight) {
+            setNaturalSize({ w: preloader.naturalWidth, h: preloader.naturalHeight });
+          }
+        }
+      };
+      preloader.onerror = () => {
+        if (!cancelled) setHdFailed(true);
+      };
+      preloader.src = resolvedOriginal;
+    }
 
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -86,12 +119,16 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
 
     window.addEventListener('keydown', handleKey);
     return () => {
+      cancelled = true;
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKey);
     };
-  }, [open, src, onClose]);
+  }, [open, src, resolvedOriginal, hasSeparateOriginal, onClose]);
 
   if (!open || !src || typeof document === 'undefined') return null;
+
+  const displaySrc = hasSeparateOriginal && hdLoaded && !hdFailed ? resolvedOriginal : src;
+  const downloadSrc = hasSeparateOriginal && !hdFailed ? resolvedOriginal : src;
 
   const zoomIn = () =>
     setZoom((z) => Math.min(MAX_ZOOM, Math.round((z + ZOOM_STEP) * 100) / 100));
@@ -134,37 +171,44 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
     dragStartRef.current = null;
   };
 
-  const handleDownload = async () => {
-    setDownloading(true);
-    try {
-      if (src.startsWith('data:')) {
-        const a = document.createElement('a');
-        a.href = src;
-        a.download = buildSafeFilename(title, src);
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        return;
-      }
-
-      const res = await fetch(src, { mode: 'cors' });
-      if (!res.ok) throw new Error('fetch failed');
-      const blob = await res.blob();
-      const objUrl = URL.createObjectURL(blob);
+  const triggerDownloadUrl = async (targetUrl: string): Promise<boolean> => {
+    if (targetUrl.startsWith('data:')) {
       const a = document.createElement('a');
-      a.href = objUrl;
-      a.download = buildSafeFilename(title, src, blob.type);
+      a.href = targetUrl;
+      a.download = buildSafeFilename(title, targetUrl);
       document.body.appendChild(a);
       a.click();
       a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+      return true;
+    }
+
+    const res = await fetch(targetUrl, { mode: 'cors' });
+    if (!res.ok) return false;
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = buildSafeFilename(title, targetUrl, blob.type);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+    return true;
+  };
+
+  const handleDownload = async () => {
+    setDownloading(true);
+    try {
+      const ok = await triggerDownloadUrl(downloadSrc);
+      if (!ok && downloadSrc !== src) {
+        await triggerDownloadUrl(src);
+      }
     } catch {
-      // Fallback if CORS prevents blob download
       const a = document.createElement('a');
-      a.href = src;
+      a.href = downloadSrc;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
-      a.download = buildSafeFilename(title, src);
+      a.download = buildSafeFilename(title, downloadSrc);
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -186,7 +230,21 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
       {/* Top Bar */}
       <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-3 bg-gradient-to-b from-black/60 to-transparent">
         <div className="min-w-0">
-          <p className="text-sm font-extrabold truncate">{title || 'រូបភាពប្រូហ្វាល'}</p>
+          <div className="flex items-center gap-2 min-w-0">
+            <p className="text-sm font-extrabold truncate">{title || 'រូបភាពប្រូហ្វាល'}</p>
+            {hasSeparateOriginal && !hdFailed && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-white/15 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-200 shrink-0">
+                {hdLoaded ? (
+                  <>ដើម{naturalSize ? ` ${naturalSize.w}×${naturalSize.h}` : ''}</>
+                ) : (
+                  <>
+                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                    កំពុងផ្ទុករូបដើម
+                  </>
+                )}
+              </span>
+            )}
+          </div>
           {subtitle && (
             <p className="text-[11px] text-slate-300 truncate">{subtitle}</p>
           )}
@@ -216,9 +274,15 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
         onPointerCancel={handlePointerUp}
       >
         <img
-          src={src}
+          src={displaySrc}
           alt={title || 'profile photo'}
           draggable={false}
+          onLoad={(e) => {
+            const img = e.currentTarget;
+            if ((!hasSeparateOriginal || hdLoaded) && img.naturalWidth && img.naturalHeight) {
+              setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+            }
+          }}
           onDoubleClick={() => (zoom > 1 ? resetZoom() : setZoom(2))}
           onClick={(e) => {
             e.stopPropagation();

@@ -808,6 +808,17 @@ export function sanitizeStoredPhotoUrl(photoUrl?: string | null): string {
   return trimmed;
 }
 
+/**
+ * Derives the untouched full-resolution original photo URL from a stored sibling thumbnail URL.
+ * Naming contract: `...-thumb-<origExt>.<thumbExt>` -> `...-orig.<origExt>`.
+ * Legacy URLs without `-thumb-` return unchanged.
+ */
+export function resolveOriginalPhotoUrl(photoUrl?: string | null): string {
+  const clean = sanitizeStoredPhotoUrl(photoUrl);
+  if (!clean) return '';
+  return clean.replace(/-thumb-(jpg|png|webp)\.(webp|jpg|png)(\?.*)?$/i, '-orig.$1$3');
+}
+
 export function generateAvatarSvgDataUrl(name: string, gender: 'ប្រុស' | 'ស្រី', indexSeed: number | null = 0): string {
   const paletteIdx = Math.abs(indexSeed ?? 0) % AVATAR_PALETTES.length;
   const cleanParts = name.trim().split(/\s+/);

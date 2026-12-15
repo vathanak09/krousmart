@@ -210,7 +210,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     stopCamera();
     setUploadingPhoto(true);
     try {
-      const url = await processAndUploadImage(dataUrl, { squareCrop: true, maxSize: 800, quality: 0.86 });
+      const url = await processAndUploadImage(dataUrl);
       setForm((prev) => (prev ? { ...prev, photoUrl: url } : prev));
     } finally {
       setUploadingPhoto(false);
@@ -220,7 +220,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   const handlePhotoFile = async (file: File) => {
     setUploadingPhoto(true);
     try {
-      const url = await processAndUploadImage(file, { squareCrop: true, maxSize: 800, quality: 0.86 });
+      const url = await processAndUploadImage(file);
       setForm((prev) => (prev ? { ...prev, photoUrl: url } : prev));
     } finally {
       setUploadingPhoto(false);

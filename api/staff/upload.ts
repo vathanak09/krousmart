@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
-import { isR2Configured, putObjectToR2 } from '../_lib/r2.js';
+import {
+  getR2Config,
+  isR2Configured,
+  putObjectToR2,
+  signR2PresignedPutUrl,
+} from '../_lib/r2.js';
 import {
   assertSameOrigin,
   getSupabaseAdmin,
@@ -7,7 +12,9 @@ import {
   verifyLiveStaffSession,
 } from '../_lib/staffServer.js';
 
-const MAX_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB limit (compressed avatars are ~8-25 KB)
+const MAX_PROXY_BYTES = 2.8 * 1024 * 1024; // stay safely under Vercel's 4.5 MB body cap after base64 overhead
+const MAX_PRESIGN_BYTES = 25 * 1024 * 1024; // direct-to-R2 presigned PUT limit (25 MB)
+const CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
 const MIME_TO_EXT: Record<string, string> = {
   'image/webp': 'webp',
@@ -19,8 +26,32 @@ function safeSegment(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'user';
 }
 
+function normalizeImageMime(raw: unknown): string | null {
+  const mime = String(raw || '').trim().toLowerCase();
+  if (mime === 'image/jpg') return 'image/jpeg';
+  return MIME_TO_EXT[mime] ? mime : null;
+}
+
+function decodeDataUrl(dataUrl: string): { contentType: string; ext: string; buffer: Buffer } | null {
+  const match = dataUrl.match(/^data:(image\/(?:webp|jpeg|jpg|png));base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+  const contentType = normalizeImageMime(match[1]);
+  if (!contentType) return null;
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (buffer.byteLength === 0) return null;
+  return { contentType, ext: MIME_TO_EXT[contentType], buffer };
+}
+
 interface UploadBody {
-  dataUrl?: string;
+  action?: 'presign';
+  // For action === 'presign'
+  originalContentType?: string;
+  originalBytes?: number;
+  thumbContentType?: string;
+  // For direct proxy upload (<= 2.8 MB original, works even before R2 CORS is set)
+  dataUrl?: string; // legacy single image
+  thumbDataUrl?: string;
+  originalDataUrl?: string;
   filename?: string;
 }
 
@@ -69,7 +100,6 @@ export async function POST(request: Request): Promise<Response> {
       folder = `${ctx.payload.role}/${safeSegment(ctx.payload.accountId)}`;
     }
 
-    // 2. Parse & validate image data URL (ONLY webp/jpeg/png — no SVG or HTML)
     let body: UploadBody;
     try {
       body = (await request.json()) as UploadBody;
@@ -77,35 +107,121 @@ export async function POST(request: Request): Promise<Response> {
       return jsonError('ទម្រង់ទិន្នន័យមិនត្រឹមត្រូវ។', 400);
     }
 
-    const dataUrl = String(body.dataUrl || '').trim();
-    const match = dataUrl.match(/^data:(image\/(?:webp|jpeg|png));base64,([A-Za-z0-9+/=\s]+)$/);
-    if (!match) {
+    const config = getR2Config()!;
+    const rand = crypto.randomBytes(6).toString('hex');
+    const basePrefix = `krousmart/${safeSegment(ownerId)}/${folder}/${Date.now()}-${rand}`;
+
+    // 2. Presign mode: browser uploads untouched original + small thumbnail straight to R2
+    if (body.action === 'presign') {
+      const origMime = normalizeImageMime(body.originalContentType);
+      const thumbMime = normalizeImageMime(body.thumbContentType || 'image/webp');
+      const origBytes = Number(body.originalBytes || 0);
+      if (!origMime || !thumbMime) {
+        return jsonError('អនុញ្ញាតតែរូបភាពប្រភេទ WebP, JPEG ឬ PNG ប៉ុណ្ណោះ។', 400);
+      }
+      if (!Number.isFinite(origBytes) || origBytes <= 0 || origBytes > MAX_PRESIGN_BYTES) {
+        return jsonError('ទំហំរូបភាពដើមធំពេក (អតិបរមា 25 MB)។', 413);
+      }
+
+      const origExt = MIME_TO_EXT[origMime];
+      const thumbExt = MIME_TO_EXT[thumbMime];
+      // Deterministic sibling naming so NO DB migration is needed:
+      // stored photo_url = `...-thumb-<origExt>.<thumbExt>` -> original = `...-orig.<origExt>`
+      const thumbKey = `${basePrefix}-thumb-${origExt}.${thumbExt}`;
+      const origKey = `${basePrefix}-orig.${origExt}`;
+
+      const thumbSigned = signR2PresignedPutUrl({
+        config,
+        objectKey: thumbKey,
+        contentType: thumbMime,
+        expiresInSeconds: 120,
+      });
+      const origSigned = signR2PresignedPutUrl({
+        config,
+        objectKey: origKey,
+        contentType: origMime,
+        expiresInSeconds: 120,
+      });
+
+      return Response.json(
+        {
+          ok: true,
+          thumb: {
+            uploadUrl: thumbSigned.uploadUrl,
+            publicUrl: thumbSigned.publicObjectUrl,
+            contentType: thumbMime,
+            key: thumbKey,
+          },
+          original: {
+            uploadUrl: origSigned.uploadUrl,
+            publicUrl: origSigned.publicObjectUrl,
+            contentType: origMime,
+            key: origKey,
+          },
+          cacheControl: CACHE_CONTROL,
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    // 3. Server-proxied dual upload (thumb + original) — fallback when R2 CORS isn't configured yet
+    if (body.thumbDataUrl && body.originalDataUrl) {
+      const thumb = decodeDataUrl(String(body.thumbDataUrl));
+      const orig = decodeDataUrl(String(body.originalDataUrl));
+      if (!thumb || !orig) {
+        return jsonError('អនុញ្ញាតតែរូបភាពប្រភេទ WebP, JPEG ឬ PNG ប៉ុណ្ណោះ។', 400);
+      }
+      if (thumb.buffer.byteLength + orig.buffer.byteLength > MAX_PROXY_BYTES) {
+        return jsonError('ទំហំរូបភាពធំពេកសម្រាប់ proxy upload។', 413);
+      }
+
+      const thumbKey = `${basePrefix}-thumb-${orig.ext}.${thumb.ext}`;
+      const origKey = `${basePrefix}-orig.${orig.ext}`;
+      const [thumbUrl, originalUrl] = await Promise.all([
+        putObjectToR2({
+          objectKey: thumbKey,
+          body: thumb.buffer,
+          contentType: thumb.contentType,
+          cacheControl: CACHE_CONTROL,
+        }),
+        putObjectToR2({
+          objectKey: origKey,
+          body: orig.buffer,
+          contentType: orig.contentType,
+          cacheControl: CACHE_CONTROL,
+        }),
+      ]);
+
+      return Response.json(
+        {
+          ok: true,
+          url: thumbUrl,
+          originalUrl,
+          thumbBytes: thumb.buffer.byteLength,
+          originalBytes: orig.buffer.byteLength,
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    // 4. Legacy single-image upload (backwards compatible)
+    const single = decodeDataUrl(String(body.dataUrl || '').trim());
+    if (!single) {
       return jsonError('អនុញ្ញាតតែរូបភាពប្រភេទ WebP, JPEG ឬ PNG ប៉ុណ្ណោះ។', 400);
     }
-
-    const contentType = match[1].toLowerCase();
-    const ext = MIME_TO_EXT[contentType];
-    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
-
-    if (buffer.byteLength === 0) {
-      return jsonError('ឯកសាររូបភាពទទេ។', 400);
-    }
-    if (buffer.byteLength > MAX_UPLOAD_BYTES) {
+    if (single.buffer.byteLength > 2 * 1024 * 1024) {
       return jsonError('ទំហំរូបភាពធំពេក (អតិបរមា 2 MB)។', 413);
     }
-
-    // 3. Upload directly to Cloudflare R2 with 1-year immutable CDN caching
-    const rand = crypto.randomBytes(6).toString('hex');
-    const objectKey = `krousmart/${safeSegment(ownerId)}/${folder}/${Date.now()}-${rand}.${ext}`;
+    const singleKey = `${basePrefix}.${single.ext}`;
     const url = await putObjectToR2({
-      objectKey,
-      body: buffer,
-      contentType,
-      cacheControl: 'public, max-age=31536000, immutable',
+      objectKey: singleKey,
+      body: single.buffer,
+      contentType: single.contentType,
+      cacheControl: CACHE_CONTROL,
     });
 
     return Response.json(
-      { ok: true, url, key: objectKey, bytes: buffer.byteLength, contentType },
+      { ok: true, url, originalUrl: url, key: singleKey, bytes: single.buffer.byteLength },
       { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {

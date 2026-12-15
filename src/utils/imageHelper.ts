@@ -43,15 +43,20 @@ async function uploadToCloudflareR2(
  */
 export async function processAndUploadImage(
   fileOrDataUrl: File | string,
-  options: { squareCrop?: boolean; maxSize?: number } = { squareCrop: true, maxSize: 320 }
+  options: { squareCrop?: boolean; maxSize?: number; quality?: number } = {
+    squareCrop: true,
+    maxSize: 800,
+    quality: 0.86,
+  }
 ): Promise<string> {
   const rawDataUrl =
     typeof fileOrDataUrl === 'string' ? fileOrDataUrl : await readFileAsDataUrl(fileOrDataUrl);
 
   const optimizedDataUrl = await resizeImageDataUrl(
     rawDataUrl,
-    options.maxSize ?? 320,
-    options.squareCrop ?? true
+    options.maxSize ?? 800,
+    options.squareCrop ?? true,
+    options.quality ?? 0.86
   );
 
   const filename =
@@ -104,7 +109,8 @@ function readFileAsDataUrl(file: File): Promise<string> {
 function resizeImageDataUrl(
   dataUrl: string,
   maxDim: number,
-  squareCrop: boolean
+  squareCrop: boolean,
+  quality = 0.86
 ): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -131,13 +137,13 @@ function resizeImageDataUrl(
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       }
 
-      // Prefer WebP (~25-35% smaller than JPEG with identical quality), fallback cleanly to JPEG
-      const webp = canvas.toDataURL('image/webp', 0.8);
+      // Prefer WebP (~25-35% smaller than JPEG with crisp detail at 800px), fallback cleanly to JPEG
+      const webp = canvas.toDataURL('image/webp', quality);
       if (webp.startsWith('data:image/webp')) {
         resolve(webp);
         return;
       }
-      resolve(canvas.toDataURL('image/jpeg', 0.8));
+      resolve(canvas.toDataURL('image/jpeg', quality));
     };
     img.onerror = () => resolve(dataUrl);
     img.src = dataUrl;

@@ -29,6 +29,7 @@ import {
 } from '../utils/constants';
 import { processAndUploadImage } from '../utils/imageHelper';
 import { CambodiaAddressSelector } from './ui/CambodiaAddressSelector';
+import { PhotoViewerModal } from './ui/PhotoViewerModal';
 import { AppCombobox, AppDatePicker, AppSelect } from './ui/SystemControls';
 
 interface StudentPortalViewProps {
@@ -87,6 +88,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
+  const [photoViewer, setPhotoViewer] = useState<{ src: string; title: string; subtitle?: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -208,7 +210,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     stopCamera();
     setUploadingPhoto(true);
     try {
-      const url = await processAndUploadImage(dataUrl, { squareCrop: true, maxSize: 320 });
+      const url = await processAndUploadImage(dataUrl, { squareCrop: true, maxSize: 800, quality: 0.86 });
       setForm((prev) => (prev ? { ...prev, photoUrl: url } : prev));
     } finally {
       setUploadingPhoto(false);
@@ -218,7 +220,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   const handlePhotoFile = async (file: File) => {
     setUploadingPhoto(true);
     try {
-      const url = await processAndUploadImage(file, { squareCrop: true, maxSize: 320 });
+      const url = await processAndUploadImage(file, { squareCrop: true, maxSize: 800, quality: 0.86 });
       setForm((prev) => (prev ? { ...prev, photoUrl: url } : prev));
     } finally {
       setUploadingPhoto(false);
@@ -304,11 +306,24 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md no-print">
         <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <img
-              src={resolveStudentAvatarUrl(student.photoUrl, student.fullNameKh, student.gender, 0)}
-              alt={student.fullNameKh}
-              className="h-10 w-10 rounded-xl object-cover border border-emerald-200 shrink-0"
-            />
+            <button
+              type="button"
+              onClick={() =>
+                setPhotoViewer({
+                  src: resolveStudentAvatarUrl(student.photoUrl, student.fullNameKh, student.gender, 0),
+                  title: student.fullNameKh,
+                  subtitle: `ថ្នាក់ ${classroom.name} • អត្តលេខ ${student.studentCode || '—'}`,
+                })
+              }
+              title="ចុចដើម្បីមើលរូបភាពធំ"
+              className="rounded-xl overflow-hidden border border-emerald-200 hover:ring-2 hover:ring-emerald-400 transition shrink-0 cursor-zoom-in"
+            >
+              <img
+                src={resolveStudentAvatarUrl(student.photoUrl, student.fullNameKh, student.gender, 0)}
+                alt={student.fullNameKh}
+                className="h-10 w-10 object-cover"
+              />
+            </button>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <p className="text-sm font-extrabold text-slate-900 truncate">{student.fullNameKh}</p>
@@ -444,15 +459,32 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
               {/* Photo Upload / Camera / Ctrl+V */}
               <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-slate-50 p-3">
                 <div className="relative shrink-0">
-                  <img
-                    src={resolveStudentAvatarUrl(
-                      form.photoUrl,
-                      form.fullNameKh || 'ស',
-                      form.gender
-                    )}
-                    alt="preview"
-                    className="h-16 w-16 rounded-2xl object-cover border border-slate-200"
-                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPhotoViewer({
+                        src: resolveStudentAvatarUrl(
+                          form.photoUrl,
+                          form.fullNameKh || 'ស',
+                          form.gender
+                        ),
+                        title: form.fullNameKh,
+                        subtitle: `ថ្នាក់ ${classroom.name} • អត្តលេខ ${student.studentCode || '—'}`,
+                      })
+                    }
+                    title="ចុចដើម្បីមើលរូបភាពធំ"
+                    className="block rounded-2xl overflow-hidden border border-slate-200 hover:ring-2 hover:ring-emerald-400 transition cursor-zoom-in"
+                  >
+                    <img
+                      src={resolveStudentAvatarUrl(
+                        form.photoUrl,
+                        form.fullNameKh || 'ស',
+                        form.gender
+                      )}
+                      alt="preview"
+                      className="h-16 w-16 object-cover"
+                    />
+                  </button>
                   {uploadingPhoto && (
                     <div className="absolute inset-0 rounded-2xl bg-slate-900/50 flex items-center justify-center">
                       <Loader2 className="h-5 w-5 animate-spin text-white" />
@@ -1154,6 +1186,14 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
           </div>
         )}
       </div>
+
+      <PhotoViewerModal
+        open={Boolean(photoViewer)}
+        src={photoViewer?.src || ''}
+        title={photoViewer?.title}
+        subtitle={photoViewer?.subtitle}
+        onClose={() => setPhotoViewer(null)}
+      />
     </div>
   );
 };

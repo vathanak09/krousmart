@@ -74,6 +74,7 @@ import {
 import { Calendar, Lock } from 'lucide-react';
 import { normalizeLoginPin } from '../utils/authMatch';
 import { StudentImportConflictModal } from './StudentImportConflictModal';
+import { PhotoViewerModal } from './ui/PhotoViewerModal';
 import { AppSelect } from './ui/SystemControls';
 
 interface SettingsViewProps {
@@ -177,6 +178,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [subTab, setSubTab] = useState<SettingSubTab>(
     initialSubTabRequest?.tab || (isAdmin ? 'teachers' : 'my_classes')
   );
+  const [photoViewer, setPhotoViewer] = useState<{ src: string; title: string; subtitle?: string } | null>(null);
   useEffect(() => {
     if (!initialSubTabRequest) return;
     setSubTab(initialSubTabRequest.tab);
@@ -390,11 +392,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3 flex flex-col sm:flex-row sm:items-center gap-3">
       <div className="relative h-16 w-16 shrink-0 rounded-2xl overflow-hidden border border-slate-200 bg-white flex items-center justify-center shadow-2xs">
         {photoUrl ? (
-          <img
-            src={photoUrl}
-            alt={fullName || 'រូបភាពគ្រូបង្រៀន'}
-            className="h-full w-full object-cover"
-          />
+          <button
+            type="button"
+            onClick={() =>
+              setPhotoViewer({
+                src: photoUrl,
+                title: fullName || 'រូបភាពគ្រូបង្រៀន',
+                subtitle: 'គ្រូបង្រៀន',
+              })
+            }
+            title="ចុចដើម្បីមើលរូបភាពធំ"
+            className="h-full w-full cursor-zoom-in"
+          >
+            <img
+              src={photoUrl}
+              alt={fullName || 'រូបភាពគ្រូបង្រៀន'}
+              className="h-full w-full object-cover"
+            />
+          </button>
         ) : (
           <div className="flex flex-col items-center justify-center text-slate-400">
             <Camera className="h-5 w-5" />
@@ -1794,11 +1809,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-start gap-2.5 min-w-0">
                       {tch.photoUrl ? (
-                        <img
-                          src={tch.photoUrl}
-                          alt={tch.fullName}
-                          className="h-11 w-11 rounded-2xl object-cover border border-slate-200 shrink-0"
-                        />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPhotoViewer({
+                              src: tch.photoUrl!,
+                              title: tch.fullName,
+                              subtitle: tch.teachingSubjects || 'គ្រូបង្រៀន',
+                            });
+                          }}
+                          title="ចុចដើម្បីមើលរូបភាពធំ"
+                          className="h-11 w-11 rounded-2xl overflow-hidden border border-slate-200 shrink-0 hover:ring-2 hover:ring-indigo-400 transition cursor-zoom-in"
+                        >
+                          <img
+                            src={tch.photoUrl}
+                            alt={tch.fullName}
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
                       ) : (
                         <div className="h-11 w-11 rounded-2xl bg-indigo-100 text-indigo-800 flex items-center justify-center text-sm font-extrabold shrink-0">
                           {(tch.fullName || 'គ').trim().charAt(0)}
@@ -3573,6 +3602,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           setPendingStudentImport(null);
           triggerToast(summaryText);
         }}
+      />
+
+      <PhotoViewerModal
+        open={Boolean(photoViewer)}
+        src={photoViewer?.src || ''}
+        title={photoViewer?.title}
+        subtitle={photoViewer?.subtitle}
+        onClose={() => setPhotoViewer(null)}
       />
     </div>
   );

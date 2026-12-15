@@ -62,6 +62,7 @@ import { processAndUploadImage } from '../utils/imageHelper';
 import { OfficialSchoolHeader } from './OfficialSchoolHeader';
 import { StudentAccessCardsPanel } from './StudentAccessCardsPanel';
 import { CambodiaAddressSelector } from './ui/CambodiaAddressSelector';
+import { PhotoViewerModal } from './ui/PhotoViewerModal';
 import { AppCombobox, AppDatePicker, AppSelect } from './ui/SystemControls';
 
 interface StudentsViewProps {
@@ -128,6 +129,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
   const [showProfileGuardian, setShowProfileGuardian] = useState<boolean>(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [photoViewer, setPhotoViewer] = useState<{ src: string; title: string; subtitle?: string } | null>(null);
 
   // Behavior log inline form inside viewingStudent modal
   const [behForm, setBehForm] = useState<{
@@ -857,11 +859,25 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     }`}
                   >
                     <div className="flex items-start gap-3">
-                      <img
-                        src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, idx)}
-                        alt={stu.fullNameKh}
-                        className="h-14 w-14 rounded-2xl object-cover border border-slate-100 shadow-xs shrink-0"
-                      />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPhotoViewer({
+                            src: resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, idx),
+                            title: stu.fullNameKh,
+                            subtitle: `ថ្នាក់ ${stuClassName} • អត្តលេខ ${stu.studentCode || '—'}`,
+                          });
+                        }}
+                        title="ចុចដើម្បីមើលរូបភាពធំ"
+                        className="h-14 w-14 rounded-2xl overflow-hidden border border-slate-100 shadow-xs shrink-0 hover:ring-2 hover:ring-indigo-400 transition cursor-zoom-in"
+                      >
+                        <img
+                          src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, idx)}
+                          alt={stu.fullNameKh}
+                          className="h-full w-full object-cover"
+                        />
+                      </button>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1">
                           <div className="flex items-center gap-1.5 min-w-0">
@@ -983,11 +999,25 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           </td>
                           <td className="p-2.5">
                             <div className="flex items-center gap-2 min-w-0">
-                              <img
-                                src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, idx)}
-                                alt={stu.fullNameKh}
-                                className="h-7 w-7 rounded-lg object-cover border border-slate-200 shrink-0"
-                              />
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPhotoViewer({
+                                    src: resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, idx),
+                                    title: stu.fullNameKh,
+                                    subtitle: `ថ្នាក់ ${clsName} • អត្តលេខ ${stu.studentCode || '—'}`,
+                                  });
+                                }}
+                                title="ចុចដើម្បីមើលរូបភាពធំ"
+                                className="h-7 w-7 rounded-lg overflow-hidden border border-slate-200 shrink-0 hover:ring-2 hover:ring-indigo-400 transition cursor-zoom-in"
+                              >
+                                <img
+                                  src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, idx)}
+                                  alt={stu.fullNameKh}
+                                  className="h-full w-full object-cover"
+                                />
+                              </button>
                               <div className="min-w-0">
                                 <p className="font-extrabold text-slate-900 truncate">
                                   {stu.fullNameKh}
@@ -1229,11 +1259,24 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           <div className="ks-modal-sheet max-w-xl rounded-t-3xl sm:rounded-3xl bg-white p-4 sm:p-5 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div className="flex items-center gap-3">
-                <img
-                  src={resolveStudentAvatarUrl(viewingStudent.photoUrl, viewingStudent.fullNameKh, viewingStudent.gender)}
-                  alt={viewingStudent.fullNameKh}
-                  className="h-16 w-16 rounded-2xl object-cover border border-slate-200"
-                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPhotoViewer({
+                      src: resolveStudentAvatarUrl(viewingStudent.photoUrl, viewingStudent.fullNameKh, viewingStudent.gender),
+                      title: viewingStudent.fullNameKh,
+                      subtitle: `ថ្នាក់ ${classMap.get(viewingStudent.classId)?.name || ''} • អត្តលេខ ${viewingStudent.studentCode || '—'}`,
+                    })
+                  }
+                  title="ចុចដើម្បីមើលរូបភាពធំ"
+                  className="h-16 w-16 rounded-2xl overflow-hidden border border-slate-200 shrink-0 hover:ring-2 hover:ring-indigo-400 transition cursor-zoom-in"
+                >
+                  <img
+                    src={resolveStudentAvatarUrl(viewingStudent.photoUrl, viewingStudent.fullNameKh, viewingStudent.gender)}
+                    alt={viewingStudent.fullNameKh}
+                    className="h-full w-full object-cover"
+                  />
+                </button>
                 <div>
                   <h2 className="text-base font-extrabold text-slate-900">
                     {viewingStudent.fullNameKh}
@@ -1592,15 +1635,32 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-4">
               {/* Photo Upload / Camera */}
               <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-slate-50 p-3">
-                <img
-                  src={resolveStudentAvatarUrl(
-                    editingStudent.photoUrl,
-                    editingStudent.fullNameKh || 'ស',
-                    editingStudent.gender
-                  )}
-                  alt="preview"
-                  className="h-14 w-14 rounded-2xl object-cover border border-slate-200 shrink-0"
-                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPhotoViewer({
+                      src: resolveStudentAvatarUrl(
+                        editingStudent.photoUrl,
+                        editingStudent.fullNameKh || 'ស',
+                        editingStudent.gender
+                      ),
+                      title: editingStudent.fullNameKh || 'រូបភាពសិស្ស',
+                      subtitle: `អត្តលេខ ${editingStudent.studentCode || '—'}`,
+                    })
+                  }
+                  title="ចុចដើម្បីមើលរូបភាពធំ"
+                  className="h-14 w-14 rounded-2xl overflow-hidden border border-slate-200 shrink-0 hover:ring-2 hover:ring-indigo-400 transition cursor-zoom-in"
+                >
+                  <img
+                    src={resolveStudentAvatarUrl(
+                      editingStudent.photoUrl,
+                      editingStudent.fullNameKh || 'ស',
+                      editingStudent.gender
+                    )}
+                    alt="preview"
+                    className="h-full w-full object-cover"
+                  />
+                </button>
                 <div className="flex flex-wrap gap-2">
                   <input
                     ref={photoInputRef}
@@ -2237,6 +2297,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           setPendingImport(null);
           setImportFeedback(summaryText);
         }}
+      />
+
+      <PhotoViewerModal
+        open={Boolean(photoViewer)}
+        src={photoViewer?.src || ''}
+        title={photoViewer?.title}
+        subtitle={photoViewer?.subtitle}
+        onClose={() => setPhotoViewer(null)}
       />
     </div>
   );

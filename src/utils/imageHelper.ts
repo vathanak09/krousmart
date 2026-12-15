@@ -351,7 +351,13 @@ async function uploadPairViaSupabaseStorage(params: {
  */
 export async function processAndUploadImage(
   fileOrDataUrl: File | string,
-  options: { squareCrop?: boolean; maxSize?: number; quality?: number } = {
+  options: {
+    squareCrop?: boolean;
+    maxSize?: number;
+    quality?: number;
+    /** User-positioned 256x256 thumbnail from AvatarCropModal (original photo stays intact/full-res!) */
+    customThumbDataUrl?: string;
+  } = {
     squareCrop: true,
     maxSize: THUMB_SIZE,
     quality: THUMB_QUALITY,
@@ -366,13 +372,13 @@ export async function processAndUploadImage(
       originalMime = compressed.mime;
     }
   }
-  const sourceDataUrl =
-    typeof fileOrDataUrl === 'string' ? fileOrDataUrl : await blobToDataUrl(originalBlob);
-  const thumbDataUrl = await createSquareThumbnailDataUrl(
-    sourceDataUrl,
-    options.maxSize ?? THUMB_SIZE,
-    options.quality ?? THUMB_QUALITY
-  );
+  const thumbDataUrl = options.customThumbDataUrl
+    ? options.customThumbDataUrl
+    : await createSquareThumbnailDataUrl(
+        typeof fileOrDataUrl === 'string' ? fileOrDataUrl : await blobToDataUrl(originalBlob),
+        options.maxSize ?? THUMB_SIZE,
+        options.quality ?? THUMB_QUALITY
+      );
 
   const filename =
     typeof fileOrDataUrl === 'string' ? 'camera-photo.jpg' : fileOrDataUrl.name || 'photo.jpg';

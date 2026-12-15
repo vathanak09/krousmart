@@ -74,6 +74,7 @@ import {
 import { Calendar, Lock } from 'lucide-react';
 import { normalizeLoginPin } from '../utils/authMatch';
 import { StudentImportConflictModal } from './StudentImportConflictModal';
+import { AvatarCropModal } from './ui/AvatarCropModal';
 import { PhotoViewerModal } from './ui/PhotoViewerModal';
 import { AppSelect } from './ui/SystemControls';
 
@@ -301,6 +302,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [editingTeacher, setEditingTeacher] = useState<TeacherAccount | null>(null);
   const [teacherPhotoUploading, setTeacherPhotoUploading] = useState(false);
+  const [teacherCropPending, setTeacherCropPending] = useState<{
+    file: File;
+    title: string;
+    onUrl: (url: string) => void;
+  } | null>(null);
   const [pendingStudentImport, setPendingStudentImport] = useState<AnalyzedStudentImport | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const bulkStudentImportRef = useRef<HTMLInputElement>(null);
@@ -369,18 +375,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return null;
   };
 
-  const applyTeacherPhotoFile = async (file: File, onUrl: (url: string) => void) => {
-    setTeacherPhotoUploading(true);
-    try {
-      const url = await processAndUploadImage(file);
-      onUrl(url);
-      triggerToast('បានផ្ទុករូបភាពគ្រូបង្រៀនរួចរាល់!');
-    } catch (err) {
-      console.error('Teacher photo upload error:', err);
-      triggerToast('មិនអាចផ្ទុករូបភាពបានទេ សូមសាកល្បងម្ដងទៀត');
-    } finally {
-      setTeacherPhotoUploading(false);
-    }
+  const applyTeacherPhotoFile = (file: File, onUrl: (url: string) => void, title?: string) => {
+    setTeacherCropPending({
+      file,
+      title: title || 'កាត់រូបភាពគ្រូបង្រៀន',
+      onUrl,
+    });
   };
 
   const renderTeacherPhotoEditor = (
@@ -438,7 +438,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onChange={(e) => {
               const f = e.target.files?.[0];
               e.target.value = '';
-              if (f) void applyTeacherPhotoFile(f, onUrl);
+              if (f) applyTeacherPhotoFile(f, onUrl, fullName || 'កាត់រូបភាពគ្រូបង្រៀន');
             }}
           />
           {photoUrl && (
@@ -458,7 +458,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             if (img) {
               e.preventDefault();
               e.stopPropagation();
-              void applyTeacherPhotoFile(img, onUrl);
+              applyTeacherPhotoFile(img, onUrl, fullName || 'កាត់រូបភាពគ្រូបង្រៀន');
             }
           }}
           className="rounded-xl border border-dashed border-indigo-300 bg-white px-2.5 py-1.5 text-[11px] text-indigo-800 focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -3610,6 +3610,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         title={photoViewer?.title}
         subtitle={photoViewer?.subtitle}
         onClose={() => setPhotoViewer(null)}
+      />
+
+      <AvatarCropModal
+        open={Boolean(teacherCropPending)}
+        source={teacherCropPending?.file || null}
+        title={teacherCropPending?.title}
+        saving={teacherPhotoUploading}
+        onCancel={() => {
+          if (!teacherPhotoUploading) setTeacherCropPending(null);
+        }}
+        onConfirm={async (croppedThumbDataUrl) => {
+          if (!teacherCropPending) return;
+          setTeacherPhotoUploading(true);
+          try {
+            const url = await processAndUploadImage(teacherCropPending.file, {
+              customThumbDataUrl: croppedThumbDataUrl,
+            });
+            teacherCropPending.onUrl(url);
+            setTeacherCropPending(null);
+            triggerToast('បានផ្ទុករូបភាពគ្រូបង្រៀនរួចរាល់!');
+          } catch (err) {
+            console.error('Teacher photo upload error:', err);
+            triggerToast('មិនអាចផ្ទុករូបភាពបានទេ សូមសាកល្បងម្ដងទៀត');
+          } finally {
+            setTeacherPhotoUploading(false);
+          }
+        }}
       />
     </div>
   );

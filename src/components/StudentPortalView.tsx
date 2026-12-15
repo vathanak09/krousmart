@@ -28,6 +28,7 @@ import {
   TIMETABLE_PERIOD_ROWS,
 } from '../utils/constants';
 import { processAndUploadImage } from '../utils/imageHelper';
+import { AvatarCropModal } from './ui/AvatarCropModal';
 import { CambodiaAddressSelector } from './ui/CambodiaAddressSelector';
 import { PhotoViewerModal } from './ui/PhotoViewerModal';
 import { AppCombobox, AppDatePicker, AppSelect } from './ui/SystemControls';
@@ -86,6 +87,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     )
   );
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [cropPending, setCropPending] = useState<File | string | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
   const [photoViewer, setPhotoViewer] = useState<{ src: string; title: string; subtitle?: string } | null>(null);
@@ -197,43 +199,32 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     }
   };
 
-  const captureCameraFrame = async () => {
+  const captureCameraFrame = () => {
     const video = videoRef.current;
     if (!video) return;
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 320;
-    canvas.height = video.videoHeight || 320;
+    canvas.width = video.videoWidth || 480;
+    canvas.height = video.videoHeight || 480;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
     stopCamera();
-    setUploadingPhoto(true);
-    try {
-      const url = await processAndUploadImage(dataUrl);
-      setForm((prev) => (prev ? { ...prev, photoUrl: url } : prev));
-    } finally {
-      setUploadingPhoto(false);
-    }
+    setCropPending(dataUrl);
   };
 
-  const handlePhotoFile = async (file: File) => {
-    setUploadingPhoto(true);
-    try {
-      const url = await processAndUploadImage(file);
-      setForm((prev) => (prev ? { ...prev, photoUrl: url } : prev));
-    } finally {
-      setUploadingPhoto(false);
-    }
+  const handlePhotoFile = (file: File) => {
+    setCropPending(file);
   };
 
-  const handlePaste = async (e: React.ClipboardEvent) => {
+  const handlePaste = (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items || [];
     for (const item of Array.from(items)) {
       if (item.type.startsWith('image/')) {
         const f = item.getAsFile();
         if (f) {
-          await handlePhotoFile(f);
+          e.preventDefault();
+          handlePhotoFile(f);
           break;
         }
       }
@@ -498,7 +489,8 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                     accept="image/*"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
-                      if (f) void handlePhotoFile(f);
+                      e.target.value = '';
+                      if (f) handlePhotoFile(f);
                     }}
                     className="hidden"
                   />
@@ -1193,6 +1185,29 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         title={photoViewer?.title}
         subtitle={photoViewer?.subtitle}
         onClose={() => setPhotoViewer(null)}
+      />
+
+      <AvatarCropModal
+        open={Boolean(cropPending)}
+        source={cropPending}
+        title={form.fullNameKh || 'កាត់រូបភាពសិស្ស'}
+        saving={uploadingPhoto}
+        onCancel={() => {
+          if (!uploadingPhoto) setCropPending(null);
+        }}
+        onConfirm={async (croppedThumbDataUrl) => {
+          if (!cropPending) return;
+          setUploadingPhoto(true);
+          try {
+            const url = await processAndUploadImage(cropPending, {
+              customThumbDataUrl: croppedThumbDataUrl,
+            });
+            setForm((prev) => (prev ? { ...prev, photoUrl: url } : prev));
+            setCropPending(null);
+          } finally {
+            setUploadingPhoto(false);
+          }
+        }}
       />
     </div>
   );

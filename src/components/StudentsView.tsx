@@ -61,6 +61,7 @@ import { calculatePeriodResults } from '../utils/grading';
 import { processAndUploadImage } from '../utils/imageHelper';
 import { OfficialSchoolHeader } from './OfficialSchoolHeader';
 import { StudentAccessCardsPanel } from './StudentAccessCardsPanel';
+import { AvatarCropModal } from './ui/AvatarCropModal';
 import { CambodiaAddressSelector } from './ui/CambodiaAddressSelector';
 import { PhotoViewerModal } from './ui/PhotoViewerModal';
 import { AppCombobox, AppDatePicker, AppSelect } from './ui/SystemControls';
@@ -129,6 +130,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
   const [showProfileGuardian, setShowProfileGuardian] = useState<boolean>(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [cropPending, setCropPending] = useState<{ source: File | string; title: string } | null>(null);
   const [photoViewer, setPhotoViewer] = useState<{ src: string; title: string; subtitle?: string } | null>(null);
 
   // Behavior log inline form inside viewingStudent modal
@@ -382,35 +384,32 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     }
   };
 
-  const captureCameraFrame = async () => {
+  const captureCameraFrame = () => {
     if (!videoRef.current || !editingStudent) return;
     const video = videoRef.current;
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 400;
-    canvas.height = video.videoHeight || 400;
+    canvas.width = video.videoWidth || 480;
+    canvas.height = video.videoHeight || 480;
     const ctx = canvas.getContext('2d');
     if (ctx) {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const rawUrl = canvas.toDataURL('image/jpeg', 0.9);
-      setUploadingPhoto(true);
-      const uploadedUrl = await processAndUploadImage(rawUrl);
-      setEditingStudent({ ...editingStudent, photoUrl: uploadedUrl });
-      setUploadingPhoto(false);
+      const rawUrl = canvas.toDataURL('image/jpeg', 0.92);
+      setCropPending({
+        source: rawUrl,
+        title: editingStudent.fullNameKh || 'កាត់រូបភាពសិស្ស',
+      });
     }
     stopCamera();
   };
 
-  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !editingStudent) return;
-    setUploadingPhoto(true);
-    try {
-      const uploadedUrl = await processAndUploadImage(file);
-      setEditingStudent({ ...editingStudent, photoUrl: uploadedUrl });
-    } finally {
-      setUploadingPhoto(false);
-      e.target.value = '';
-    }
+    setCropPending({
+      source: file,
+      title: editingStudent.fullNameKh || 'កាត់រូបភាពសិស្ស',
+    });
   };
 
   const handleSaveStudentSubmit = (e: React.FormEvent) => {
@@ -2305,6 +2304,29 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         title={photoViewer?.title}
         subtitle={photoViewer?.subtitle}
         onClose={() => setPhotoViewer(null)}
+      />
+
+      <AvatarCropModal
+        open={Boolean(cropPending)}
+        source={cropPending?.source || null}
+        title={cropPending?.title}
+        saving={uploadingPhoto}
+        onCancel={() => {
+          if (!uploadingPhoto) setCropPending(null);
+        }}
+        onConfirm={async (croppedThumbDataUrl) => {
+          if (!cropPending) return;
+          setUploadingPhoto(true);
+          try {
+            const uploadedUrl = await processAndUploadImage(cropPending.source, {
+              customThumbDataUrl: croppedThumbDataUrl,
+            });
+            setEditingStudent((prev) => (prev ? { ...prev, photoUrl: uploadedUrl } : prev));
+            setCropPending(null);
+          } finally {
+            setUploadingPhoto(false);
+          }
+        }}
       />
     </div>
   );

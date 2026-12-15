@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-export type StaffRole = 'teacher' | 'class_leader';
+export type StaffRole = 'teacher' | 'class_leader' | 'student' | 'guest';
 
 export interface StaffTokenPayload {
   role: StaffRole;
   ownerTeacherId: string;
   accountId: string;
+  classId?: string;
   displayName: string;
   leaderPosition?: string;
   pinHash: string;
@@ -18,6 +19,7 @@ export interface StaffPublicSession {
   role: StaffRole;
   ownerTeacherId: string;
   accountId: string;
+  classId?: string;
   displayName: string;
   leaderPosition?: string;
   homeroomClassId?: string;
@@ -160,7 +162,14 @@ export function verifyStaffToken(token: string): StaffTokenPayload | null {
     if (!parsed?.ownerTeacherId || !parsed?.accountId || !parsed?.role || !parsed?.pinHash) {
       return null;
     }
-    if (parsed.role !== 'teacher' && parsed.role !== 'class_leader') return null;
+    if (
+      parsed.role !== 'teacher' &&
+      parsed.role !== 'class_leader' &&
+      parsed.role !== 'student' &&
+      parsed.role !== 'guest'
+    ) {
+      return null;
+    }
     if (typeof parsed.exp !== 'number' || parsed.exp < Math.floor(Date.now() / 1000)) {
       return null;
     }
@@ -337,36 +346,102 @@ export async function verifyLiveStaffSession(
     };
   }
 
-  // Class leader
-  const { data: accRow, error } = await supabase
-    .from('class_access_accounts')
-    .select('*')
-    .eq('teacher_id', payload.ownerTeacherId)
-    .eq('id', payload.accountId)
-    .maybeSingle();
-  if (error || !accRow) return null;
-  const row = accRow as Record<string, unknown>;
-  if (row.active === false) return null;
-  const livePin = normalizePin(row.pin_code);
-  if (!livePin || !timingSafeStringEqual(sha256Hex(livePin), payload.pinHash)) return null;
+  if (payload.role === 'class_leader') {
+    const { data: accRow, error } = await supabase
+      .from('class_access_accounts')
+      .select('*')
+      .eq('teacher_id', payload.ownerTeacherId)
+      .eq('id', payload.accountId)
+      .maybeSingle();
+    if (error || !accRow) return null;
+    const row = accRow as Record<string, unknown>;
+    if (row.active === false) return null;
+    const livePin = normalizePin(row.pin_code);
+    if (!livePin || !timingSafeStringEqual(sha256Hex(livePin), payload.pinHash)) return null;
 
-  const classId = String(row.class_id || '');
-  if (!classId) return null;
+    const classId = String(row.class_id || '');
+    if (!classId) return null;
+
+    return {
+      payload,
+      supabase,
+      activeYearId,
+      homeroomClassId: '',
+      allowedClassIds: new Set([classId]),
+      session: {
+        role: 'class_leader',
+        ownerTeacherId: payload.ownerTeacherId,
+        accountId: String(row.id),
+        classId,
+        displayName: String(row.display_name || payload.displayName),
+        leaderPosition: String(row.leader_position || payload.leaderPosition || 'ប្រធានថ្នាក់'),
+        teachingClassIds: [],
+        assignedClassIds: [classId],
+        schoolName,
+      },
+    };
+  }
+
+  if (payload.role === 'student') {
+    const classId = String(payload.classId || '');
+    if (!classId) return null;
+    const { data: stuRow, error } = await supabase
+      .from('students')
+      .select('id, class_id, full_name_kh, status, login_pin')
+      .eq('teacher_id', payload.ownerTeacherId)
+      .eq('id', payload.accountId)
+      .eq('class_id', classId)
+      .maybeSingle();
+    if (error || !stuRow) return null;
+    const row = stuRow as Record<string, unknown>;
+    if (String(row.status || 'កំពុងសិក្សា') !== 'កំពុងសិក្សា') return null;
+    const livePin = normalizePin(row.login_pin);
+    if (!livePin || !timingSafeStringEqual(sha256Hex(livePin), payload.pinHash)) return null;
+
+    return {
+      payload,
+      supabase,
+      activeYearId,
+      homeroomClassId: '',
+      allowedClassIds: new Set([classId]),
+      session: {
+        role: 'student',
+        ownerTeacherId: payload.ownerTeacherId,
+        accountId: String(row.id),
+        classId,
+        displayName: String(row.full_name_kh || payload.displayName),
+        teachingClassIds: [],
+        assignedClassIds: [classId],
+        schoolName,
+      },
+    };
+  }
+
+  // Guest (read-only per selected class, no PIN required)
+  const guestClassId = String(payload.classId || payload.accountId || '');
+  if (!guestClassId || !validClassIds.has(guestClassId)) return null;
+  const { data: clsRow, error: clsErr } = await supabase
+    .from('classrooms')
+    .select('id, name')
+    .eq('teacher_id', payload.ownerTeacherId)
+    .eq('id', guestClassId)
+    .maybeSingle();
+  if (clsErr || !clsRow) return null;
 
   return {
     payload,
     supabase,
     activeYearId,
     homeroomClassId: '',
-    allowedClassIds: new Set([classId]),
+    allowedClassIds: new Set([guestClassId]),
     session: {
-      role: 'class_leader',
+      role: 'guest',
       ownerTeacherId: payload.ownerTeacherId,
-      accountId: String(row.id),
-      displayName: String(row.display_name || payload.displayName),
-      leaderPosition: String(row.leader_position || payload.leaderPosition || 'ប្រធានថ្នាក់'),
+      accountId: `guest_${guestClassId}`,
+      classId: guestClassId,
+      displayName: `ភ្ញៀវ • ${String((clsRow as Record<string, unknown>).name || '')}`,
       teachingClassIds: [],
-      assignedClassIds: [classId],
+      assignedClassIds: [guestClassId],
       schoolName,
     },
   };

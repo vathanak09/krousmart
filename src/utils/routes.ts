@@ -24,7 +24,7 @@ export const PROTECTED_ROUTES: RouteDef[] = [
     path: '/dashboard',
     tab: 'dashboard',
     titleKh: 'ទំព័រដើម',
-    allowedRoles: ['admin', 'teacher', 'class_leader'],
+    allowedRoles: ['admin', 'teacher', 'class_leader', 'student', 'guest'],
   },
   {
     path: '/attendance',

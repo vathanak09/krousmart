@@ -3,6 +3,7 @@ import {
   Camera,
   CheckCircle2,
   Copy,
+  CreditCard,
   Download,
   Edit3,
   Eye,
@@ -59,6 +60,7 @@ import { StudentImportConflictModal } from './StudentImportConflictModal';
 import { calculatePeriodResults } from '../utils/grading';
 import { processAndUploadImage } from '../utils/imageHelper';
 import { OfficialSchoolHeader } from './OfficialSchoolHeader';
+import { StudentAccessCardsPanel } from './StudentAccessCardsPanel';
 import { CambodiaAddressSelector } from './ui/CambodiaAddressSelector';
 import { AppCombobox, AppDatePicker, AppSelect } from './ui/SystemControls';
 
@@ -77,6 +79,7 @@ interface StudentsViewProps {
   onUpdateClassroom: (classroom: Classroom) => void;
   onSaveBehaviorLog: (log: BehaviorLog) => void;
   onDeleteBehaviorLog: (logId: string) => void;
+  onBulkUpdateStudentPins?: (updates: Array<{ studentId: string; loginPin: string }>) => void;
 }
 
 const ROLES: StudentRole[] = [
@@ -99,13 +102,17 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   onUpdateClassroom,
   onSaveBehaviorLog,
   onDeleteBehaviorLog,
+  onBulkUpdateStudentPins,
 }) => {
   const isAdmin = session.role === 'admin';
   const isTeacher = session.role === 'teacher';
   const isHomeroom = isAdmin || isTeacher;
   const isPresident = session.role === 'class_leader';
+  const teacherHomeroomId = isTeacher
+    ? db.teachers.find((t) => t.id === session.accountId)?.homeroomClassId || ''
+    : '';
 
-  const [subTab, setSubTab] = useState<'directory' | 'seating'>('directory');
+  const [subTab, setSubTab] = useState<'directory' | 'seating' | 'cards'>('directory');
   const [displayMode, setDisplayMode] = useState<'cards' | 'table'>(() =>
     typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'table' : 'cards'
   );
@@ -660,6 +667,17 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             >
               <Grid className="h-3.5 w-3.5" /> ប្លង់តុ
             </button>
+            {onBulkUpdateStudentPins &&
+              (isAdmin || (isTeacher && Boolean(teacherHomeroomId))) && (
+                <button
+                  onClick={() => setSubTab('cards')}
+                  className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                    subTab === 'cards' ? 'bg-emerald-600 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  <CreditCard className="h-3.5 w-3.5" /> កូដ & កាតសិស្ស
+                </button>
+              )}
           </div>
 
           {isHomeroom && subTab === 'directory' && (
@@ -1052,6 +1070,30 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           )}
         </div>
       )}
+
+      {/* ==================== STUDENT ACCESS CARDS SUB-TAB ==================== */}
+      {subTab === 'cards' &&
+        onBulkUpdateStudentPins &&
+        (() => {
+          const cardsClass = isAdmin
+            ? seatingClass || allowedClasses[0]
+            : db.classes.find((c) => c.id === teacherHomeroomId);
+          if (!cardsClass) {
+            return (
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm font-bold text-slate-600">
+                មិនទាន់មានថ្នាក់ទទួលបន្ទុកសម្រាប់បង្កើតកាតសិស្សទេ។
+              </div>
+            );
+          }
+          return (
+            <StudentAccessCardsPanel
+              settings={db.settings}
+              classroom={cardsClass}
+              students={db.students}
+              onBulkUpdatePins={onBulkUpdateStudentPins}
+            />
+          );
+        })()}
 
       {/* ==================== SEATING CHART SUB-TAB ==================== */}
       {subTab === 'seating' && !seatingClass && (

@@ -1,12 +1,14 @@
 export type GradingScaleType = 'scale_50' | 'scale_10' | 'scale_100';
 
 /**
- * 3 User Types for វិទ្យាល័យហ៊ុនសែនសំពៅពូន:
+ * 5 User Types for Krou.Smart:
  * - admin: Full school-wide access + 1-tap "Act as Teacher" without needing login
- * - teacher: Homeroom Teacher manages their own class(es), appoints up to 3 class leaders, imports monthly Excel scores, generates reports
+ * - teacher: Homeroom Teacher manages their own class(es), appoints up to 3 class leaders, generates student login cards, imports monthly Excel scores, generates reports
  * - class_leader: Appointed Class President / Vice President 1 / Vice President 2 (max 3 per class) — takes attendance & records lesson logs
+ * - student: Logs in with class + student code/name + card PIN — edits own profile, views own scores & class timetable
+ * - guest: Selects a class with no PIN — read-only class overview, timetable, and basic student name list
  */
-export type UserRole = 'admin' | 'teacher' | 'class_leader';
+export type UserRole = 'admin' | 'teacher' | 'class_leader' | 'student' | 'guest';
 
 export type LeaderPosition = 'ប្រធានថ្នាក់' | 'អនុប្រធានទី១' | 'អនុប្រធានទី២';
 
@@ -245,6 +247,37 @@ export interface Student {
   healthNotes: string;
   behaviorNotes: string;
   status: StudentStatus;
+  /** Printable login card PIN/code for Student self-service portal */
+  loginPin?: string;
+}
+
+export interface StudentPortalResult {
+  periodId: string;
+  periodLabel: string;
+  scoresBySubject: Record<string, number | null>;
+  subjects: Array<{
+    id: string;
+    name: string;
+    shortName: string;
+    maxScore: number;
+    score: number | null;
+    isSubComponentOf?: string;
+    isForeignLanguage?: boolean;
+  }>;
+  englishBonus: number;
+  totalScore: number;
+  actualTotalScore: number;
+  maxPossibleScore: number;
+  divisor: number;
+  average: number;
+  percentage: number;
+  rank: number | null;
+  totalStudents: number;
+  gradeLetter: 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
+  gradeLabel: string;
+  passed: boolean;
+  comment: string;
+  updatedAt?: string;
 }
 
 export interface BehaviorLog {
@@ -440,6 +473,8 @@ export interface AppDatabase {
   classDailyLogs: ClassDailyLog[];
   priorTranscripts: PriorYearTranscript[];
   homeroomReports: HomeroomNarrativeReport[];
+  /** Runtime-only server-computed results for the logged-in Student (never synced back to Supabase) */
+  studentResults?: StudentPortalResult[];
 }
 
 export type ActiveTab =

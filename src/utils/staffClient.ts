@@ -12,6 +12,7 @@ import {
   HomeroomNarrativeReport,
   PriorYearTranscript,
   Student,
+  StudentPortalResult,
   TeacherAccount,
   TeachingLog,
 } from '../types';
@@ -54,18 +55,37 @@ import {
   teachingLogCoreRow,
 } from './supabaseSync';
 
-export type StaffRole = 'teacher' | 'class_leader';
+export type StaffRole = 'teacher' | 'class_leader' | 'student' | 'guest';
 
 export interface StaffAuthSession {
   role: StaffRole;
   ownerTeacherId: string;
   accountId: string;
+  classId?: string;
   displayName: string;
   leaderPosition?: string;
   homeroomClassId?: string;
   teachingClassIds: string[];
   assignedClassIds: string[];
   schoolName: string;
+}
+
+export interface PublicClassOption {
+  id: string;
+  ownerTeacherId: string;
+  schoolName: string;
+  name: string;
+  gradeLevel: string;
+  academicYear: string;
+  roomNumber: string;
+}
+
+export interface StaffLoginRequest {
+  role: StaffRole;
+  username?: string;
+  pin?: string;
+  classId?: string;
+  ownerTeacherId?: string;
 }
 
 export class StaffApiError extends Error {
@@ -171,16 +191,33 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | n
   }
 }
 
-export async function staffLogin(
-  username: string,
-  pin: string,
-  role?: StaffRole
-): Promise<StaffAuthSession> {
+export async function fetchPublicClasses(): Promise<PublicClassOption[]> {
+  const res = await fetch('/api/staff/classes', {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  const payload = await parseJsonSafe(res);
+  if (!payload) {
+    throw new StaffApiError(
+      'មិនអាចទាញបញ្ជីថ្នាក់រៀនបានទេ (ដំណើរការនៅលើ Vercel ឬ `vercel dev`)។',
+      res.status || 503
+    );
+  }
+  if (!res.ok || !payload.ok || !Array.isArray(payload.classes)) {
+    throw new StaffApiError(
+      String(payload.error || 'មិនអាចទាញបញ្ជីថ្នាក់រៀនបានទេ។'),
+      res.status || 500
+    );
+  }
+  return payload.classes as PublicClassOption[];
+}
+
+export async function staffLogin(req: StaffLoginRequest): Promise<StaffAuthSession> {
   const res = await fetch('/api/staff/login', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, pin, role }),
+    body: JSON.stringify(req),
   });
 
   const payload = await parseJsonSafe(res);
@@ -412,6 +449,9 @@ export async function fetchStaffDatabase(
     classDailyLogs,
     priorTranscripts,
     homeroomReports,
+    studentResults: Array.isArray(payload.studentResults)
+      ? (payload.studentResults as StudentPortalResult[])
+      : undefined,
   };
 
   const loadedTables = Array.isArray(payload.loadedTables)
@@ -583,6 +623,93 @@ export async function syncStaffDatabaseToCloud(
   const homeroomStudentIds = new Set(
     slices.validStudents.filter((s) => s.classId === homeroomId).map((s) => s.id)
   );
+
+  // Guest is strictly read-only — never send writes
+  if (session.role === 'guest') {
+    const prevMeta = staffMetaByKey.get(snapshotKey);
+    return {
+      wroteAnything: false,
+      cloudUpdatedAt: prevMeta?.cloudUpdatedAt || '',
+      loadedTables: Array.from(loadedSet),
+    };
+  }
+
+  // Student can ONLY update their own profile fields via `selfStudent`
+  if (session.role === 'student') {
+    const selfStu = slices.validStudents.find((s) => s.id === session.accountId);
+    const prevSelfSig = selfStu ? prevState?.tables.students?.get(selfStu.id) : undefined;
+    const nextSelfSig = selfStu ? nextState.tables.students?.get(selfStu.id) : undefined;
+    if (!selfStu || (prevSelfSig !== undefined && prevSelfSig === nextSelfSig)) {
+      const prevMeta = staffMetaByKey.get(snapshotKey);
+      return {
+        wroteAnything: false,
+        cloudUpdatedAt: prevMeta?.cloudUpdatedAt || '',
+        loadedTables: Array.from(loadedSet),
+      };
+    }
+
+    const selfStudentPayload: Record<string, unknown> = {
+      id: selfStu.id,
+      full_name_en: selfStu.fullNameEn,
+      photo_url: selfStu.photoUrl || '',
+      student_phone: selfStu.studentPhone || '',
+      telegram: selfStu.telegram || '',
+      pob: selfStu.pob || '',
+      pob_province: selfStu.pobProvince || '',
+      pob_district: selfStu.pobDistrict || '',
+      pob_commune: selfStu.pobCommune || '',
+      pob_village: selfStu.pobVillage || '',
+      address: selfStu.address || '',
+      addr_province: selfStu.addrProvince || '',
+      addr_district: selfStu.addrDistrict || '',
+      addr_commune: selfStu.addrCommune || '',
+      addr_village: selfStu.addrVillage || '',
+      father_name: selfStu.fatherName || '',
+      father_job: selfStu.fatherJob || '',
+      father_phone: selfStu.fatherPhone || '',
+      mother_name: selfStu.motherName || '',
+      mother_job: selfStu.motherJob || '',
+      mother_phone: selfStu.motherPhone || '',
+      has_guardian: Boolean(selfStu.hasGuardian),
+      guardian_name: selfStu.guardianName || '',
+      guardian_gender: selfStu.guardianGender || 'ប្រុស',
+      guardian_job: selfStu.guardianJob || '',
+      guardian_phone: selfStu.guardianPhone || '',
+      health_notes: selfStu.healthNotes || '',
+    };
+    if (selfStu.loginPin && selfStu.loginPin.trim().length > 0) {
+      selfStudentPayload.login_pin = selfStu.loginPin.trim();
+    }
+
+    const res = await fetch('/api/staff/data', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ yearId, selfStudent: selfStudentPayload }),
+    });
+    const payload = await parseJsonSafe(res);
+    if (res.status === 401) {
+      throw new StaffApiError('សម័យចូលគណនីបានផុតកំណត់ ឬ PIN ត្រូវបានប្តូរ។ សូមចូលម្ដងទៀត។', 401);
+    }
+    if (!res.ok || !payload?.ok) {
+      throw new StaffApiError(
+        String(payload?.error || 'មិនអាចរក្សាទុកព័ត៌មានផ្ទាល់ខ្លួនបានទេ។'),
+        res.status || 500
+      );
+    }
+    const wroteAnything = Boolean(payload.wroteAnything);
+    const prevMeta = staffMetaByKey.get(snapshotKey);
+    const cloudUpdatedAt = String(payload.cloudUpdatedAt || prevMeta?.cloudUpdatedAt || '');
+    recordStaffSyncedState(session, yearId, db, {
+      loadedTables: loadedSet,
+      cloudUpdatedAt,
+    });
+    return {
+      wroteAnything,
+      cloudUpdatedAt,
+      loadedTables: Array.from(loadedSet),
+    };
+  }
 
   const changes: Record<string, Record<string, unknown>[]> = {};
   const deletes: Record<string, string[]> = {};

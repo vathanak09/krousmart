@@ -5,11 +5,12 @@ import {
   fetchStaffSession,
   StaffAuthSession,
   staffLogin,
+  StaffLoginRequest,
   staffLogout,
   StaffRole,
 } from '../utils/staffClient';
 
-export type { StaffAuthSession, StaffRole };
+export type { StaffAuthSession, StaffLoginRequest, StaffRole };
 
 interface AuthContextValue {
   user: User | null;
@@ -22,11 +23,7 @@ interface AuthContextValue {
   isStaffAuthenticated: boolean;
   canAccessApp: boolean;
   signInWithPassword: (email: string, password: string) => Promise<void>;
-  signInAsStaff: (
-    username: string,
-    pin: string,
-    role?: StaffRole
-  ) => Promise<StaffAuthSession>;
+  signInAsStaff: (req: StaffLoginRequest) => Promise<StaffAuthSession>;
   signUpWithEmail: (
     email: string,
     password: string
@@ -162,12 +159,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await applyVerifiedSession(data.session);
   };
 
-  const signInAsStaff = async (
-    username: string,
-    pin: string,
-    role?: StaffRole
-  ): Promise<StaffAuthSession> => {
-    const nextStaff = await staffLogin(username, pin, role);
+  const signInAsStaff = async (req: StaffLoginRequest): Promise<StaffAuthSession> => {
+    const nextStaff = await staffLogin(req);
     if (supabase && authSession) {
       await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
       setAuthSession(null);

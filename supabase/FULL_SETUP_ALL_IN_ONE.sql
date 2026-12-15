@@ -872,3 +872,10 @@ begin
 end $$;
 
 notify pgrst, 'reload schema';
+
+-- ==================== 016_student_login_pin.sql ====================
+-- Adds optional printable Student Access Card PIN column to public.students
+alter table public.students
+  add column if not exists login_pin text not null default '';
+
+notify pgrst, 'reload schema';

@@ -91,6 +91,8 @@ import {
 import { GradebookAndReportsView } from './components/GradebookAndReportsView';
 import { ReportsHubView, ReportSectionKey } from './components/ReportsHubView';
 import { SettingsSubTabRequest, SettingsView } from './components/SettingsView';
+import { StudentPortalView } from './components/StudentPortalView';
+import { GuestPortalView } from './components/GuestPortalView';
 import { SupabaseCloudModal } from './components/SupabaseCloudModal';
 import { RoleLoginPortal } from './components/RoleLoginPortal';
 import { AcademicYearModal } from './components/AcademicYearModal';
@@ -903,6 +905,11 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
 
     if (db === lastHydratedRef.current) {
+      return;
+    }
+
+    // Guests are strictly read-only — never push writes or queue pending sync
+    if (isStaffMode && staffSession?.role === 'guest') {
       return;
     }
 
@@ -2219,12 +2226,73 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     });
   };
 
+  const handleBulkUpdateStudentPins = (
+    updates: Array<{ studentId: string; loginPin: string }>
+  ) => {
+    if (!guardEditableYear()) return;
+    if (updates.length === 0) return;
+    const pinMap = new Map(updates.map((u) => [u.studentId, u.loginPin]));
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            students: prev.students.map((s) =>
+              pinMap.has(s.id) ? { ...s, loginPin: pinMap.get(s.id) || '' } : s
+            ),
+          }
+        : prev
+    );
+  };
+
   const roleBadgeInfo =
     session.role === 'admin'
       ? { label: 'Admin', cls: 'bg-purple-100 text-purple-900 border-purple-300', icon: <Crown className="h-3.5 w-3.5" /> }
       : session.role === 'class_leader'
       ? { label: session.leaderPosition || 'ប្រធាន/អនុ', cls: 'bg-amber-100 text-amber-900 border-amber-300', icon: <UserCheck className="h-3.5 w-3.5" /> }
+      : session.role === 'student'
+      ? { label: 'សិស្ស', cls: 'bg-emerald-100 text-emerald-900 border-emerald-300', icon: <GraduationCap className="h-3.5 w-3.5" /> }
+      : session.role === 'guest'
+      ? { label: 'ភ្ញៀវ', cls: 'bg-sky-100 text-sky-900 border-sky-300', icon: <ShieldCheck className="h-3.5 w-3.5" /> }
       : { label: 'គ្រូបង្រៀន', cls: 'bg-indigo-100 text-indigo-900 border-indigo-300', icon: <ShieldCheck className="h-3.5 w-3.5" /> };
+
+  // Dedicated Self-Service Portal for Students (own profile + own results + class timetable)
+  if (session.role === 'student') {
+    return (
+      <StudentPortalView
+        db={db}
+        studentId={session.accountId}
+        saveStatus={saveStatus}
+        cloudSyncError={cloudSyncError}
+        onUpdateOwnStudent={(updated) => {
+          setDb((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  students: prev.students.map((s) => (s.id === updated.id ? updated : s)),
+                }
+              : prev
+          );
+        }}
+        onSignOut={async () => {
+          await signOut();
+          onNavigatePath('/login');
+        }}
+      />
+    );
+  }
+
+  // Dedicated Read-Only Portal for Guests (class overview + timetable + basic student name list)
+  if (session.role === 'guest') {
+    return (
+      <GuestPortalView
+        db={db}
+        onSignOut={async () => {
+          await signOut();
+          onNavigatePath('/login');
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen flex bg-slate-50">
@@ -2961,6 +3029,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
                   onSaveBehaviorLog={handleSaveBehaviorLog}
                   onDeleteBehaviorLog={handleDeleteBehaviorLog}
+                  onBulkUpdateStudentPins={handleBulkUpdateStudentPins}
                 />
               )}
 

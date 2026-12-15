@@ -383,6 +383,7 @@ export function mapStudentRow(row: Record<string, unknown>): Student {
     healthNotes: String(row.health_notes || ''),
     behaviorNotes: String(row.behavior_notes || ''),
     status: (row.status || 'កំពុងសិក្សា') as StudentStatus,
+    loginPin: String(row.login_pin || ''),
   };
 }
 
@@ -644,6 +645,7 @@ export function studentCoreRow(userId: string, s: Student) {
     health_notes: s.healthNotes,
     behavior_notes: s.behaviorNotes,
     status: normalizeStudentStatus(s.status),
+    login_pin: s.loginPin || '',
   };
 }
 
@@ -2073,6 +2075,10 @@ export async function syncDatabaseToCloud(
   );
   await upsertItemsWithFallbacks('students', changedStudents, yearId, [
     (s) => ({ ...studentCoreRow(userId, s), updated_at: nowIso }),
+    (s) => {
+      const { login_pin: _lp, ...withoutPin } = studentCoreRow(userId, s);
+      return { ...withoutPin, updated_at: nowIso };
+    },
     (s) => ({
       teacher_id: userId,
       id: s.id,

@@ -9,6 +9,7 @@ import {
   VerifiedStaffContext,
   verifyLiveStaffSession,
 } from '../_lib/staffServer.js';
+import { computeStudentPortalResults } from '../_lib/studentScoreCalc.js';
 
 const CORE_TABLES = [
   'school_academic_years',
@@ -71,7 +72,83 @@ const LEADER_HIDDEN_STUDENT_FIELDS = [
   'health_notes',
   'behavior_notes',
   'other_notes',
+  'login_pin',
 ] as const;
+
+const ALLOWED_SELF_STUDENT_FIELDS = [
+  'full_name_en',
+  'photo_url',
+  'student_phone',
+  'telegram',
+  'pob',
+  'pob_province',
+  'pob_district',
+  'pob_commune',
+  'pob_village',
+  'address',
+  'addr_province',
+  'addr_district',
+  'addr_commune',
+  'addr_village',
+  'father_name',
+  'father_job',
+  'father_phone',
+  'mother_name',
+  'mother_job',
+  'mother_phone',
+  'has_guardian',
+  'guardian_name',
+  'guardian_gender',
+  'guardian_job',
+  'guardian_phone',
+  'health_notes',
+] as const;
+
+function sanitizeProfileForPublicView(row: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!row) return null;
+  return {
+    school_name: row.school_name || '',
+    department_name: row.department_name || '',
+    academic_year: row.academic_year || '',
+    province_or_city: row.province_or_city || '',
+    active_academic_year_id: row.active_academic_year_id || '',
+    typography_settings: row.typography_settings || null,
+    updated_at: row.updated_at || '',
+  };
+}
+
+function sanitizeTeacherForPublicView(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: row.id,
+    full_name: row.full_name || '',
+    teaching_subjects: row.teaching_subjects || '',
+    schedule_code: row.schedule_code || '',
+    homeroom_class_id: row.homeroom_class_id || '',
+    teaching_class_ids: row.teaching_class_ids || [],
+    assigned_class_ids: row.assigned_class_ids || [],
+    year_class_assignments: row.year_class_assignments || {},
+    active: row.active !== false,
+    has_app_account: false,
+    pin_code: '',
+    access_code: '',
+    email: '',
+    phone: '',
+    photo_url: '',
+  };
+}
+
+function sanitizeStudentForGuest(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: row.id,
+    class_id: row.class_id,
+    student_code: row.student_code || '',
+    full_name_kh: row.full_name_kh || '',
+    full_name_en: row.full_name_en || '',
+    gender: row.gender || 'ស្រី',
+    role: row.role || 'សិស្សធម្មតា',
+    status: row.status || 'កំពុងសិក្សា',
+  };
+}
 
 function isMissingYearColErr(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
@@ -239,8 +316,11 @@ export async function GET(request: Request): Promise<Response> {
       );
     }
 
-    // 2. Single-class pull
+    // 2. Single-class pull (not available to guest/student)
     if (url.searchParams.get('scoped') === '1') {
+      if (ctx.payload.role === 'guest' || ctx.payload.role === 'student') {
+        return jsonError('អ្នកគ្មានសិទ្ធិប្រើមុខងារនេះទេ។', 403, { 'Cache-Control': 'no-store' });
+      }
       const classId = (url.searchParams.get('classId') || '').trim();
       if (!classId || !ctx.allowedClassIds.has(classId)) {
         return jsonError('អ្នកគ្មានសិទ្ធិមើលទិន្នន័យថ្នាក់នេះទេ។', 403, {
@@ -276,6 +356,8 @@ export async function GET(request: Request): Promise<Response> {
           students:
             ctx.payload.role === 'class_leader'
               ? studentRows.map(stripStudentForLeader)
+              : ctx.payload.role === 'teacher' && classId !== ctx.homeroomClassId
+              ? studentRows.map((s) => ({ ...s, login_pin: '' }))
               : studentRows,
           scoreSheets: ctx.payload.role === 'class_leader' ? [] : sheetRows,
         },
@@ -283,7 +365,126 @@ export async function GET(request: Request): Promise<Response> {
       );
     }
 
-    // 3. Full or lazy-only fetch
+    // 2b. Dedicated minimal read-only payload for GUEST (overview + timetable + basic student name list)
+    if (ctx.payload.role === 'guest') {
+      const guestClassId = Array.from(ctx.allowedClassIds)[0];
+      if (!guestClassId) {
+        return jsonError('រកមិនឃើញថ្នាក់រៀនទេ។', 404, { 'Cache-Control': 'no-store' });
+      }
+      const [profRes, yearsRes, teachersRes, classRows, studentRows] = await Promise.all([
+        ctx.supabase
+          .from('teacher_profiles')
+          .select('school_name, department_name, academic_year, province_or_city, active_academic_year_id, typography_settings, updated_at')
+          .eq('teacher_id', ownerId)
+          .maybeSingle(),
+        ctx.supabase
+          .from('school_academic_years')
+          .select('*')
+          .eq('teacher_id', ownerId)
+          .order('created_at', { ascending: true }),
+        ctx.supabase
+          .from('school_teacher_accounts')
+          .select('id, full_name, teaching_subjects, schedule_code, homeroom_class_id, teaching_class_ids, assigned_class_ids, year_class_assignments, active')
+          .eq('teacher_id', ownerId),
+        queryScopedYearRows(ctx, 'classrooms', {
+          yearId,
+          classIds: [guestClassId],
+          idFilterCol: 'id',
+        }),
+        queryScopedYearRows(ctx, 'students', {
+          yearId,
+          classIds: [guestClassId],
+          orderCol: 'created_at',
+          ascending: true,
+        }),
+      ]);
+
+      return Response.json(
+        {
+          ok: true,
+          activeAcademicYearId: yearId,
+          profile: sanitizeProfileForPublicView((profRes.data as Record<string, unknown> | null) || null),
+          academicYears: Array.isArray(yearsRes.data) ? yearsRes.data : [],
+          teachers: Array.isArray(teachersRes.data)
+            ? (teachersRes.data as Record<string, unknown>[]).map(sanitizeTeacherForPublicView)
+            : [],
+          classrooms: classRows.map((c) => ({ ...c, notes: '' })),
+          students: studentRows.map(sanitizeStudentForGuest),
+          accessAccounts: [],
+          loadedTables: [...CORE_TABLES, ...OPTIONAL_TABLES],
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    // 2c. Dedicated self-service payload for STUDENT (own profile + class timetable + server-computed own scores)
+    if (ctx.payload.role === 'student') {
+      const stuClassId = String(ctx.payload.classId || Array.from(ctx.allowedClassIds)[0] || '');
+      if (!stuClassId) {
+        return jsonError('រកមិនឃើញថ្នាក់រៀនទេ។', 404, { 'Cache-Control': 'no-store' });
+      }
+      const [profRes, yearsRes, teachersRes, classRows, studentRows, sheetRows] = await Promise.all([
+        ctx.supabase
+          .from('teacher_profiles')
+          .select('school_name, department_name, academic_year, province_or_city, active_academic_year_id, typography_settings, updated_at')
+          .eq('teacher_id', ownerId)
+          .maybeSingle(),
+        ctx.supabase
+          .from('school_academic_years')
+          .select('*')
+          .eq('teacher_id', ownerId)
+          .order('created_at', { ascending: true }),
+        ctx.supabase
+          .from('school_teacher_accounts')
+          .select('id, full_name, teaching_subjects, schedule_code, homeroom_class_id, teaching_class_ids, assigned_class_ids, year_class_assignments, active')
+          .eq('teacher_id', ownerId),
+        queryScopedYearRows(ctx, 'classrooms', {
+          yearId,
+          classIds: [stuClassId],
+          idFilterCol: 'id',
+        }),
+        queryScopedYearRows(ctx, 'students', {
+          yearId,
+          classIds: [stuClassId],
+        }),
+        queryScopedYearRows(ctx, 'class_score_sheets', {
+          yearId,
+          classIds: [stuClassId],
+        }),
+      ]);
+
+      const ownRow = studentRows.find((s) => String(s.id) === ctx.payload.accountId);
+      if (!ownRow) {
+        return jsonError('រកមិនឃើញព័ត៌មានសិស្សទេ។', 404, { 'Cache-Control': 'no-store' });
+      }
+      const activeStudentIds = studentRows
+        .filter((s) => String(s.status || 'កំពុងសិក្សា') === 'កំពុងសិក្សា')
+        .map((s) => String(s.id));
+      const studentResults = classRows[0]
+        ? computeStudentPortalResults(classRows[0], activeStudentIds, sheetRows, ctx.payload.accountId)
+        : [];
+
+      return Response.json(
+        {
+          ok: true,
+          activeAcademicYearId: yearId,
+          profile: sanitizeProfileForPublicView((profRes.data as Record<string, unknown> | null) || null),
+          academicYears: Array.isArray(yearsRes.data) ? yearsRes.data : [],
+          teachers: Array.isArray(teachersRes.data)
+            ? (teachersRes.data as Record<string, unknown>[]).map(sanitizeTeacherForPublicView)
+            : [],
+          classrooms: classRows.map((c) => ({ ...c, notes: '' })),
+          // ONLY return this student's own row, never classmates, and mask login_pin
+          students: [{ ...ownRow, login_pin: '' }],
+          accessAccounts: [],
+          studentResults,
+          loadedTables: [...CORE_TABLES, ...OPTIONAL_TABLES],
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    // 3. Full or lazy-only fetch (teacher & class_leader)
     const rawTables = url.searchParams.get('tables');
     const requestedTables =
       rawTables === null
@@ -365,6 +566,10 @@ export async function GET(request: Request): Promise<Response> {
       students =
         ctx.payload.role === 'class_leader'
           ? studentRows.map(stripStudentForLeader)
+          : ctx.payload.role === 'teacher'
+          ? studentRows.map((s) =>
+              String(s.class_id || '') === ctx.homeroomClassId ? s : { ...s, login_pin: '' }
+            )
           : studentRows;
 
       const rawAccs =
@@ -520,6 +725,7 @@ interface StaffWriteBody {
   changes?: Record<string, Record<string, unknown>[]>;
   deletes?: Record<string, string[]>;
   selfTeacher?: Record<string, unknown>;
+  selfStudent?: Record<string, unknown>;
 }
 
 const ALLOWED_SELF_TEACHER_FIELDS = [
@@ -564,6 +770,13 @@ async function upsertScopedRows(
       .upsert(rowsToWrite, { onConflict: 'teacher_id,id' });
     error = retry.error;
   }
+  if (error && String(error.message || '').toLowerCase().includes('login_pin')) {
+    rowsToWrite = rowsToWrite.map(({ login_pin: _lp, ...rest }) => rest);
+    const retry = await ctx.supabase
+      .from(table)
+      .upsert(rowsToWrite, { onConflict: 'teacher_id,id' });
+    error = retry.error;
+  }
   if (error && isMissingTableErr(error)) return 0;
   if (error) throw new Error(`${table}: ${error.message}`);
   return rows.length;
@@ -603,6 +816,80 @@ export async function POST(request: Request): Promise<Response> {
   };
 
   try {
+    // 0. Block ALL writes for guest (strictly read-only)
+    if (ctx.payload.role === 'guest') {
+      return jsonError('គណនីភ្ញៀវអាចចូលមើលបានតែប៉ុណ្ណោះ (Read-Only)។', 403);
+    }
+
+    // 0b. Student self-profile update only (cannot write/delete any tables)
+    if (ctx.payload.role === 'student') {
+      if (
+        Object.values(changes).some((arr) => Array.isArray(arr) && arr.length > 0) ||
+        Object.values(deletes).some((arr) => Array.isArray(arr) && arr.length > 0) ||
+        body.selfTeacher
+      ) {
+        return jsonError('គណនីសិស្សអាចកែប្រែបានតែព័ត៌មានផ្ទាល់ខ្លួនប៉ុណ្ណោះ។', 403);
+      }
+      if (body.selfStudent && typeof body.selfStudent === 'object') {
+        if (String(body.selfStudent.id || '') !== ctx.payload.accountId) {
+          return jsonError('អ្នកអាចកែប្រែបានតែព័ត៌មានផ្ទាល់ខ្លួនប៉ុណ្ណោះ។', 403);
+        }
+        const stuClassId = String(ctx.payload.classId || Array.from(ctx.allowedClassIds)[0] || '');
+        const updateFields: Record<string, unknown> = { updated_at: nowIso };
+        for (const field of ALLOWED_SELF_STUDENT_FIELDS) {
+          if (field in body.selfStudent && body.selfStudent[field] !== undefined) {
+            updateFields[field] = body.selfStudent[field];
+          }
+        }
+        const incomingPin = normalizePin(body.selfStudent.login_pin);
+        if (incomingPin) {
+          updateFields.login_pin = incomingPin;
+        }
+        let { error } = await ctx.supabase
+          .from('students')
+          .update(updateFields)
+          .eq('teacher_id', ownerId)
+          .eq('id', ctx.payload.accountId)
+          .eq('class_id', stuClassId);
+        if (error && String(error.message || '').toLowerCase().includes('updated_at')) {
+          const { updated_at: _u, ...rest } = updateFields;
+          const retry = await ctx.supabase
+            .from('students')
+            .update(rest)
+            .eq('teacher_id', ownerId)
+            .eq('id', ctx.payload.accountId)
+            .eq('class_id', stuClassId);
+          error = retry.error;
+        }
+        if (error) throw new Error(`students: ${error.message}`);
+        wroteCount += 1;
+
+        if (incomingPin) {
+          const nextToken = signStaffToken({
+            role: 'student',
+            ownerTeacherId: ownerId,
+            accountId: ctx.payload.accountId,
+            classId: stuClassId,
+            displayName: ctx.payload.displayName,
+            pinHash: sha256Hex(incomingPin),
+          });
+          refreshedCookie = buildStaffSessionCookie(request, nextToken);
+        }
+      }
+
+      const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
+      if (refreshedCookie) headers['Set-Cookie'] = refreshedCookie;
+      return Response.json(
+        {
+          ok: true,
+          wroteAnything: wroteCount > 0,
+          cloudUpdatedAt: wroteCount > 0 ? nowIso : undefined,
+          activeAcademicYearId: yearId,
+        },
+        { status: 200, headers }
+      );
+    }
+
     // 1. Validate & apply selfTeacher profile update (teachers only)
     if (body.selfTeacher && typeof body.selfTeacher === 'object') {
       if (ctx.payload.role !== 'teacher') {

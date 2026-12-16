@@ -348,6 +348,93 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   const homeroomClass = currentTeacher?.homeroomClassId
     ? db.classes.find((c) => c.id === currentTeacher.homeroomClassId)
     : undefined;
+  const isReadOnlySummaryRole =
+    session?.role === 'class_leader' || session?.role === 'student' || session?.role === 'guest';
+  if (isReadOnlySummaryRole) {
+    const activeStudents = db.students.filter(
+      (s) => s.classId === activeClass.id && s.status === 'កំពុងសិក្សា'
+    );
+    const maleCnt = activeStudents.filter((s) => s.gender === 'ប្រុស').length;
+    const femaleCnt = activeStudents.length - maleCnt;
+    const attRecs = db.attendanceRecords.filter((r) => r.classId === activeClass.id);
+    const attTotals = attRecs.reduce(
+      (acc, rec) => {
+        Object.values(rec.entries || {}).forEach((e) => {
+          if (e.status === 'present') acc.p += 1;
+          else if (e.status === 'permission') acc.perm += 1;
+          else if (e.status === 'absent') acc.a += 1;
+          else if (e.status === 'late') acc.l += 1;
+        });
+        return acc;
+      },
+      { p: 0, perm: 0, a: 0, l: 0 }
+    );
+    const totalMarks = attTotals.p + attTotals.perm + attTotals.a + attTotals.l;
+    const attRate = totalMarks > 0 ? Math.round(((attTotals.p + attTotals.l) / totalMarks) * 100) : 100;
+    const classSheets = db.scoreSheets.filter((sh) => sh.classId === activeClass.id);
+
+    return (
+      <div className="space-y-4">
+        <div className="rounded-3xl bg-gradient-to-br from-indigo-900 via-blue-800 to-sky-700 p-5 text-white shadow-lg">
+          <p className="text-[11px] font-bold text-sky-200 uppercase tracking-wider">
+            របាយការណ៍សង្ខេបថ្នាក់ (មើលប៉ុណ្ណោះ)
+          </p>
+          <h2 className="mt-1 text-lg font-extrabold">
+            ថ្នាក់ {activeClass.name} — {db.settings.schoolName || 'Krou.Smart'}
+          </h2>
+          <p className="text-xs text-sky-100 mt-0.5">
+            ឆ្នាំសិក្សា {activeClass.academicYear || db.settings.academicYear} • គ្រូបន្ទុកថ្នាក់៖{' '}
+            {activeClass.homeroomTeacher || '—'}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs text-center">
+            <p className="text-[11px] font-bold text-slate-500">សិស្សសរុប</p>
+            <p className="text-2xl font-extrabold text-indigo-900 mt-1">{activeStudents.length}</p>
+          </div>
+          <div className="rounded-2xl border border-sky-200 bg-white p-4 shadow-xs text-center">
+            <p className="text-[11px] font-bold text-sky-700">ប្រុស / ស្រី</p>
+            <p className="text-xl font-extrabold text-sky-900 mt-1">
+              {maleCnt} / <span className="text-pink-600">{femaleCnt}</span>
+            </p>
+          </div>
+          <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-xs text-center">
+            <p className="text-[11px] font-bold text-emerald-700">អត្រាមករៀន</p>
+            <p className="text-2xl font-extrabold text-emerald-700 mt-1">{attRate}%</p>
+          </div>
+          <div className="rounded-2xl border border-amber-200 bg-white p-4 shadow-xs text-center">
+            <p className="text-[11px] font-bold text-amber-700">តារាងពិន្ទុ</p>
+            <p className="text-2xl font-extrabold text-amber-700 mt-1">{classSheets.length}</p>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs text-xs text-slate-600 space-y-1.5">
+          <p className="font-extrabold text-slate-900">សង្ខេបវត្តមានសរុប ({attRecs.length} ដងស្រង់)</p>
+          <div className="flex flex-wrap gap-2 pt-1">
+            <span className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 font-bold text-emerald-800">
+              មករៀន៖ {attTotals.p}
+            </span>
+            <span className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1 font-bold text-amber-800">
+              ច្បាប់ (P)៖ {attTotals.perm}
+            </span>
+            <span className="rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1 font-bold text-rose-700">
+              អត់ច្បាប់ (A)៖ {attTotals.a}
+            </span>
+            <span className="rounded-lg bg-indigo-50 border border-indigo-200 px-2.5 py-1 font-bold text-indigo-700">
+              យឺត (L)៖ {attTotals.l}
+            </span>
+          </div>
+          {session?.role === 'guest' && (
+            <p className="pt-2 text-[11px] text-sky-700 font-semibold">
+              ចង់ពិនិត្យពិន្ទុសិស្ស? សូមចូលទំព័រ «ពិន្ទុ» រួចវាយឈ្មោះ ឬអត្តលេខដើម្បីស្វែងរក។
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const isHomeroomLockedOut =
     session?.role === 'teacher' && (!homeroomClass || activeClass.id !== homeroomClass.id);
 

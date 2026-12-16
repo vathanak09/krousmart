@@ -36,6 +36,7 @@ const CLASS_LEADER_READ_TABLES = new Set([
   'attendance_records',
   'class_daily_logs',
   'teaching_logs',
+  'class_score_sheets',
 ]);
 
 const CLASS_LEADER_WRITE_TABLES = new Set([
@@ -153,6 +154,18 @@ function sanitizeStudentForGuest(row: Record<string, unknown>): Record<string, u
     gender: row.gender || 'ស្រី',
     role: row.role || 'សិស្សធម្មតា',
     status: row.status || 'កំពុងសិក្សា',
+    // Explicitly enabled for Guest view per school admin configuration; keep phones/parents/PINs/notes private
+    photo_url: row.photo_url || '',
+    pob: row.pob || '',
+    pob_province: row.pob_province || '',
+    pob_district: row.pob_district || '',
+    pob_commune: row.pob_commune || '',
+    pob_village: row.pob_village || '',
+    address: row.address || '',
+    addr_province: row.addr_province || '',
+    addr_district: row.addr_district || '',
+    addr_commune: row.addr_commune || '',
+    addr_village: row.addr_village || '',
   };
 }
 
@@ -371,13 +384,23 @@ export async function GET(request: Request): Promise<Response> {
       );
     }
 
-    // 2b. Dedicated minimal read-only payload for GUEST (overview + timetable + basic student name list)
+    // 2b. Scoped read-only payload for GUEST (selected class only; photos, addresses, attendance, timetable, searchable scores; no secrets/phones/parents/notes)
     if (ctx.payload.role === 'guest') {
       const guestClassId = Array.from(ctx.allowedClassIds)[0];
       if (!guestClassId) {
         return jsonError('រកមិនឃើញថ្នាក់រៀនទេ។', 404, { 'Cache-Control': 'no-store' });
       }
-      const [profRes, yearsRes, teachersRes, classRows, studentRows] = await Promise.all([
+      const [
+        profRes,
+        yearsRes,
+        teachersRes,
+        classRows,
+        studentRows,
+        attRows,
+        dailyRows,
+        logRows,
+        sheetRows,
+      ] = await Promise.all([
         ctx.supabase
           .from('teacher_profiles')
           .select('school_name, department_name, academic_year, province_or_city, active_academic_year_id, typography_settings, updated_at')
@@ -403,6 +426,28 @@ export async function GET(request: Request): Promise<Response> {
           orderCol: 'created_at',
           ascending: true,
         }),
+        queryScopedYearRows(ctx, 'attendance_records', {
+          yearId,
+          classIds: [guestClassId],
+          orderCol: 'att_date',
+          ascending: false,
+        }),
+        queryScopedYearRows(ctx, 'class_daily_logs', {
+          yearId,
+          classIds: [guestClassId],
+          orderCol: 'log_date',
+          ascending: false,
+        }),
+        queryScopedYearRows(ctx, 'teaching_logs', {
+          yearId,
+          classIds: [guestClassId],
+          orderCol: 'taught_date',
+          ascending: false,
+        }),
+        queryScopedYearRows(ctx, 'class_score_sheets', {
+          yearId,
+          classIds: [guestClassId],
+        }),
       ]);
 
       return Response.json(
@@ -416,6 +461,10 @@ export async function GET(request: Request): Promise<Response> {
             : [],
           classrooms: classRows.map((c) => ({ ...c, notes: '' })),
           students: studentRows.map(sanitizeStudentForGuest),
+          attendance_records: attRows,
+          class_daily_logs: dailyRows,
+          teaching_logs: logRows,
+          class_score_sheets: sheetRows,
           accessAccounts: [],
           loadedTables: [...CORE_TABLES, ...OPTIONAL_TABLES],
         },
@@ -423,13 +472,23 @@ export async function GET(request: Request): Promise<Response> {
       );
     }
 
-    // 2c. Dedicated self-service payload for STUDENT (own profile + class timetable + server-computed own scores)
+    // 2c. Unified class payload for STUDENT (full own row for self-edit + sanitized classmates + class attendance/timetable/scores read-only)
     if (ctx.payload.role === 'student') {
       const stuClassId = String(ctx.payload.classId || Array.from(ctx.allowedClassIds)[0] || '');
       if (!stuClassId) {
         return jsonError('រកមិនឃើញថ្នាក់រៀនទេ។', 404, { 'Cache-Control': 'no-store' });
       }
-      const [profRes, yearsRes, teachersRes, classRows, studentRows, sheetRows] = await Promise.all([
+      const [
+        profRes,
+        yearsRes,
+        teachersRes,
+        classRows,
+        studentRows,
+        attRows,
+        dailyRows,
+        logRows,
+        sheetRows,
+      ] = await Promise.all([
         ctx.supabase
           .from('teacher_profiles')
           .select('school_name, department_name, academic_year, province_or_city, active_academic_year_id, typography_settings, updated_at')
@@ -452,6 +511,26 @@ export async function GET(request: Request): Promise<Response> {
         queryScopedYearRows(ctx, 'students', {
           yearId,
           classIds: [stuClassId],
+          orderCol: 'created_at',
+          ascending: true,
+        }),
+        queryScopedYearRows(ctx, 'attendance_records', {
+          yearId,
+          classIds: [stuClassId],
+          orderCol: 'att_date',
+          ascending: false,
+        }),
+        queryScopedYearRows(ctx, 'class_daily_logs', {
+          yearId,
+          classIds: [stuClassId],
+          orderCol: 'log_date',
+          ascending: false,
+        }),
+        queryScopedYearRows(ctx, 'teaching_logs', {
+          yearId,
+          classIds: [stuClassId],
+          orderCol: 'taught_date',
+          ascending: false,
         }),
         queryScopedYearRows(ctx, 'class_score_sheets', {
           yearId,
@@ -469,6 +548,11 @@ export async function GET(request: Request): Promise<Response> {
       const studentResults = classRows[0]
         ? computeStudentPortalResults(classRows[0], activeStudentIds, sheetRows, ctx.payload.accountId)
         : [];
+      const scopedStudents = studentRows.map((row) =>
+        String(row.id) === ctx.payload.accountId
+          ? { ...row, login_pin: '' }
+          : stripStudentForLeader(row)
+      );
 
       return Response.json(
         {
@@ -480,8 +564,11 @@ export async function GET(request: Request): Promise<Response> {
             ? (teachersRes.data as Record<string, unknown>[]).map(sanitizeTeacherForPublicView)
             : [],
           classrooms: classRows.map((c) => ({ ...c, notes: '' })),
-          // ONLY return this student's own row, never classmates, and mask login_pin
-          students: [{ ...ownRow, login_pin: '' }],
+          students: scopedStudents,
+          attendance_records: attRows,
+          class_daily_logs: dailyRows,
+          teaching_logs: logRows,
+          class_score_sheets: sheetRows,
           accessAccounts: [],
           studentResults,
           loadedTables: [...CORE_TABLES, ...OPTIONAL_TABLES],

@@ -119,6 +119,9 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
   onOpenReport,
 }) => {
   const isPureAdmin = session.role === 'admin' && !session.impersonatingFromAdmin;
+  const isGuest = session.role === 'guest';
+  const isReadOnlyViewer =
+    session.role === 'class_leader' || session.role === 'student' || isGuest;
   const [subTab, setSubTab] = useState<'monthly_results' | 'summary'>('monthly_results');
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('m_oct');
   const [summaryMode, setSummaryMode] = useState<'sem1' | 'sem2' | 'annual'>('sem1');
@@ -499,9 +502,10 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
             }`}
           >
             <FileSpreadsheet className="h-4 w-4 shrink-0" />
-            {isPureAdmin ? 'បញ្ចូលពិន្ទុ & លទ្ធផលខែ' : 'ទាញពិន្ទុ & លទ្ធផលខែ'}
+            {isPureAdmin ? 'បញ្ចូលពិន្ទុ & លទ្ធផលខែ' : isReadOnlyViewer ? 'លទ្ធផលពិន្ទុខែ' : 'ទាញពិន្ទុ & លទ្ធផលខែ'}
           </button>
 
+          {!isGuest && (
           <button
             onClick={() => setSubTab('summary')}
             className={`inline-flex items-center gap-1.5 rounded-2xl px-3.5 py-2.5 text-xs font-bold whitespace-nowrap transition ${
@@ -513,8 +517,10 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
             <Calculator className="h-4 w-4 shrink-0" />
             សរុបឆមាស & ប្រចាំឆ្នាំ
           </button>
+          )}
         </div>
 
+        {!isReadOnlyViewer && (
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
@@ -534,12 +540,47 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
             </button>
           )}
         </div>
+        )}
       </div>
 
       {/* ==================== TAB 1: MONTHLY ADMIN MASTER IMPORT / TEACHER DB PULL & RESULTS ==================== */}
       {subTab === 'monthly_results' && (
         <div className="space-y-3.5">
-          {isPureAdmin ? (
+          {isReadOnlyViewer ? (
+            <div className="rounded-3xl bg-gradient-to-br from-sky-700 via-indigo-800 to-slate-900 p-4 sm:p-5 text-white shadow-lg space-y-3 no-print">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 border border-white/25 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-200 mb-1">
+                    <Lock className="h-3 w-3" />
+                    {isGuest ? 'ភ្ញៀវ • ស្វែងរកពិន្ទុតាមឈ្មោះ' : 'មើលរួម (Read-Only)'}
+                  </div>
+                  <h2 className="text-sm sm:text-base font-extrabold">
+                    លទ្ធផលសិក្សា {activeClass.name} — {currentPeriodDef.label}
+                  </h2>
+                  <p className="text-[11px] text-sky-100 mt-0.5">
+                    {isGuest
+                      ? 'វាយឈ្មោះសិស្ស ឬអត្តលេខក្នុងប្រអប់ស្វែងរកខាងក្រោម ដើម្បីមើលពិន្ទុ'
+                      : `សិស្ស ${classStudents.length} នាក់ • មធ្យមថ្នាក់ ${periodCalc.stats.classAverage.toFixed(2)}/${scaleMax}`}
+                  </p>
+                </div>
+
+                <AppSelect
+                  value={selectedPeriodId}
+                  onChange={(v) => {
+                    setSelectedPeriodId(v);
+                    setImportError('');
+                  }}
+                  title="ជ្រើសរើសខែ / ឆមាស"
+                  options={SCORE_PERIODS.map((p) => ({
+                    value: p.id,
+                    label: p.label,
+                    group: p.semester === 1 ? 'ឆមាសទី ១' : 'ឆមាសទី ២',
+                  }))}
+                  className="w-full sm:w-auto max-w-full rounded-xl bg-white px-3 py-2 text-xs font-extrabold text-indigo-950 shadow-sm border border-indigo-200"
+                />
+              </div>
+            </div>
+          ) : isPureAdmin ? (
             /* ADMIN HERO: Centralized School-Wide Master Import (Grades 7-12) -> Save in Database */
             <div className="rounded-3xl bg-gradient-to-br from-purple-900 via-indigo-900 to-emerald-900 p-4 sm:p-5 text-white shadow-lg space-y-3 no-print">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1078,12 +1119,14 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                   )}
                 </div>
 
+                {!isReadOnlyViewer && (
                 <button
                   onClick={handleAutoFillSmartComments}
                   className="inline-flex items-center gap-1 rounded-xl bg-amber-50 border border-amber-200 px-2.5 py-2 text-[11px] font-bold text-amber-900"
                 >
                   <Sparkles className="h-3.5 w-3.5" /> មតិស្វ័យប្រវត្តិ
                 </button>
+                )}
                 <span
                   className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] font-bold text-emerald-800"
                   title="គ្មាននរណាអាចកែពិន្ទុសិស្សដោយដៃបានទេ — យកតាមទិន្នន័យដែល Admin Import ទាំងស្រុង"
@@ -1091,6 +1134,8 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                   <Lock className="h-3.5 w-3.5 text-emerald-600" />
                   ពិន្ទុតាម Admin Import
                 </span>
+                {!isGuest && (
+                <>
                 <button
                   onClick={() =>
                     exportPeriodScoreSheetToExcel(
@@ -1112,6 +1157,8 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                 >
                   <Printer className="h-3.5 w-3.5" /> Print A4
                 </button>
+                </>
+                )}
               </div>
             </div>
 
@@ -1127,7 +1174,19 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
             </div>
           </div>
 
-          {/* Official School Standard Ranked Table */}
+          {/* Guest Search-Only Score Lookup Gate */}
+          {isGuest && !searchQuery.trim() ? (
+            <div className="rounded-2xl border border-dashed border-sky-300 bg-white p-8 text-center space-y-2 shadow-xs">
+              <Search className="h-8 w-8 mx-auto text-sky-500" />
+              <h3 className="text-sm font-extrabold text-slate-800">
+                ស្វែងរកពិន្ទុសិស្សតាមឈ្មោះ ឬអត្តលេខ
+              </h3>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                សូមវាយឈ្មោះសិស្ស (ខ្មែរ/ឡាតាំង) ឬអត្តលេខ នៅក្នុងប្រអប់ស្វែងរកខាងលើ ដើម្បីមើលពិន្ទុប្រចាំ{currentPeriodDef.label}។
+              </p>
+            </div>
+          ) : (
+          /* Official School Standard Ranked Table */
           <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-5 shadow-xs print-area">
             <div className="print-only hidden">
               <OfficialSchoolHeader
@@ -1350,11 +1409,12 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
               />
             </div>
           </div>
+          )}
         </div>
       )}
 
       {/* ==================== TAB 2: SEMESTER & ANNUAL SUMMARY ==================== */}
-      {subTab === 'summary' && (
+      {subTab === 'summary' && !isGuest && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 no-print">
             <div className="inline-flex rounded-2xl border border-slate-200 bg-white p-1">

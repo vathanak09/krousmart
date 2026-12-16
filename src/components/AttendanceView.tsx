@@ -78,8 +78,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   onDeleteClassDailyLog,
 }) => {
   const isManager = session.role === 'admin' || session.role === 'teacher';
+  const canRecord = isManager || session.role === 'class_leader';
 
-  const [subTab, setSubTab] = useState<'take' | 'history' | 'journal'>('take');
+  const [subTab, setSubTab] = useState<'take' | 'history' | 'journal'>(canRecord ? 'take' : 'history');
   const todayIso = getLocalTodayIso();
   const [attDate, setAttDate] = useState<string>(initialTarget?.date || todayIso);
   const [attSession, setAttSession] = useState<'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ'>(
@@ -379,6 +380,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
       {/* Sub-navigation Pills */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+        {canRecord && (
         <button
           onClick={() => setSubTab('take')}
           className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold whitespace-nowrap transition ${
@@ -390,6 +392,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           <CalendarCheck className="h-4 w-4" />
           ចុះវត្តមាន ({classStudents.length})
         </button>
+        )}
 
         <button
           onClick={() => setSubTab('history')}
@@ -400,7 +403,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           }`}
         >
           <Clock className="h-4 w-4" />
-          ប្រវត្តិ & អនុម័ត
+          {isManager ? 'ប្រវត្តិ & អនុម័ត' : 'ប្រវត្តិវត្តមាន'}
           {pendingRecords.length > 0 && isManager && (
             <span className="ml-1 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-950">
               {pendingRecords.length}
@@ -422,7 +425,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       </div>
 
       {/* ==================== TAB 1: FAST 45-60 STUDENT ONE-TAP ATTENDANCE ==================== */}
-      {subTab === 'take' && (
+      {subTab === 'take' && canRecord && (
         <div className="space-y-3 pb-36 lg:pb-24">
           {/* Date / Session / Hourly Controls */}
           <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs space-y-3">
@@ -946,12 +949,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       </p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      {canRecord && (
                       <button
                         onClick={() => loadRecordIntoEditor(rec)}
                         className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-indigo-700"
                       >
                         បើក
                       </button>
+                      )}
                       {isManager && (
                         <button
                           onClick={() => onDeleteAttendanceRecord(rec.id)}
@@ -973,6 +978,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       {/* ==================== TAB 3: DAILY CLASS JOURNAL ==================== */}
       {subTab === 'journal' && (
         <div className="space-y-4">
+          {canRecord && (
           <form
             onSubmit={handleAddDailyLog}
             className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
@@ -1058,6 +1064,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               រក្សាទុកកំណត់ហេតុថ្នាក់
             </button>
           </form>
+          )}
 
           <div className="space-y-2">
             {dailyLogs.map((log) => (

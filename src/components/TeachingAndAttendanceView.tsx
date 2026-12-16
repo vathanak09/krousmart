@@ -140,6 +140,7 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
   onTakeAttendanceForSlot,
 }) => {
   const isManager = session.role === 'admin' || session.role === 'teacher';
+  const canEditLogs = isManager || session.role === 'class_leader';
 
   const [subTab, setSubTab] = useState<'logs' | 'timetable'>(
     initialViewRequest?.subTab || 'timetable'
@@ -155,17 +156,23 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
   );
 
   useEffect(() => {
+    if (!isManager && timetableMode === 'teacher') {
+      setTimetableMode('classroom');
+    }
+  }, [isManager, timetableMode]);
+
+  useEffect(() => {
     if (!initialViewRequest) return;
     if (initialViewRequest.subTab) {
       setSubTab(initialViewRequest.subTab);
     }
-    if (initialViewRequest.teacherId) {
+    if (initialViewRequest.teacherId && isManager) {
       setTimetableMode('teacher');
       setSelectedTeacherId(initialViewRequest.teacherId);
     } else if (initialViewRequest.subTab === 'timetable') {
       setTimetableMode('classroom');
     }
-  }, [initialViewRequest?.key, initialViewRequest?.subTab, initialViewRequest?.teacherId]);
+  }, [initialViewRequest?.key, initialViewRequest?.subTab, initialViewRequest?.teacherId, isManager]);
 
   useEffect(() => {
     if (!selectedTeacherId && db.teachers.length > 0) {
@@ -499,7 +506,7 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
           </button>
         </div>
 
-        {subTab === 'logs' && (
+        {subTab === 'logs' && canEditLogs && (
           <button
             onClick={openNewLog}
             className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-600 px-3.5 py-2.5 text-xs font-extrabold text-white shadow-sm active:scale-95 transition"
@@ -598,13 +605,15 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        onClick={() => setEditingLog(log)}
-                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
-                        title="កែសម្រួល"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
+                      {canEditLogs && (
+                        <button
+                          onClick={() => setEditingLog(log)}
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                          title="កែសម្រួល"
+                        >
+                          <Edit3 className="h-4 w-4" />
+                        </button>
+                      )}
                       {isManager && (
                         <button
                           onClick={() => onDeleteTeachingLog(log.id)}
@@ -667,20 +676,22 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
               >
                 <Calendar className="h-3.5 w-3.5" /> កាលវិភាគថ្នាក់រៀន ({activeClass.name})
               </button>
-              <button
-                type="button"
-                onClick={() => setTimetableMode('teacher')}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold ${
-                  timetableMode === 'teacher'
-                    ? 'bg-purple-700 text-white shadow-xs'
-                    : 'border border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
-                }`}
-              >
-                <Users className="h-3.5 w-3.5" /> កាលវិភាគគ្រូបង្រៀន
-              </button>
+              {isManager && (
+                <button
+                  type="button"
+                  onClick={() => setTimetableMode('teacher')}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold ${
+                    timetableMode === 'teacher'
+                      ? 'bg-purple-700 text-white shadow-xs'
+                      : 'border border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" /> កាលវិភាគគ្រូបង្រៀន
+                </button>
+              )}
             </div>
 
-            {timetableMode === 'classroom' && db.classes.length > 0 && onSelectClass && (
+            {isManager && timetableMode === 'classroom' && db.classes.length > 0 && onSelectClass && (
               <div className="w-full sm:w-56 min-w-0">
                 <AppSelect
                   value={activeClass.id}

@@ -61,6 +61,7 @@ import { calculatePeriodResults } from '../utils/grading';
 import { deleteUploadedMediaUrls, processAndUploadImage } from '../utils/imageHelper';
 import { OfficialSchoolHeader } from './OfficialSchoolHeader';
 import { StudentAccessCardsPanel } from './StudentAccessCardsPanel';
+import { StudentPortalView } from './StudentPortalView';
 import { AvatarCropModal } from './ui/AvatarCropModal';
 import { CambodiaAddressSelector } from './ui/CambodiaAddressSelector';
 import { PhotoViewerModal } from './ui/PhotoViewerModal';
@@ -70,6 +71,9 @@ interface StudentsViewProps {
   db: AppDatabase;
   activeClass?: Classroom;
   session: ActiveSession;
+  saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  cloudSyncError?: string | null;
+  onUpdateOwnStudent?: (updated: Student) => Promise<boolean> | void;
   onSaveStudent: (student: Student) => void;
   onBulkAddStudents: (students: Student[]) => void;
   onBulkImportStudentsAndClasses?: (
@@ -97,6 +101,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   db,
   activeClass,
   session,
+  saveStatus = 'saved',
+  cloudSyncError = null,
+  onUpdateOwnStudent,
   onSaveStudent,
   onBulkAddStudents,
   onBulkImportStudentsAndClasses,
@@ -109,12 +116,17 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const isAdmin = session.role === 'admin';
   const isTeacher = session.role === 'teacher';
   const isHomeroom = isAdmin || isTeacher;
-  const isPresident = session.role === 'class_leader';
+  const isStudent = session.role === 'student';
+  const isGuest = session.role === 'guest';
+  const isPresident =
+    session.role === 'class_leader' || isStudent || isGuest;
   const teacherHomeroomId = isTeacher
     ? db.teachers.find((t) => t.id === session.accountId)?.homeroomClassId || ''
     : '';
 
-  const [subTab, setSubTab] = useState<'directory' | 'seating' | 'cards'>('directory');
+  const [subTab, setSubTab] = useState<'directory' | 'seating' | 'cards' | 'my_profile'>(
+    isStudent ? 'my_profile' : 'directory'
+  );
   const [displayMode, setDisplayMode] = useState<'cards' | 'table'>(() =>
     typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'table' : 'cards'
   );
@@ -668,7 +680,17 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-2xl border border-slate-200 bg-white p-1">
+          <div className="inline-flex flex-wrap rounded-2xl border border-slate-200 bg-white p-1">
+            {isStudent && onUpdateOwnStudent && (
+              <button
+                onClick={() => setSubTab('my_profile')}
+                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                  subTab === 'my_profile' ? 'bg-emerald-600 text-white' : 'text-slate-600'
+                }`}
+              >
+                <Edit3 className="h-3.5 w-3.5" /> ព័ត៌មានផ្ទាល់ខ្លួន
+              </button>
+            )}
             <button
               onClick={() => setSubTab('directory')}
               className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
@@ -776,6 +798,19 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             </button>
           )}
         </div>
+      )}
+
+      {/* ==================== STUDENT OWN PROFILE EDITOR SUB-TAB ==================== */}
+      {subTab === 'my_profile' && isStudent && onUpdateOwnStudent && (
+        <StudentPortalView
+          db={db}
+          studentId={session.accountId}
+          saveStatus={saveStatus}
+          cloudSyncError={cloudSyncError}
+          onUpdateOwnStudent={onUpdateOwnStudent}
+          onSignOut={async () => {}}
+          embeddedProfileOnly
+        />
       )}
 
       {/* ==================== DIRECTORY SUB-TAB ==================== */}
@@ -925,6 +960,27 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                             {stu.socialStatus}
                           </span>
                         )}
+                        {isGuest &&
+                          composeKhmerLocation(
+                            stu.addrVillage,
+                            stu.addrCommune,
+                            stu.addrDistrict,
+                            stu.address,
+                            stu.addrProvince
+                          ) && (
+                            <p className="mt-1 flex items-center gap-1 text-[10.5px] text-slate-600 truncate">
+                              <MapPin className="h-3 w-3 text-emerald-500 shrink-0" />
+                              <span className="truncate">
+                                {composeKhmerLocation(
+                                  stu.addrVillage,
+                                  stu.addrCommune,
+                                  stu.addrDistrict,
+                                  stu.address,
+                                  stu.addrProvince
+                                )}
+                              </span>
+                            </p>
+                          )}
                       </div>
                     </div>
 
@@ -985,7 +1041,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       <th className="p-2.5 text-left">អត្តលេខ</th>
                       <th className="p-2.5 text-left min-w-[190px]">គោត្តនាម និងនាម</th>
                       <th className="p-2.5 text-center w-16">ភេទ</th>
-                      <th className="p-2.5 text-left whitespace-nowrap">ថ្ងៃកំណើត</th>
+                      {!isGuest && <th className="p-2.5 text-left whitespace-nowrap">ថ្ងៃកំណើត</th>}
+                      {isGuest && <th className="p-2.5 text-left min-w-[200px]">ទីលំនៅបច្ចុប្បន្ន</th>}
                       {!isPresident && <th className="p-2.5 text-left min-w-[160px]">មកពីថ្នាក់ / សាលា</th>}
                       {!isPresident && <th className="p-2.5 text-left whitespace-nowrap">ទូរស័ព្ទទំនាក់ទំនង</th>}
                       <th className="p-2.5 text-left">តួនាទី</th>
@@ -1057,9 +1114,22 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               {stu.gender}
                             </span>
                           </td>
-                          <td className="p-2.5 whitespace-nowrap">
-                            {formatIsoDobToDmy(stu.dob) || '—'}
-                          </td>
+                          {!isGuest && (
+                            <td className="p-2.5 whitespace-nowrap">
+                              {formatIsoDobToDmy(stu.dob) || '—'}
+                            </td>
+                          )}
+                          {isGuest && (
+                            <td className="p-2.5 text-slate-600 max-w-[240px] truncate">
+                              {composeKhmerLocation(
+                                stu.addrVillage,
+                                stu.addrCommune,
+                                stu.addrDistrict,
+                                stu.address,
+                                stu.addrProvince
+                              ) || '—'}
+                            </td>
+                          )}
                           {!isPresident && (
                             <td className="p-2.5 text-slate-600 max-w-[200px] truncate">
                               {stu.previousGrade ? `${stu.previousGrade} ` : ''}
@@ -1344,7 +1414,39 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               </div>
             </div>
 
-            {/* Private Info (Hidden from Class President) */}
+            {/* Address block visible to Guest & restricted viewers (explicitly requested by admin) */}
+            {isPresident && (
+              <div className="rounded-2xl bg-slate-50 p-3.5 text-xs space-y-1.5 text-slate-700">
+                <p className="flex items-start gap-1">
+                  <MapPin className="h-3.5 w-3.5 text-indigo-500 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>ទីកន្លែងកំណើត៖</strong>{' '}
+                    {composeKhmerLocation(
+                      viewingStudent.pobVillage,
+                      viewingStudent.pobCommune,
+                      viewingStudent.pobDistrict,
+                      viewingStudent.pob,
+                      viewingStudent.pobProvince
+                    ) || '—'}
+                  </span>
+                </p>
+                <p className="flex items-start gap-1">
+                  <MapPin className="h-3.5 w-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>ទីលំនៅបច្ចុប្បន្ន៖</strong>{' '}
+                    {composeKhmerLocation(
+                      viewingStudent.addrVillage,
+                      viewingStudent.addrCommune,
+                      viewingStudent.addrDistrict,
+                      viewingStudent.address,
+                      viewingStudent.addrProvince
+                    ) || 'មិនទាន់បំពេញ'}
+                  </span>
+                </p>
+              </div>
+            )}
+
+            {/* Private Info (Hidden from Class President / Student / Guest) */}
             {!isPresident && (
               <div className="rounded-2xl bg-slate-50 p-3.5 text-xs space-y-2 text-slate-700">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">

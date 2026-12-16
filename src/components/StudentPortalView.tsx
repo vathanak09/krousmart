@@ -41,6 +41,8 @@ interface StudentPortalViewProps {
   cloudSyncError: string | null;
   onUpdateOwnStudent: (updated: Student) => Promise<boolean> | void;
   onSignOut: () => Promise<void>;
+  /** Renders only the full self-service profile editor card inside StudentsView */
+  embeddedProfileOnly?: boolean;
 }
 
 type PortalTab = 'profile' | 'results' | 'timetable';
@@ -58,6 +60,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   cloudSyncError,
   onUpdateOwnStudent,
   onSignOut,
+  embeddedProfileOnly = false,
 }) => {
   const [tab, setTab] = useState<PortalTab>('profile');
   const student = useMemo(
@@ -317,8 +320,9 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-emerald-50/30 to-indigo-50/40 pb-20 lg:pb-10">
-      {/* Top Sticky Header */}
+    <div className={embeddedProfileOnly ? 'space-y-4' : 'min-h-screen bg-gradient-to-br from-slate-50 via-emerald-50/30 to-indigo-50/40 pb-20 lg:pb-10'}>
+      {/* Top Sticky Header (hidden when embedded in unified App Shell) */}
+      {!embeddedProfileOnly && (
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md no-print">
         <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -389,21 +393,23 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
           </div>
         </div>
       </header>
+      )}
 
-      <div className="max-w-4xl mx-auto p-3.5 sm:p-5 space-y-4">
-        {cloudSyncError && (
+      <div className={embeddedProfileOnly ? 'space-y-4' : 'max-w-4xl mx-auto p-3.5 sm:p-5 space-y-4'}>
+        {!embeddedProfileOnly && cloudSyncError && (
           <div className="rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-900">
             មិនទាន់រក្សាទុកបានទេ៖ {cloudSyncError}
           </div>
         )}
-        {savedNotice && (
+        {!embeddedProfileOnly && savedNotice && (
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-800 flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
             <span>{savedNotice}</span>
           </div>
         )}
 
-        {/* Navigation Pills */}
+        {/* Navigation Pills (hidden when embedded in unified App Shell) */}
+        {!embeddedProfileOnly && (
         <div className="grid grid-cols-3 gap-2 rounded-2xl bg-white p-1.5 border border-slate-200 shadow-2xs no-print">
           {(
             [
@@ -431,9 +437,10 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             );
           })}
         </div>
+        )}
 
         {/* ==================== TAB 1: OWN PROFILE (Matches Admin Student Modal) ==================== */}
-        {tab === 'profile' && (
+        {(embeddedProfileOnly || tab === 'profile') && (
           <form
             onSubmit={handleSaveProfile}
             onPaste={handlePaste}
@@ -1057,7 +1064,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         )}
 
         {/* ==================== TAB 2: OWN ACADEMIC RESULTS ==================== */}
-        {tab === 'results' && (
+        {!embeddedProfileOnly && tab === 'results' && (
           <div className="space-y-4">
             {results.length === 0 || !activeResult ? (
               <div className="rounded-3xl border border-slate-200 bg-white p-8 text-center space-y-2 shadow-xs">
@@ -1163,7 +1170,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         )}
 
         {/* ==================== TAB 3: CLASS TIMETABLE ==================== */}
-        {tab === 'timetable' && (
+        {!embeddedProfileOnly && tab === 'timetable' && (
           <div className="rounded-3xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-extrabold text-slate-900">

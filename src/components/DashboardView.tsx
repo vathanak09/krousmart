@@ -168,47 +168,80 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setTimeout(() => setCopiedCode(false), 1800);
   };
 
-  // ==================== 1. CLASS LEADER (ប្រធាន / អនុប្រធាន ៣ នាក់/ថ្នាក់) ====================
-  if (session.role === 'class_leader') {
+  // ==================== 1. CLASS LEADER / STUDENT / GUEST (Unified Single-Class View) ====================
+  if (session.role === 'class_leader' || session.role === 'student' || session.role === 'guest') {
+    const isLeaderRole = session.role === 'class_leader';
+    const isStudentRole = session.role === 'student';
     const todayIso = new Date().toISOString().slice(0, 10);
     const todayRecs = classAttendance.filter((r) => r.date === todayIso);
+    const heroGradient = isLeaderRole
+      ? 'from-amber-500 via-amber-600 to-orange-600'
+      : isStudentRole
+      ? 'from-emerald-600 via-teal-600 to-indigo-700'
+      : 'from-sky-600 via-blue-700 to-indigo-800';
+    const badgeLabel = isLeaderRole
+      ? session.leaderPosition || 'ប្រធាន/អនុប្រធានថ្នាក់'
+      : isStudentRole
+      ? 'សិស្ស'
+      : 'ភ្ញៀវ (មើលប៉ុណ្ណោះ)';
 
     return (
       <div className="space-y-4">
-        <div className="rounded-3xl bg-gradient-to-br from-amber-500 via-amber-600 to-orange-600 p-5 text-white shadow-lg">
+        <div className={`rounded-3xl bg-gradient-to-br ${heroGradient} p-5 text-white shadow-lg`}>
           <div className="flex items-start justify-between gap-2">
             <div>
               <span className="inline-flex items-center gap-1 rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-bold">
-                <UserCheck className="h-3.5 w-3.5" /> {session.leaderPosition || 'ប្រធាន/អនុប្រធានថ្នាក់'}
+                <UserCheck className="h-3.5 w-3.5" /> {badgeLabel}
               </span>
               <h2 className="mt-2 text-lg font-extrabold">{session.displayName}</h2>
-              <p className="text-xs text-amber-100 mt-0.5">
+              <p className="text-xs text-white/85 mt-0.5">
                 {activeClass.name} • {db.settings.schoolName} • សិស្ស {classStudents.length} នាក់
               </p>
             </div>
             <div className="rounded-2xl bg-white/20 px-3 py-2 text-center backdrop-blur-xs">
-              <p className="text-[10px] text-amber-100">ថ្ងៃនេះ</p>
+              <p className="text-[10px] text-white/85">ថ្ងៃនេះ</p>
               <p className="text-lg font-extrabold">{todayRecs.length}</p>
-              <p className="text-[10px] text-amber-100">ដងស្រង់</p>
+              <p className="text-[10px] text-white/85">ដងស្រង់</p>
             </div>
           </div>
 
-          {/* 2 Giant Primary Buttons for Class President & Vice Presidents */}
+          {/* 2 Primary Quick Actions */}
           <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <button
-              onClick={() => onNavigate('attendance')}
-              className="flex items-center justify-center gap-2 rounded-2xl bg-white px-4 py-3.5 text-sm font-extrabold text-amber-700 shadow-md active:scale-[0.98] transition"
-            >
-              <CalendarCheck className="h-5 w-5" />
-              ចុះវត្តមានសិស្សថ្ងៃនេះ
-            </button>
-            <button
-              onClick={() => onNavigate('teaching')}
-              className="flex items-center justify-center gap-2 rounded-2xl bg-indigo-950/90 px-4 py-3.5 text-sm font-extrabold text-white shadow-md active:scale-[0.98] transition"
-            >
-              <BookOpen className="h-5 w-5 text-amber-300" />
-              កត់កំណត់ត្រាមេរៀន
-            </button>
+            {isLeaderRole ? (
+              <>
+                <button
+                  onClick={() => onNavigate('attendance')}
+                  className="flex items-center justify-center gap-2 rounded-2xl bg-white px-4 py-3.5 text-sm font-extrabold text-amber-700 shadow-md active:scale-[0.98] transition"
+                >
+                  <CalendarCheck className="h-5 w-5" />
+                  ចុះវត្តមានសិស្សថ្ងៃនេះ
+                </button>
+                <button
+                  onClick={() => onNavigate('teaching')}
+                  className="flex items-center justify-center gap-2 rounded-2xl bg-indigo-950/90 px-4 py-3.5 text-sm font-extrabold text-white shadow-md active:scale-[0.98] transition"
+                >
+                  <BookOpen className="h-5 w-5 text-amber-300" />
+                  កត់កំណត់ត្រាមេរៀន
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  onClick={() => onNavigate('students')}
+                  className="flex items-center justify-center gap-2 rounded-2xl bg-white px-4 py-3.5 text-sm font-extrabold text-indigo-900 shadow-md active:scale-[0.98] transition"
+                >
+                  <Users className="h-5 w-5 text-indigo-600" />
+                  {isStudentRole ? 'ព័ត៌មានផ្ទាល់ខ្លួន & បញ្ជីថ្នាក់' : 'បញ្ជីសិស្ស & អាសយដ្ឋាន'}
+                </button>
+                <button
+                  onClick={() => onNavigate('gradebook')}
+                  className="flex items-center justify-center gap-2 rounded-2xl bg-indigo-950/90 px-4 py-3.5 text-sm font-extrabold text-white shadow-md active:scale-[0.98] transition"
+                >
+                  <BookOpen className="h-5 w-5 text-amber-300" />
+                  {isStudentRole ? 'មើលពិន្ទុ & ចំណាត់ថ្នាក់' : 'ស្វែងរកពិន្ទុតាមឈ្មោះ'}
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -236,7 +269,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               កំណត់ត្រាមេរៀនថ្មីៗក្នុងថ្នាក់
             </h3>
             <button onClick={() => onNavigate('teaching')} className="text-xs font-bold text-indigo-600">
-              + កត់ត្រាថ្មី →
+              {isLeaderRole ? '+ កត់ត្រាថ្មី →' : 'មើលទាំងអស់ →'}
             </button>
           </div>
           {recentLessonLogs.length === 0 ? (

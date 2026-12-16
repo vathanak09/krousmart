@@ -39,7 +39,7 @@ interface StudentPortalViewProps {
   studentId: string;
   saveStatus: 'idle' | 'saving' | 'saved' | 'error';
   cloudSyncError: string | null;
-  onUpdateOwnStudent: (updated: Student) => void;
+  onUpdateOwnStudent: (updated: Student) => Promise<boolean> | void;
   onSignOut: () => Promise<void>;
 }
 
@@ -92,6 +92,8 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   const sessionPhotoUploadsRef = useRef<Set<string>>(new Set());
   const [cameraOpen, setCameraOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [saveFailedNotice, setSaveFailedNotice] = useState('');
   const [photoViewer, setPhotoViewer] = useState<{ src: string; title: string; subtitle?: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -233,8 +235,9 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     }
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingProfile) return;
     const pobComposed = composeKhmerLocation(
       form.pobVillage,
       form.pobCommune,
@@ -297,9 +300,20 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
       // Keep loginPin untouched — students cannot change their own PIN
       loginPin: student.loginPin,
     };
-    onUpdateOwnStudent(updated);
-    setSavedNotice('បានផ្ញើការរក្សាទុកព័ត៌មានផ្ទាល់ខ្លួន!');
-    window.setTimeout(() => setSavedNotice(''), 2800);
+    setSavedNotice('');
+    setSaveFailedNotice('');
+    setSavingProfile(true);
+    try {
+      const ok = await onUpdateOwnStudent(updated);
+      if (ok === false) {
+        setSaveFailedNotice('មិនទាន់អាចរក្សាទុកចូល Cloud បានទេ។ សូមពិនិត្យអ៊ីនធឺណិត រួចចុចរក្សាទុកម្ដងទៀត។');
+      } else {
+        setSavedNotice('បានរក្សាទុកព័ត៌មានចូល Cloud រួចរាល់!');
+        window.setTimeout(() => setSavedNotice(''), 3500);
+      }
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
   return (
@@ -341,23 +355,23 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
 
           <div className="flex items-center gap-2 shrink-0">
             <span
-              className={`hidden sm:inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold ${
+              className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1 text-[10.5px] sm:text-[11px] font-bold ${
                 saveStatus === 'error' || cloudSyncError
                   ? 'border-rose-200 bg-rose-50 text-rose-700'
-                  : saveStatus === 'saving'
+                  : saveStatus === 'saving' || savingProfile
                   ? 'border-amber-200 bg-amber-50 text-amber-800'
                   : 'border-emerald-200 bg-emerald-50 text-emerald-800'
               }`}
             >
-              {saveStatus === 'saving' ? (
+              {saveStatus === 'saving' || savingProfile ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : saveStatus === 'error' || cloudSyncError ? (
                 <AlertTriangle className="h-3 w-3" />
               ) : (
                 <CheckCircle2 className="h-3 w-3" />
               )}
-              <span>
-                {saveStatus === 'saving'
+              <span className="hidden xs:inline sm:inline">
+                {saveStatus === 'saving' || savingProfile
                   ? 'កំពុងរក្សាទុក...'
                   : saveStatus === 'error' || cloudSyncError
                   ? 'បរាជ័យ'
@@ -1004,6 +1018,19 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 </div>
               </div>
 
+              {/* Inline Save Feedback (visible on mobile right next to the button!) */}
+              {(saveFailedNotice || cloudSyncError) && (
+                <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-900">
+                  {saveFailedNotice || `មិនទាន់រក្សាទុកបានទេ៖ ${cloudSyncError}`}
+                </div>
+              )}
+              {savedNotice && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <span>{savedNotice}</span>
+                </div>
+              )}
+
               {/* Pinned PIN-lock notice + Save Button */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
                 <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
@@ -1014,10 +1041,15 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 </p>
                 <button
                   type="submit"
-                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-md hover:bg-emerald-700 shrink-0"
+                  disabled={savingProfile || uploadingPhoto}
+                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-md hover:bg-emerald-700 disabled:opacity-60 shrink-0"
                 >
-                  <Save className="h-4 w-4" />
-                  <span>រក្សាទុកព័ត៌មាន</span>
+                  {savingProfile ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="h-4 w-4" />
+                  )}
+                  <span>{savingProfile ? 'កំពុងរក្សាទុក...' : 'រក្សាទុកព័ត៌មាន'}</span>
                 </button>
               </div>
             </div>

@@ -683,11 +683,13 @@ export async function syncStaffDatabaseToCloud(
       health_notes: selfStu.healthNotes || '',
     };
 
+    const bodyJson = JSON.stringify({ yearId, selfStudent: selfStudentPayload });
     const res = await fetch('/api/staff/data', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ yearId, selfStudent: selfStudentPayload }),
+      body: bodyJson,
+      keepalive: bodyJson.length < 60_000,
     });
     const payload = await parseJsonSafe(res);
     if (res.status === 401) {
@@ -764,7 +766,7 @@ export async function syncStaffDatabaseToCloud(
     if (selfRow) {
       const prevSelfSig = prevState?.tables.school_teacher_accounts?.get(selfRow.id);
       const nextSelfSig = nextState.tables.school_teacher_accounts?.get(selfRow.id);
-      if (prevSelfSig !== undefined && prevSelfSig !== nextSelfSig) {
+      if (forceFull || (prevSelfSig !== undefined && prevSelfSig !== nextSelfSig)) {
         selfTeacherPayload = {
           id: selfRow.id,
           full_name: selfRow.fullName,

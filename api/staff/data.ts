@@ -870,12 +870,13 @@ export async function POST(request: Request): Promise<Response> {
           prevStudentPhotoUrl = String((prevStu as Record<string, unknown> | null)?.photo_url || '').trim();
         }
         // Students are strictly forbidden from changing their own login_pin (ignored server-side)
-        let { error } = await ctx.supabase
+        let { data: updatedRows, error } = await ctx.supabase
           .from('students')
           .update(updateFields)
           .eq('teacher_id', ownerId)
           .eq('id', ctx.payload.accountId)
-          .eq('class_id', stuClassId);
+          .eq('class_id', stuClassId)
+          .select('id');
         if (error && String(error.message || '').toLowerCase().includes('updated_at')) {
           const { updated_at: _u, ...rest } = updateFields;
           const retry = await ctx.supabase
@@ -883,15 +884,27 @@ export async function POST(request: Request): Promise<Response> {
             .update(rest)
             .eq('teacher_id', ownerId)
             .eq('id', ctx.payload.accountId)
-            .eq('class_id', stuClassId);
+            .eq('class_id', stuClassId)
+            .select('id');
+          updatedRows = retry.data;
           error = retry.error;
         }
         if (error) throw new Error(`students: ${error.message}`);
+        if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+          return jsonError(
+            'រកមិនឃើញទិន្នន័យសិស្សសម្រាប់កែប្រែទេ។ សូមចាកចេញ រួចចូលម្ដងទៀត។',
+            404,
+            { 'Cache-Control': 'no-store' }
+          );
+        }
         wroteCount += 1;
-        await ctx.supabase
+        const { error: profileBumpErr } = await ctx.supabase
           .from('teacher_profiles')
           .update({ updated_at: nowIso })
           .eq('teacher_id', ownerId);
+        if (profileBumpErr) {
+          console.error('/api/staff/data teacher_profiles updated_at bump failed:', profileBumpErr.message);
+        }
         if ('photo_url' in updateFields) {
           const nextStudentPhotoUrl = String(updateFields.photo_url || '').trim();
           if (prevStudentPhotoUrl && prevStudentPhotoUrl !== nextStudentPhotoUrl) {

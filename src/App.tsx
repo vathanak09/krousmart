@@ -15,6 +15,7 @@ import {
   Loader2,
   LogOut,
   Menu,
+  RefreshCw,
   Settings,
   ShieldCheck,
   UserCheck,
@@ -195,6 +196,21 @@ const writeCloudCacheMeta = (
   if (!key) return;
   try {
     localStorage.setItem(key, JSON.stringify(meta));
+  } catch {
+    // ignore
+  }
+};
+
+const clearCloudCacheMetaForUser = (userId?: string | null) => {
+  if (!userId) return;
+  try {
+    const prefix = `krou_smart_cloud_meta_${userId}_`;
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(prefix)) toRemove.push(k);
+    }
+    toRemove.forEach((k) => localStorage.removeItem(k));
   } catch {
     // ignore
   }
@@ -495,13 +511,31 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   }, [db?.settings?.typography]);
 
   const handleStaffAuthExpired = useCallback(async () => {
+    clearCloudCacheMetaForUser(cloudKey);
     await signOut();
     setCloudSyncError(null);
     onNavigatePath('/login');
-  }, [signOut, onNavigatePath]);
+  }, [cloudKey, signOut, onNavigatePath]);
+
+  const performSignOut = useCallback(async () => {
+    clearCloudCacheMetaForUser(cloudKey);
+    await signOut();
+    setCloudRealtimeStatus('disconnected');
+    setCloudModalOpen(false);
+    setMobileMenuOpen(false);
+    onNavigatePath('/login');
+  }, [cloudKey, signOut, onNavigatePath]);
 
   const pushDbToCloudNow = useCallback(
-    async (syncKey: string, snapshot: AppDatabase, options?: { forceFull?: boolean }) => {
+    async (
+      syncKey: string,
+      snapshot: AppDatabase,
+      options?: { forceFull?: boolean }
+    ): Promise<boolean> => {
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
       isPushingCloudRef.current = true;
       setCloudSyncing(true);
       setSaveStatus('saving');
@@ -529,15 +563,17 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         setCloudSyncError(null);
         setSaveStatus('saved');
         setLastRealtimeSyncAt(new Date().toISOString());
+        return true;
       } catch (err) {
         if (err instanceof StaffApiError && err.status === 401) {
           await handleStaffAuthExpired();
-          return;
+          return false;
         }
         const msg = err instanceof Error ? err.message : String(err);
         console.error('Supabase cloud sync error:', err);
         setCloudSyncError(msg);
         setSaveStatus('error');
+        return false;
       } finally {
         isPushingCloudRef.current = false;
         setCloudSyncing(false);
@@ -597,7 +633,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       try {
         const neededTablesForCurrentTab = TAB_REQUIRED_TABLES[activeTabRef.current] || [];
 
-        if (hasPendingLocalSync && localParsed && !isStaffMode) {
+        if (hasPendingLocalSync && localParsed && (!isStaffMode || staffSession?.role === 'student')) {
           await pushDbToCloudNow(cloudKey, localParsed, { forceFull: true });
           return;
         }
@@ -2282,20 +2318,24 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         studentId={session.accountId}
         saveStatus={saveStatus}
         cloudSyncError={cloudSyncError}
-        onUpdateOwnStudent={(updated) => {
-          setDb((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  students: prev.students.map((s) => (s.id === updated.id ? updated : s)),
-                }
-              : prev
-          );
+        onUpdateOwnStudent={async (updated) => {
+          const curDb = dbRef.current || db;
+          const nextDb: AppDatabase = {
+            ...curDb,
+            students: curDb.students.map((s) => (s.id === updated.id ? updated : s)),
+          };
+          lastCloudBasisRef.current = nextDb;
+          setDb(nextDb);
+          if (!cloudKey) return true;
+          try {
+            const pendingKey = getPendingSyncKey(cloudKey, nextDb.activeAcademicYearId);
+            if (pendingKey) localStorage.setItem(pendingKey, String(Date.now()));
+          } catch {
+            // ignore
+          }
+          return await pushDbToCloudNow(cloudKey, nextDb);
         }}
-        onSignOut={async () => {
-          await signOut();
-          onNavigatePath('/login');
-        }}
+        onSignOut={performSignOut}
       />
     );
   }
@@ -2305,10 +2345,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     return (
       <GuestPortalView
         db={db}
-        onSignOut={async () => {
-          await signOut();
-          onNavigatePath('/login');
-        }}
+        onSignOut={performSignOut}
       />
     );
   }
@@ -2519,10 +2556,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           {hasCloudSession && (
             <button
               type="button"
-              onClick={async () => {
-                await signOut();
-                onNavigatePath('/login');
-              }}
+              onClick={() => void performSignOut()}
               className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
             >
               <LogOut className="h-3.5 w-3.5" /> ចាកចេញ (Sign Out)
@@ -2631,11 +2665,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               {hasCloudSession && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    setMobileMenuOpen(false);
-                    await signOut();
-                    onNavigatePath('/login');
-                  }}
+                  onClick={() => void performSignOut()}
                   className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-bold text-rose-700"
                 >
                   <LogOut className="h-4 w-4 shrink-0" />
@@ -2780,6 +2810,18 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   </span>
                 </button>
               )}
+              {isStaffMode && (
+                <button
+                  type="button"
+                  disabled={cloudSyncing}
+                  onClick={() => void handleManualCloudPull()}
+                  title="ទាញទិន្នន័យចុងក្រោយពី Cloud"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                  <span>ទាញថ្មី</span>
+                </button>
+              )}
               {isStaffMode ? (
                 <div
                   className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold ${roleBadgeInfo.cls}`}
@@ -2878,13 +2920,22 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   + បង្កើតថ្នាក់
                 </button>
               )}
+              {isStaffMode && (
+                <button
+                  type="button"
+                  disabled={cloudSyncing}
+                  onClick={() => void handleManualCloudPull()}
+                  title="ទាញទិន្នន័យចុងក្រោយពី Cloud"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                  <span>ទាញថ្មី</span>
+                </button>
+              )}
               {isStaffMode ? (
                 <button
                   type="button"
-                  onClick={async () => {
-                    await signOut();
-                    onNavigatePath('/login');
-                  }}
+                  onClick={() => void performSignOut()}
                   className="rounded-xl border border-rose-200 bg-rose-50 p-2 text-rose-700 shrink-0"
                   title="ចាកចេញ (Sign Out)"
                   aria-label="ចាកចេញ"
@@ -2984,10 +3035,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 ) : isStaffMode ? (
                   <button
                     type="button"
-                    onClick={async () => {
-                      await signOut();
-                      onNavigatePath('/login');
-                    }}
+                    onClick={() => void performSignOut()}
                     className="inline-flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3 text-xs sm:text-sm font-extrabold text-rose-700"
                   >
                     <LogOut className="h-4 w-4" />
@@ -3273,12 +3321,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           lastRealtimeSyncAt={lastRealtimeSyncAt}
           onManualSyncNow={handleManualCloudSync}
           onManualPullNow={handleManualCloudPull}
-          onSignedOut={async () => {
-            await signOut();
-            setCloudRealtimeStatus('disconnected');
-            setCloudModalOpen(false);
-            onNavigatePath('/login');
-          }}
+          onSignedOut={performSignOut}
         />
       )}
     </div>

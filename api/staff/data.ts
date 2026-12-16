@@ -888,6 +888,10 @@ export async function POST(request: Request): Promise<Response> {
         }
         if (error) throw new Error(`students: ${error.message}`);
         wroteCount += 1;
+        await ctx.supabase
+          .from('teacher_profiles')
+          .update({ updated_at: nowIso })
+          .eq('teacher_id', ownerId);
         if ('photo_url' in updateFields) {
           const nextStudentPhotoUrl = String(updateFields.photo_url || '').trim();
           if (prevStudentPhotoUrl && prevStudentPhotoUrl !== nextStudentPhotoUrl) {

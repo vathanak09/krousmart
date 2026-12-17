@@ -481,6 +481,7 @@ export type ActiveTab =
   | 'dashboard'
   | 'attendance'
   | 'students'
+  | 'seating'
   | 'teaching'
   | 'gradebook'
   | 'reports'

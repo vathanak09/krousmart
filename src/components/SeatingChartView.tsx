@@ -1,0 +1,1513 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bookmark,
+  Box,
+  Check,
+  DoorOpen,
+  Eye,
+  FlipVertical2,
+  Grid,
+  Info,
+  Layers,
+  MapPin,
+  Orbit,
+  Pause,
+  Play,
+  Plus,
+  Printer,
+  RotateCcw,
+  Save,
+  Shuffle,
+  Trash2,
+  UserCheck,
+  Users,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { ActiveSession, AppDatabase, AttendanceStatus, Classroom, Student } from '../types';
+import {
+  ATTENDANCE_STATUS_MAP,
+  calculateAgeFromDob,
+  composeKhmerLocation,
+  formatIsoDobToDmy,
+  resolveStudentAvatarUrl,
+} from '../utils/constants';
+import {
+  applySeatingPreset,
+  AutoArrangeMode,
+  buildAutoArrangedSeats,
+  clampSeatingRows,
+  clampWindowCount,
+  clearPureSeatsPreservingMeta,
+  DoorSidePosition,
+  extractPureSeats,
+  getSeatOccupantId,
+  getSeatingConfig,
+  MAX_SEATING_PRESETS,
+  resolveSeatValue,
+  SEATING_DESK_COLS,
+  SEATING_MAX_WINDOWS,
+  SeatingPreset,
+  setSeatMapValue,
+  TeacherDeskPosition,
+  withSeatingConfig,
+} from '../utils/seatingLayout';
+import { OfficialSchoolHeader } from './OfficialSchoolHeader';
+import { PhotoViewerModal } from './ui/PhotoViewerModal';
+import { AppSelect } from './ui/SystemControls';
+
+interface SeatingChartViewProps {
+  db: AppDatabase;
+  activeClass: Classroom;
+  session: ActiveSession;
+  onSelectClass?: (classId: string) => void;
+  onUpdateClassroom: (classroom: Classroom) => void;
+}
+
+type PerspectiveMode = 'student' | 'teacher';
+type ViewMode = '2d' | '3d';
+type InfoDensity = 'compact' | 'standard' | 'detailed';
+
+function getTodayIsoLocal(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
+  db,
+  activeClass,
+  session,
+  onSelectClass,
+  onUpdateClassroom,
+}) => {
+  const isManager = session.role === 'admin' || session.role === 'teacher';
+  const isLeader = session.role === 'class_leader';
+  const canEdit = isManager || isLeader;
+  const isRestrictedViewer =
+    session.role === 'class_leader' || session.role === 'student' || session.role === 'guest';
+  const isGuest = session.role === 'guest';
+
+  const [perspective, setPerspective] = useState<PerspectiveMode>('student');
+  const [viewMode, setViewMode] = useState<ViewMode>('2d');
+  const [infoDensity, setInfoDensity] = useState<InfoDensity>('standard');
+  const [showAttendanceRing, setShowAttendanceRing] = useState(true);
+  const [arrangeMode, setArrangeMode] = useState<AutoArrangeMode>('order');
+
+  // Seat editing & inspection modals
+  const [selectedSeatKey, setSelectedSeatKey] = useState<string | null>(null);
+  const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
+  const [photoViewer, setPhotoViewer] = useState<{ src: string; title: string; subtitle?: string } | null>(null);
+
+  // Preset save modal
+  const [presetModalOpen, setPresetModalOpen] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
+  const [toastMsg, setToastMsg] = useState('');
+
+  // Pure CSS 3D camera state (0 KB external library!)
+  const [cam, setCam] = useState({ rotX: 54, rotZ: -18, zoom: 0.9 });
+  const [autoOrbit, setAutoOrbit] = useState(false);
+  const [billboardEnabled, setBillboardEnabled] = useState(true);
+  const [dragging3d, setDragging3d] = useState(false);
+  const drag3dRef = useRef<{ x: number; y: number; rotX: number; rotZ: number } | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => setToastMsg(''), 2400);
+  };
+
+  useEffect(() => {
+    setSelectedSeatKey(null);
+  }, [activeClass.id]);
+
+  useEffect(() => {
+    if (!autoOrbit || viewMode !== '3d') return;
+    let rafId = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(64, now - last);
+      last = now;
+      setCam((prev) => ({
+        ...prev,
+        rotZ: (prev.rotZ + dt * 0.025) % 360,
+      }));
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [autoOrbit, viewMode]);
+
+  const classStudents = useMemo(
+    () =>
+      db.students.filter(
+        (s) => s.classId === activeClass.id && s.status === 'កំពុងសិក្សា'
+      ),
+    [db.students, activeClass.id]
+  );
+
+  const studentById = useMemo(
+    () => new Map(db.students.filter((s) => s.classId === activeClass.id).map((s) => [s.id, s])),
+    [db.students, activeClass.id]
+  );
+
+  // Today's latest attendance status per student for live classroom ring overlay
+  const todayAttendanceMap = useMemo(() => {
+    const todayIso = getTodayIsoLocal();
+    const map = new Map<string, AttendanceStatus>();
+    const todays = db.attendanceRecords
+      .filter((r) => r.classId === activeClass.id && r.date === todayIso)
+      .sort((a, b) => (a.recordedAt || '').localeCompare(b.recordedAt || ''));
+    for (const rec of todays) {
+      for (const [stuId, entry] of Object.entries(rec.entries || {})) {
+        map.set(stuId, entry.status);
+      }
+    }
+    return map;
+  }, [db.attendanceRecords, activeClass.id]);
+
+  const rawMap = activeClass.seatingMap || {};
+  const seatingRows = clampSeatingRows(activeClass.seatingRows);
+  const config = useMemo(() => getSeatingConfig(rawMap), [rawMap]);
+
+  const { assignedIds, unassignedCount, totalCapacity } = useMemo(() => {
+    const ids = new Set<string>();
+    for (let r = 0; r < seatingRows; r++) {
+      for (let c = 0; c < SEATING_DESK_COLS; c++) {
+        const l = getSeatOccupantId(rawMap, r, c, 'L');
+        const rr = getSeatOccupantId(rawMap, r, c, 'R');
+        if (l && studentById.has(l)) ids.add(l);
+        if (rr && studentById.has(rr)) ids.add(rr);
+      }
+    }
+    return {
+      assignedIds: ids,
+      unassignedCount: classStudents.filter((s) => !ids.has(s.id)).length,
+      totalCapacity: SEATING_DESK_COLS * seatingRows * 2,
+    };
+  }, [rawMap, seatingRows, studentById, classStudents]);
+
+  const selectedSeatValue = selectedSeatKey ? resolveSeatValue(rawMap, selectedSeatKey) : '';
+  const selectedSeatStudent = selectedSeatValue ? studentById.get(selectedSeatValue) : undefined;
+
+  // Perspective-adjusted indices (Teacher View rotates 180°: bottom board, flipped left<->right)
+  const displayRows = useMemo(
+    () =>
+      perspective === 'student'
+        ? Array.from({ length: seatingRows }, (_, i) => i)
+        : Array.from({ length: seatingRows }, (_, i) => seatingRows - 1 - i),
+    [perspective, seatingRows]
+  );
+  const displayCols = useMemo(
+    () => (perspective === 'student' ? [0, 1, 2, 3] : [3, 2, 1, 0]),
+    [perspective]
+  );
+  const visualDeskPos: TeacherDeskPosition =
+    perspective === 'student'
+      ? config.deskPos
+      : config.deskPos === 'left'
+      ? 'right'
+      : config.deskPos === 'right'
+      ? 'left'
+      : 'center';
+  const visualDoorSide: DoorSidePosition =
+    perspective === 'student'
+      ? config.doorSide
+      : config.doorSide === 'left'
+      ? 'right'
+      : 'left';
+  const visualWinLeft = perspective === 'student' ? config.winLeft : config.winRight;
+  const visualWinRight = perspective === 'student' ? config.winRight : config.winLeft;
+  const isBillboardActive = billboardEnabled && cam.rotX >= 20;
+
+  const commitMapUpdate = (nextMap: Record<string, string>, nextRows = seatingRows) => {
+    onUpdateClassroom({
+      ...activeClass,
+      seatingCols: SEATING_DESK_COLS,
+      seatingRows: clampSeatingRows(nextRows),
+      seatingMap: nextMap,
+    });
+  };
+
+  const handleRowCountChange = (rows: number) => {
+    if (!canEdit) return;
+    commitMapUpdate({ ...rawMap }, rows);
+    setSelectedSeatKey(null);
+  };
+
+  const handleDeskPosChange = (deskPos: TeacherDeskPosition) => {
+    if (!canEdit) return;
+    commitMapUpdate(withSeatingConfig(rawMap, { deskPos }));
+  };
+
+  const handleDoorSideChange = (doorSide: DoorSidePosition) => {
+    if (!canEdit) return;
+    commitMapUpdate(withSeatingConfig(rawMap, { doorSide }));
+  };
+
+  const handleWindowCountChange = (side: 'left' | 'right', nextCount: number) => {
+    if (!canEdit) return;
+    const clamped = clampWindowCount(nextCount);
+    commitMapUpdate(
+      withSeatingConfig(rawMap, side === 'left' ? { winLeft: clamped } : { winRight: clamped })
+    );
+  };
+
+  const handleAutoArrange = () => {
+    if (!canEdit) return;
+    const { seats, rows } = buildAutoArrangedSeats(classStudents, arrangeMode);
+    const nextMap = withSeatingConfig(seats, {
+      deskPos: config.deskPos,
+      doorSide: config.doorSide,
+      winLeft: config.winLeft,
+      winRight: config.winRight,
+      presets: config.presets,
+    });
+    commitMapUpdate(nextMap, rows);
+    setSelectedSeatKey(null);
+    showToast(
+      arrangeMode === 'alternate_gender'
+        ? 'បានរៀបប្លង់តុឆ្លាស់ប្រុស–ស្រីរួចរាល់!'
+        : 'បានរៀបប្លង់តុតាមលំដាប់រួចរាល់!'
+    );
+  };
+
+  const handleClearSeats = () => {
+    if (!canEdit) return;
+    if (!window.confirm(`សម្អាតឈ្មោះសិស្សទាំងអស់ពីប្លង់តុថ្នាក់ ${activeClass.name} មែនទេ?`)) return;
+    commitMapUpdate(clearPureSeatsPreservingMeta(rawMap));
+    setSelectedSeatKey(null);
+    showToast('បានសម្អាតប្លង់តុរួចរាល់ (ឈុតប្លង់ដែលបានរក្សាទុកនៅដដែល)។');
+  };
+
+  const handleSeatClick = (seatKey: string, occupant?: Student | null) => {
+    if (!canEdit) {
+      if (occupant) setViewingStudent(occupant);
+      return;
+    }
+    if (!selectedSeatKey) {
+      setSelectedSeatKey(seatKey);
+      return;
+    }
+    if (selectedSeatKey === seatKey) {
+      setSelectedSeatKey(null);
+      return;
+    }
+    const nextMap = { ...rawMap };
+    const firstStu = resolveSeatValue(nextMap, selectedSeatKey);
+    const secondStu = resolveSeatValue(nextMap, seatKey);
+    setSeatMapValue(nextMap, selectedSeatKey, secondStu);
+    setSeatMapValue(nextMap, seatKey, firstStu);
+    commitMapUpdate(nextMap);
+    setSelectedSeatKey(null);
+    showToast('បានប្ដូរកន្លែងអង្គុយរួចរាល់!');
+  };
+
+  const handleAssignStudent = (studentId: string) => {
+    if (!canEdit || !selectedSeatKey) return;
+    const nextMap = { ...rawMap };
+    if (studentId) {
+      for (const [k, v] of Object.entries(nextMap)) {
+        if (!k.startsWith('__meta__') && v === studentId) {
+          delete nextMap[k];
+        }
+      }
+    }
+    setSeatMapValue(nextMap, selectedSeatKey, studentId);
+    commitMapUpdate(nextMap);
+    setSelectedSeatKey(null);
+  };
+
+  // ==================== MULTIPLE LAYOUT PRESETS CRUD ====================
+  const handleSaveNewPreset = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit) return;
+    const cleanName = newPresetName.trim().slice(0, 60);
+    if (!cleanName) return;
+    if (config.presets.length >= MAX_SEATING_PRESETS) {
+      showToast(`អាចរក្សាទុកបានអតិបរមា ${MAX_SEATING_PRESETS} ឈុតប៉ុណ្ណោះ។ សូមលុបឈុតចាស់សិន។`);
+      return;
+    }
+    const preset: SeatingPreset = {
+      id: `sp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      name: cleanName,
+      rows: seatingRows,
+      deskPos: config.deskPos,
+      doorSide: config.doorSide,
+      winLeft: config.winLeft,
+      winRight: config.winRight,
+      seats: extractPureSeats(rawMap),
+      savedAt: new Date().toISOString(),
+    };
+    const nextPresets = [...config.presets, preset];
+    commitMapUpdate(withSeatingConfig(rawMap, { presets: nextPresets }));
+    setNewPresetName('');
+    setPresetModalOpen(false);
+    showToast(`បានរក្សាទុកឈុត «${cleanName}» រួចរាល់!`);
+  };
+
+  const handleLoadPreset = (preset: SeatingPreset) => {
+    if (!canEdit) return;
+    onUpdateClassroom(applySeatingPreset(activeClass, preset));
+    setSelectedSeatKey(null);
+    showToast(`បានផ្ទុកឈុត «${preset.name}»!`);
+  };
+
+  const handleOverwritePreset = (preset: SeatingPreset) => {
+    if (!canEdit) return;
+    if (!window.confirm(`ជំនួសទិន្នន័យឈុត «${preset.name}» ដោយប្លង់បច្ចុប្បន្នមែនទេ?`)) return;
+    const updated: SeatingPreset = {
+      ...preset,
+      rows: seatingRows,
+      deskPos: config.deskPos,
+      doorSide: config.doorSide,
+      winLeft: config.winLeft,
+      winRight: config.winRight,
+      seats: extractPureSeats(rawMap),
+      savedAt: new Date().toISOString(),
+    };
+    const nextPresets = config.presets.map((p) => (p.id === preset.id ? updated : p));
+    commitMapUpdate(withSeatingConfig(rawMap, { presets: nextPresets }));
+    showToast(`បានធ្វើបច្ចុប្បន្នភាពឈុត «${preset.name}»!`);
+  };
+
+  const handleDeletePreset = (preset: SeatingPreset) => {
+    if (!canEdit) return;
+    if (!window.confirm(`លុបឈុតប្លង់តុ «${preset.name}» មែនទេ?`)) return;
+    const nextPresets = config.presets.filter((p) => p.id !== preset.id);
+    commitMapUpdate(withSeatingConfig(rawMap, { presets: nextPresets }));
+    showToast(`បានលុបឈុត «${preset.name}»។`);
+  };
+
+  // ==================== 3D CAMERA PRESETS & ORBIT ====================
+  const applyCameraPreset = (preset: 'top' | 'side' | 'teacher' | 'student' | 'iso') => {
+    setAutoOrbit(false);
+    if (preset === 'top') setCam({ rotX: 6, rotZ: 0, zoom: 0.92 });
+    else if (preset === 'side') setCam({ rotX: 66, rotZ: 88, zoom: 0.85 });
+    else if (preset === 'teacher') setCam({ rotX: 52, rotZ: 180, zoom: 0.92 });
+    else if (preset === 'student') setCam({ rotX: 52, rotZ: 0, zoom: 0.92 });
+    else setCam({ rotX: 54, rotZ: -24, zoom: 0.88 });
+  };
+
+  const handle3dPointerDown = (e: React.PointerEvent) => {
+    if (e.target instanceof HTMLElement && e.target.closest('button')) return;
+    setAutoOrbit(false);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setDragging3d(true);
+    drag3dRef.current = { x: e.clientX, y: e.clientY, rotX: cam.rotX, rotZ: cam.rotZ };
+  };
+
+  const handle3dPointerMove = (e: React.PointerEvent) => {
+    if (!dragging3d || !drag3dRef.current) return;
+    const dx = e.clientX - drag3dRef.current.x;
+    const dy = e.clientY - drag3dRef.current.y;
+    setCam((prev) => ({
+      ...prev,
+      rotZ: drag3dRef.current!.rotZ + dx * 0.45,
+      rotX: Math.max(5, Math.min(82, drag3dRef.current!.rotX - dy * 0.35)),
+    }));
+  };
+
+  const handle3dPointerUp = () => {
+    setDragging3d(false);
+    drag3dRef.current = null;
+  };
+
+  const getAttendanceRingCls = (stuId: string): string => {
+    if (!showAttendanceRing) return '';
+    const st = todayAttendanceMap.get(stuId);
+    if (st === 'absent') return 'ring-2 ring-inset ring-rose-500 bg-rose-50/60';
+    if (st === 'permission') return 'ring-2 ring-inset ring-amber-400 bg-amber-50/60';
+    if (st === 'late') return 'ring-2 ring-inset ring-indigo-400 bg-indigo-50/60';
+    return '';
+  };
+
+  const renderTeacherDeskAndBoard = () => {
+    const deskAlignCls =
+      visualDeskPos === 'left'
+        ? 'justify-start'
+        : visualDeskPos === 'right'
+        ? 'justify-end'
+        : 'justify-center';
+
+    const teacherDeskNode = (
+      <div className={`flex ${deskAlignCls} w-full`}>
+        <div className="inline-flex items-center gap-2 rounded-xl border-2 border-amber-500/80 bg-amber-50 px-4 py-1.5 text-xs font-extrabold text-amber-950 shadow-2xs">
+          <UserCheck className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+          <span>តុគ្រូ{activeClass.homeroomTeacher ? ` • ${activeClass.homeroomTeacher}` : ''}</span>
+        </div>
+      </div>
+    );
+
+    const boardNode = (
+      <div className="rounded-xl bg-gradient-to-r from-emerald-900 via-teal-800 to-emerald-900 py-2 px-4 text-center text-xs font-extrabold text-white shadow-xs border-b-4 border-amber-700/70">
+        ក្ដារខៀន (មុខថ្នាក់) — {perspective === 'student' ? 'ទិដ្ឋភាពសិស្ស' : 'ទិដ្ឋភាពគ្រូ (ត្រឡប់ 180°)'}
+      </div>
+    );
+
+    return perspective === 'student' ? (
+      <div className="space-y-2">
+        {boardNode}
+        {teacherDeskNode}
+      </div>
+    ) : (
+      <div className="space-y-2">
+        {teacherDeskNode}
+        {boardNode}
+      </div>
+    );
+  };
+
+  const renderSeatButton = (
+    seatKey: string,
+    stu: Student | null | undefined,
+    fallbackLabel: string,
+    seed: number,
+    compact3d = false
+  ) => {
+    const isSel = selectedSeatKey === seatKey;
+    const attStatus = stu && showAttendanceRing ? todayAttendanceMap.get(stu.id) : undefined;
+    const attRing = stu ? getAttendanceRingCls(stu.id) : '';
+    const isLeaderStu =
+      stu && (stu.role === 'ប្រធានថ្នាក់' || stu.role === 'អនុប្រធានទី១' || stu.role === 'អនុប្រធានទី២');
+
+    return (
+      <button
+        key={seatKey}
+        type="button"
+        onClick={() => handleSeatClick(seatKey, stu)}
+        className={`relative flex flex-col items-center justify-center p-1.5 text-center min-w-0 transition ${
+          compact3d ? 'min-h-[54px]' : infoDensity === 'compact' ? 'min-h-[44px]' : infoDensity === 'detailed' ? 'min-h-[78px]' : 'min-h-[66px]'
+        } ${
+          isSel
+            ? 'bg-amber-100 ring-2 ring-inset ring-amber-500'
+            : attRing
+            ? attRing
+            : stu
+            ? 'bg-white hover:bg-indigo-50/70'
+            : 'bg-slate-50/70 hover:bg-slate-100/80'
+        }`}
+      >
+        {stu ? (
+          <>
+            {attStatus && attStatus !== 'present' && (
+              <span
+                className={`absolute top-1 right-1 rounded px-1 text-[8.5px] font-extrabold ${ATTENDANCE_STATUS_MAP[attStatus].color}`}
+                title={ATTENDANCE_STATUS_MAP[attStatus].label}
+              >
+                {ATTENDANCE_STATUS_MAP[attStatus].code}
+              </span>
+            )}
+            {isLeaderStu && (
+              <span
+                className="absolute top-1 left-1 h-2 w-2 rounded-full bg-amber-400 ring-1 ring-amber-600"
+                title={stu.role}
+              />
+            )}
+            {(infoDensity !== 'compact' || compact3d) && (
+              <img
+                src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, seed)}
+                alt={stu.fullNameKh}
+                className={`${compact3d ? 'h-6 w-6' : 'h-7 w-7'} rounded-md object-cover mb-0.5 shrink-0 border border-slate-200`}
+              />
+            )}
+            <p className={`${compact3d ? 'text-[9.5px]' : 'text-[10.5px]'} font-bold text-slate-900 leading-tight line-clamp-1 w-full`}>
+              {stu.fullNameKh}
+            </p>
+            {infoDensity === 'compact' && !compact3d && (
+              <span className={`text-[8.5px] font-bold ${stu.gender === 'ស្រី' ? 'text-pink-600' : 'text-sky-600'}`}>
+                {stu.gender}
+              </span>
+            )}
+            {infoDensity === 'standard' && !compact3d && isLeaderStu && (
+              <span className="text-[8.5px] font-bold text-amber-700 truncate max-w-full">
+                {stu.role}
+              </span>
+            )}
+            {infoDensity === 'detailed' && !compact3d && (
+              <span className="text-[8.5px] font-mono text-slate-500 truncate max-w-full">
+                {stu.studentCode || stu.gender}
+              </span>
+            )}
+          </>
+        ) : (
+          <span className="text-[9.5px] font-semibold text-slate-400">{fallbackLabel}</span>
+        )}
+      </button>
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      {toastMsg && (
+        <div className="ks-toast flex items-center gap-2 rounded-2xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white shadow-xl no-print">
+          <Check className="h-4 w-4 text-emerald-400 shrink-0" />
+          <span className="min-w-0 leading-snug">{toastMsg}</span>
+        </div>
+      )}
+
+      {/* ==================== HEADER & PRIMARY VIEW SWITCHES ==================== */}
+      <div className="rounded-3xl border border-slate-200 bg-white p-4 shadow-xs space-y-3 no-print">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="font-moul text-base sm:text-lg text-slate-900 flex items-center gap-2">
+                <Grid className="h-5 w-5 text-indigo-600 shrink-0" />
+                ប្លង់តុអង្គុយ ({activeClass.name})
+              </h1>
+              <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-[10.5px] font-extrabold text-indigo-800">
+                ៤ ជួរ × {seatingRows} ជួរដេក • ១ តុ ២ នាក់ ({totalCapacity})
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+              <span className="rounded-lg bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-emerald-800">
+                បានរៀប {assignedIds.size}/{classStudents.length} នាក់
+              </span>
+              {unassignedCount > 0 && (
+                <span className="rounded-lg bg-amber-50 border border-amber-200 px-2 py-0.5 text-amber-800">
+                  នៅសល់ {unassignedCount} នាក់
+                </span>
+              )}
+              {todayAttendanceMap.size > 0 && showAttendanceRing && (
+                <span className="rounded-lg bg-rose-50 border border-rose-200 px-2 py-0.5 text-rose-700">
+                  វត្តមានថ្ងៃនេះ៖ {Array.from(todayAttendanceMap.values()).filter((s) => s === 'absent').length} អវត្តមាន •{' '}
+                  {Array.from(todayAttendanceMap.values()).filter((s) => s === 'permission').length} ច្បាប់
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isManager && db.classes.length > 1 && onSelectClass && (
+              <div className="w-full sm:w-44 min-w-0">
+                <AppSelect
+                  value={activeClass.id}
+                  onChange={onSelectClass}
+                  title="ជ្រើសថ្នាក់រៀន"
+                  options={db.classes.map((c) => ({
+                    value: c.id,
+                    label: `ថ្នាក់ ${c.name}`,
+                    subLabel: c.gradeLevel,
+                  }))}
+                  className="w-full rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs font-bold text-indigo-950"
+                />
+              </div>
+            )}
+
+            {/* Perspective Toggle */}
+            <button
+              type="button"
+              onClick={() => setPerspective((p) => (p === 'student' ? 'teacher' : 'student'))}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-extrabold transition ${
+                perspective === 'teacher'
+                  ? 'border-amber-400 bg-amber-100 text-amber-950'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <FlipVertical2 className="h-3.5 w-3.5" />
+              {perspective === 'student' ? 'ទិដ្ឋភាពសិស្ស' : 'ទិដ្ឋភាពគ្រូ (180°)'}
+            </button>
+
+            {/* 2D / 3D Switch */}
+            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode('2d');
+                  setAutoOrbit(false);
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-extrabold transition ${
+                  viewMode === '2d' ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600'
+                }`}
+              >
+                <Grid className="h-3.5 w-3.5" /> 2D
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('3d')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-extrabold transition ${
+                  viewMode === '3d' ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-600'
+                }`}
+              >
+                <Box className="h-3.5 w-3.5" /> 3D
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white"
+            >
+              <Printer className="h-3.5 w-3.5" /> Print
+            </button>
+          </div>
+        </div>
+
+        {/* Display Options & Attendance Ring Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold text-slate-500 inline-flex items-center gap-1">
+              <Eye className="h-3.5 w-3.5 text-indigo-500" /> បង្ហាញ៖
+            </span>
+            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+              {(
+                [
+                  ['compact', 'បង្រួម'],
+                  ['standard', 'ស្ដង់ដារ'],
+                  ['detailed', 'លម្អិត'],
+                ] as Array<[InfoDensity, string]>
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setInfoDensity(val)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                    infoDensity === val ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-500'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAttendanceRing((v) => !v)}
+              className={`rounded-xl border px-2.5 py-1 text-[11px] font-bold transition ${
+                showAttendanceRing
+                  ? 'border-rose-200 bg-rose-50 text-rose-700'
+                  : 'border-slate-200 bg-white text-slate-500'
+              }`}
+            >
+              វត្តមានថ្ងៃនេះ {showAttendanceRing ? '✓' : ''}
+            </button>
+          </div>
+
+          {canEdit && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              {/* Rows 6–9 */}
+              <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+                <span className="px-1.5 font-bold text-slate-500">ជួរដេក:</span>
+                {[6, 7, 8, 9].map((rOpt) => (
+                  <button
+                    key={rOpt}
+                    type="button"
+                    onClick={() => handleRowCountChange(rOpt)}
+                    className={`rounded-lg px-2 py-1 font-extrabold transition ${
+                      seatingRows === rOpt ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    {rOpt}
+                  </button>
+                ))}
+              </div>
+
+              {/* Teacher Desk Position */}
+              <div className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50/70 p-0.5">
+                <span className="px-1.5 font-bold text-amber-800">តុគ្រូ:</span>
+                {(
+                  [
+                    ['left', 'ឆ្វេង'],
+                    ['center', 'កណ្ដាល'],
+                    ['right', 'ស្ដាំ'],
+                  ] as Array<[TeacherDeskPosition, string]>
+                ).map(([pos, label]) => (
+                  <button
+                    key={pos}
+                    type="button"
+                    onClick={() => handleDeskPosChange(pos)}
+                    className={`rounded-lg px-2 py-1 font-bold transition ${
+                      config.deskPos === pos ? 'bg-amber-500 text-white' : 'text-amber-900 hover:bg-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Door / Window Side + Configurable Window Counts (Default 3 each side, 0–5) */}
+              <button
+                type="button"
+                onClick={() => handleDoorSideChange(config.doorSide === 'left' ? 'right' : 'left')}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 font-bold text-slate-700 hover:bg-slate-50"
+                title="ប្ដូរទីតាំងទ្វារ"
+              >
+                <DoorOpen className="h-3.5 w-3.5 text-emerald-600" />
+                ទ្វារ{config.doorSide === 'left' ? 'ឆ្វេង' : 'ស្ដាំ'}
+              </button>
+
+              <div className="inline-flex items-center gap-1 rounded-xl border border-sky-200 bg-sky-50/70 p-0.5">
+                <span className="px-1.5 font-bold text-sky-900">បង្អួចឆ្វេង:</span>
+                <button
+                  type="button"
+                  disabled={config.winLeft <= 0}
+                  onClick={() => handleWindowCountChange('left', config.winLeft - 1)}
+                  className="h-6 w-6 rounded-lg bg-white font-extrabold text-sky-800 border border-sky-200 disabled:opacity-40"
+                >
+                  −
+                </button>
+                <span className="w-4 text-center font-extrabold text-sky-950">{config.winLeft}</span>
+                <button
+                  type="button"
+                  disabled={config.winLeft >= SEATING_MAX_WINDOWS}
+                  onClick={() => handleWindowCountChange('left', config.winLeft + 1)}
+                  className="h-6 w-6 rounded-lg bg-white font-extrabold text-sky-800 border border-sky-200 disabled:opacity-40"
+                >
+                  +
+                </button>
+              </div>
+
+              <div className="inline-flex items-center gap-1 rounded-xl border border-sky-200 bg-sky-50/70 p-0.5">
+                <span className="px-1.5 font-bold text-sky-900">បង្អួចស្ដាំ:</span>
+                <button
+                  type="button"
+                  disabled={config.winRight <= 0}
+                  onClick={() => handleWindowCountChange('right', config.winRight - 1)}
+                  className="h-6 w-6 rounded-lg bg-white font-extrabold text-sky-800 border border-sky-200 disabled:opacity-40"
+                >
+                  −
+                </button>
+                <span className="w-4 text-center font-extrabold text-sky-950">{config.winRight}</span>
+                <button
+                  type="button"
+                  disabled={config.winRight >= SEATING_MAX_WINDOWS}
+                  onClick={() => handleWindowCountChange('right', config.winRight + 1)}
+                  className="h-6 w-6 rounded-lg bg-white font-extrabold text-sky-800 border border-sky-200 disabled:opacity-40"
+                >
+                  +
+                </button>
+              </div>
+
+              {/* Smart Auto-Arrange + Mode */}
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setArrangeMode((m) => (m === 'order' ? 'alternate_gender' : 'order'))
+                  }
+                  className="rounded-xl border border-indigo-200 bg-white px-2 py-1.5 font-bold text-indigo-700 hover:bg-indigo-50"
+                  title="ប្ដូរវិធីរៀបស្វ័យប្រវត្តិ"
+                >
+                  {arrangeMode === 'order' ? 'តាមលំដាប់' : 'ឆ្លាស់ ប្រុស–ស្រី'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAutoArrange}
+                  className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-2.5 py-1.5 font-bold text-white hover:bg-indigo-700"
+                >
+                  <Shuffle className="h-3.5 w-3.5" /> រៀប Auto
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearSeats}
+                  className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 font-bold text-rose-700 hover:bg-rose-100"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> សម្អាត
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* ==================== MULTIPLE SAVED LAYOUT PRESETS BAR ==================== */}
+        {canEdit && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5">
+            <span className="text-[11px] font-extrabold text-slate-600 inline-flex items-center gap-1 shrink-0">
+              <Layers className="h-3.5 w-3.5 text-purple-600" />
+              ឈុតប្លង់តុ ({config.presets.length}/{MAX_SEATING_PRESETS})៖
+            </span>
+
+            <button
+              type="button"
+              onClick={() => {
+                setNewPresetName(`ឈុតទី ${config.presets.length + 1}`);
+                setPresetModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-purple-300 bg-purple-50 px-3 py-1 text-[11px] font-extrabold text-purple-800 hover:bg-purple-100 shrink-0"
+            >
+              <Plus className="h-3 w-3" /> រក្សាទុកជាឈុតថ្មី
+            </button>
+
+            <div className="flex flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
+              {config.presets.length === 0 ? (
+                <span className="text-[11px] text-slate-400">
+                  មិនទាន់មានឈុតរក្សាទុកទេ — អាចរក្សាទុកច្រើនឈុត (ឧ. ដើមឆ្នាំ, ប្រឡង, ក្រុមសិក្សា)។
+                </span>
+              ) : (
+                config.presets.map((preset) => (
+                  <div
+                    key={preset.id}
+                    className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 pl-2.5 pr-1 py-0.5 text-[11px] shrink-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleLoadPreset(preset)}
+                      className="inline-flex items-center gap-1 font-bold text-slate-800 hover:text-indigo-700"
+                      title={`អនុវត្តឈុត «${preset.name}» (${preset.rows} ជួរដេក)`}
+                    >
+                      <Bookmark className="h-3 w-3 text-purple-600" />
+                      <span className="max-w-[130px] truncate">{preset.name}</span>
+                      <span className="text-[9.5px] text-slate-400">({preset.rows}r)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOverwritePreset(preset)}
+                      className="rounded-full p-1 text-slate-400 hover:bg-indigo-100 hover:text-indigo-700"
+                      title="រក្សាទុកជាន់លើឈុតនេះ"
+                    >
+                      <Save className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeletePreset(preset)}
+                      className="rounded-full p-1 text-slate-400 hover:bg-rose-100 hover:text-rose-600"
+                      title="លុបឈុតនេះ"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Selected Seat Quick Editor Bar */}
+      {selectedSeatKey && canEdit && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-amber-50 border border-amber-300 p-3 text-xs shadow-xs no-print">
+          <span className="font-extrabold text-amber-950 shrink-0">
+            កំពុងជ្រើសតុ ({selectedSeatKey.replace(/-L$/, ' ឆ្វេង').replace(/-R$/, ' ស្ដាំ')})៖
+          </span>
+          <AppSelect
+            value={selectedSeatValue}
+            onChange={handleAssignStudent}
+            title="ជ្រើសសិស្សដាក់តុ"
+            placeholder="— ទុកទំនេរ —"
+            searchable
+            allowClear
+            options={[
+              { value: '', label: '— ទុកទំនេរ —' },
+              ...classStudents.map((s) => ({
+                value: s.id,
+                label: s.fullNameKh,
+                subLabel: assignedIds.has(s.id) ? `${s.studentCode} • មានតុរួច` : s.studentCode,
+              })),
+            ]}
+            className="flex-1 min-w-[180px] rounded-xl border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+          />
+          {selectedSeatStudent && (
+            <button
+              type="button"
+              onClick={() => setViewingStudent(selectedSeatStudent)}
+              className="inline-flex items-center gap-1 rounded-xl bg-white border border-indigo-200 px-3 py-1.5 font-bold text-indigo-700 hover:bg-indigo-50"
+            >
+              <Info className="h-3.5 w-3.5" /> ព័ត៌មានសិស្ស
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSelectedSeatKey(null)}
+            className="rounded-xl bg-white px-3 py-1.5 font-bold text-slate-600 border border-amber-200"
+          >
+            បិទ
+          </button>
+        </div>
+      )}
+
+      {/* ==================== 2D PRINTABLE SEATING CHART ==================== */}
+      {viewMode === '2d' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-3 print-area">
+          <div className="print-only hidden">
+            <OfficialSchoolHeader
+              settings={db.settings}
+              title={`ប្លង់តុអង្គុយសិស្ស ${activeClass.name}`}
+              subtitle={`បន្ទប់ ${activeClass.roomNumber} • ៤ ជួរ × ${seatingRows} ជួរដេក (១ តុ ២ នាក់) • ${
+                perspective === 'student' ? 'ទិដ្ឋភាពសិស្ស' : 'ទិដ្ឋភាពគ្រូ'
+              } • ឆ្នាំសិក្សា ${activeClass.academicYear}`}
+            />
+          </div>
+
+          {perspective === 'student' && renderTeacherDeskAndBoard()}
+
+          <div className="overflow-x-auto pb-1">
+            <div className="min-w-[700px] flex items-stretch gap-2">
+              {/* Left Side Wall (Configurable Windows + Optional Door) */}
+              <div className="w-8 rounded-xl border border-slate-200 bg-slate-50/80 py-2 px-1 flex flex-col items-center justify-between gap-2 shrink-0">
+                {visualDoorSide === 'left' && perspective === 'student' && (
+                  <div className="rounded-md border border-emerald-400 bg-emerald-100 px-0.5 py-2 text-[9px] font-extrabold text-emerald-800">
+                    <span className="[writing-mode:vertical-rl] rotate-180">🚪 ទ្វារ</span>
+                  </div>
+                )}
+                <div className="flex-1 flex flex-col items-center justify-evenly gap-2 w-full">
+                  {Array.from({ length: visualWinLeft }).map((_, wIdx) => (
+                    <div
+                      key={wIdx}
+                      title={`បង្អួចឆ្វេង ${wIdx + 1}`}
+                      className="w-3.5 h-10 rounded-sm border-2 border-sky-500 bg-gradient-to-b from-sky-200 via-sky-100 to-cyan-200 shadow-2xs flex flex-col justify-center"
+                    >
+                      <span className="h-px w-full bg-sky-500/70" />
+                    </div>
+                  ))}
+                  {visualWinLeft === 0 && (
+                    <span className="text-[8px] font-bold text-slate-300 [writing-mode:vertical-rl]">ជញ្ជាំង</span>
+                  )}
+                </div>
+                {visualDoorSide === 'left' && perspective === 'teacher' && (
+                  <div className="rounded-md border border-emerald-400 bg-emerald-100 px-0.5 py-2 text-[9px] font-extrabold text-emerald-800">
+                    <span className="[writing-mode:vertical-rl] rotate-180">🚪 ទ្វារ</span>
+                  </div>
+                )}
+              </div>
+
+              {/* 4 Columns × seatingRows Paired Desks */}
+              <div className="flex-1 space-y-2 min-w-0">
+                <div className="grid grid-cols-4 gap-3 text-center">
+                  {displayCols.map((colIdx) => (
+                    <div
+                      key={colIdx}
+                      className="rounded-lg bg-slate-100 border border-slate-200 py-1 text-[11px] font-extrabold text-slate-700"
+                    >
+                      ជួរទី {colIdx + 1}
+                    </div>
+                  ))}
+                </div>
+
+                {displayRows.map((r) => (
+                  <div key={r} className="grid grid-cols-4 gap-3">
+                    {displayCols.map((c) => {
+                      const sides: Array<'L' | 'R'> = perspective === 'student' ? ['L', 'R'] : ['R', 'L'];
+                      return (
+                        <div
+                          key={`${r}-${c}`}
+                          className="rounded-xl border border-slate-300 bg-white overflow-hidden shadow-2xs"
+                        >
+                          <div className="border-b border-slate-200 bg-slate-50 px-2 py-0.5 text-center text-[9.5px] font-bold text-slate-500">
+                            តុ {r + 1}
+                          </div>
+                          <div className="grid grid-cols-2 divide-x divide-slate-200">
+                            {sides.map((side) => {
+                              const seatKey = `${r}-${c}-${side}`;
+                              const occId = getSeatOccupantId(rawMap, r, c, side);
+                              const stu = occId ? studentById.get(occId) : null;
+                              const label = side === 'L' ? 'ឆ្វេង' : 'ស្ដាំ';
+                              return renderSeatButton(seatKey, stu, label, r * 10 + c);
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+
+              {/* Right Side Wall (Configurable Windows + Optional Door) */}
+              <div className="w-8 rounded-xl border border-slate-200 bg-slate-50/80 py-2 px-1 flex flex-col items-center justify-between gap-2 shrink-0">
+                {visualDoorSide === 'right' && perspective === 'student' && (
+                  <div className="rounded-md border border-emerald-400 bg-emerald-100 px-0.5 py-2 text-[9px] font-extrabold text-emerald-800">
+                    <span className="[writing-mode:vertical-rl]">🚪 ទ្វារ</span>
+                  </div>
+                )}
+                <div className="flex-1 flex flex-col items-center justify-evenly gap-2 w-full">
+                  {Array.from({ length: visualWinRight }).map((_, wIdx) => (
+                    <div
+                      key={wIdx}
+                      title={`បង្អួចស្ដាំ ${wIdx + 1}`}
+                      className="w-3.5 h-10 rounded-sm border-2 border-sky-500 bg-gradient-to-b from-sky-200 via-sky-100 to-cyan-200 shadow-2xs flex flex-col justify-center"
+                    >
+                      <span className="h-px w-full bg-sky-500/70" />
+                    </div>
+                  ))}
+                  {visualWinRight === 0 && (
+                    <span className="text-[8px] font-bold text-slate-300 [writing-mode:vertical-rl]">ជញ្ជាំង</span>
+                  )}
+                </div>
+                {visualDoorSide === 'right' && perspective === 'teacher' && (
+                  <div className="rounded-md border border-emerald-400 bg-emerald-100 px-0.5 py-2 text-[9px] font-extrabold text-emerald-800">
+                    <span className="[writing-mode:vertical-rl]">🚪 ទ្វារ</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {perspective === 'teacher' && renderTeacherDeskAndBoard()}
+        </div>
+      )}
+
+      {/* ==================== PURE CSS 3D ORBIT VIEW (SIDE / 360°) ==================== */}
+      {viewMode === '3d' && (
+        <div className="rounded-3xl border border-slate-200 bg-gradient-to-b from-slate-900 via-indigo-950 to-slate-900 p-3 sm:p-5 text-white shadow-xl space-y-3 no-print">
+          {/* 3D Camera Presets */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {(
+                [
+                  ['iso', 'មុំ 3/4'],
+                  ['top', 'ពីលើ'],
+                  ['side', 'ចំហៀង (Side)'],
+                  ['student', 'មុខសិស្ស'],
+                  ['teacher', 'មុខគ្រូ'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => applyCameraPreset(id)}
+                  className="rounded-xl border border-white/20 bg-white/10 px-2.5 py-1.5 font-bold text-white hover:bg-white/20 transition"
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setAutoOrbit((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 font-extrabold transition ${
+                  autoOrbit ? 'bg-amber-400 text-slate-950' : 'border border-amber-300/40 bg-amber-400/15 text-amber-200 hover:bg-amber-400/25'
+                }`}
+              >
+                {autoOrbit ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                360° Auto
+              </button>
+              <button
+                type="button"
+                onClick={() => setBillboardEnabled((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 font-extrabold transition ${
+                  billboardEnabled
+                    ? 'bg-emerald-400 text-slate-950'
+                    : 'border border-white/25 bg-white/10 text-white hover:bg-white/20'
+                }`}
+                title="ឱ្យកាតរូប & ឈ្មោះសិស្សងើបឈរ ងាកតាមភ្នែកអ្នកមើល"
+              >
+                <Eye className="h-3 w-3" />
+                កាតងើប (Billboard)
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCam((c) => ({ ...c, zoom: Math.max(0.45, Number((c.zoom - 0.1).toFixed(2))) }))}
+                className="rounded-lg border border-white/20 bg-white/10 p-1.5 hover:bg-white/20"
+                title="បង្រួម"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="text-[11px] font-mono w-10 text-center">{Math.round(cam.zoom * 100)}%</span>
+              <button
+                type="button"
+                onClick={() => setCam((c) => ({ ...c, zoom: Math.min(1.4, Number((c.zoom + 0.1).toFixed(2))) }))}
+                className="rounded-lg border border-white/20 bg-white/10 p-1.5 hover:bg-white/20"
+                title="ពង្រីក"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => applyCameraPreset('iso')}
+                className="rounded-lg border border-white/20 bg-white/10 p-1.5 hover:bg-white/20"
+                title="កំណត់មុំដើម"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-indigo-200 flex items-center gap-1.5">
+            <Orbit className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+            អូសលើប្លង់ដើម្បីបង្វិល 360° ឬចុចលើកន្លែងអង្គុយដើម្បីមើលព័ត៌មាន/ដូរតុ ({Math.round(cam.rotX)}° tilt • {Math.round(((cam.rotZ % 360) + 360) % 360)}° orbit)
+          </p>
+
+          {/* 3D Interactive Stage */}
+          <div
+            onPointerDown={handle3dPointerDown}
+            onPointerMove={handle3dPointerMove}
+            onPointerUp={handle3dPointerUp}
+            onPointerCancel={handle3dPointerUp}
+            className={`relative h-[420px] sm:h-[520px] w-full overflow-hidden rounded-2xl border border-white/15 bg-[radial-gradient(circle_at_center,rgba(99,102,241,0.18),rgba(15,23,42,0.95))] flex items-center justify-center touch-none select-none ${
+              dragging3d ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+            style={{
+              perspective: '1200px',
+              ['--cam-rx' as string]: `${cam.rotX}deg`,
+              ['--cam-rz' as string]: `${cam.rotZ}deg`,
+            }}
+          >
+            <div
+              className="relative rounded-2xl border-4 border-slate-500/80 bg-gradient-to-br from-slate-100 via-white to-slate-200 p-4 shadow-2xl text-slate-900"
+              style={{
+                width: '760px',
+                transformStyle: 'preserve-3d',
+                transform: `scale(${cam.zoom}) rotateX(${cam.rotX}deg) rotateZ(${cam.rotZ}deg)`,
+                transition: dragging3d || autoOrbit ? 'none' : 'transform 360ms cubic-bezier(0.22,1,0.36,1)',
+              }}
+            >
+              {/* Upright 3D Blackboard Wall */}
+              <div
+                className="mx-auto mb-3 w-[86%] rounded-t-xl border-4 border-amber-800/80 bg-gradient-to-r from-emerald-900 via-teal-800 to-emerald-900 py-2.5 text-center text-sm font-extrabold text-white shadow-xl"
+                style={{
+                  transformOrigin: 'bottom center',
+                  transform: 'translateZ(4px) rotateX(-75deg)',
+                }}
+              >
+                ក្ដារខៀន — {activeClass.name} ({activeClass.roomNumber})
+              </div>
+
+              {/* 3D Teacher Desk (Configurable Position + Optional Billboard Label) */}
+              <div
+                className={`mb-5 flex w-full ${
+                  config.deskPos === 'left'
+                    ? 'justify-start pl-8'
+                    : config.deskPos === 'right'
+                    ? 'justify-end pr-8'
+                    : 'justify-center'
+                }`}
+                style={{ transformStyle: 'preserve-3d' }}
+              >
+                <div
+                  className="relative rounded-xl border-2 border-amber-700 bg-gradient-to-b from-amber-200 to-amber-300 px-6 py-2 text-xs font-extrabold text-amber-950 shadow-[0_8px_0_#92400e,0_14px_20px_rgba(15,23,42,0.28)]"
+                  style={{ transform: 'translateZ(18px)', transformStyle: 'preserve-3d' }}
+                >
+                  <span
+                    className="inline-block whitespace-nowrap"
+                    style={
+                      isBillboardActive
+                        ? {
+                            transformOrigin: 'center bottom',
+                            transform:
+                              'translateZ(10px) rotateZ(calc(var(--cam-rz) * -1)) rotateX(calc(var(--cam-rx) * -1))',
+                          }
+                        : undefined
+                    }
+                  >
+                    តុគ្រូ{activeClass.homeroomTeacher ? ` • ${activeClass.homeroomTeacher}` : ''}
+                  </span>
+                </div>
+              </div>
+
+              {/* 3D Left Upright Glass-Window & Door Wall (hinged at left edge -> rotateY(-82deg) rises to +Z) */}
+              <div
+                className="pointer-events-none absolute left-0 top-14 bottom-4 w-16 bg-slate-200/45 border-r-2 border-slate-400/70 backdrop-blur-[1px] flex flex-col justify-evenly items-start py-3"
+                style={{
+                  transformOrigin: 'left center',
+                  transform: 'rotateY(-82deg)',
+                }}
+              >
+                {config.doorSide === 'left' && (
+                  <div className="w-[82%] h-12 rounded-r-sm border-2 border-amber-800 bg-amber-600/80 shadow-inner flex items-center justify-center">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-200" />
+                  </div>
+                )}
+                {Array.from({ length: config.winLeft }).map((_, wIdx) => (
+                  <div
+                    key={wIdx}
+                    className="ml-4 w-9 h-12 rounded-sm border-2 border-sky-700 bg-gradient-to-r from-sky-200/85 via-cyan-100/75 to-sky-300/80 shadow-inner flex items-center justify-center"
+                  >
+                    <span className="w-0.5 h-full bg-sky-700/60" />
+                  </div>
+                ))}
+              </div>
+
+              {/* 3D Right Upright Glass-Window & Door Wall (hinged at right edge -> rotateY(82deg) rises to +Z) */}
+              <div
+                className="pointer-events-none absolute right-0 top-14 bottom-4 w-16 bg-slate-200/45 border-l-2 border-slate-400/70 backdrop-blur-[1px] flex flex-col justify-evenly items-end py-3"
+                style={{
+                  transformOrigin: 'right center',
+                  transform: 'rotateY(82deg)',
+                }}
+              >
+                {config.doorSide === 'right' && (
+                  <div className="w-[82%] h-12 rounded-l-sm border-2 border-amber-800 bg-amber-600/80 shadow-inner flex items-center justify-center">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-200" />
+                  </div>
+                )}
+                {Array.from({ length: config.winRight }).map((_, wIdx) => (
+                  <div
+                    key={wIdx}
+                    className="mr-4 w-9 h-12 rounded-sm border-2 border-sky-700 bg-gradient-to-l from-sky-200/85 via-cyan-100/75 to-sky-300/80 shadow-inner flex items-center justify-center"
+                  >
+                    <span className="w-0.5 h-full bg-sky-700/60" />
+                  </div>
+                ))}
+              </div>
+
+              {/* 3D Raised Student Desks with Eye-Facing Billboard Standees */}
+              <div className="space-y-3 px-6" style={{ transformStyle: 'preserve-3d' }}>
+                {Array.from({ length: seatingRows }).map((_, r) => (
+                  <div key={r} className="grid grid-cols-4 gap-3" style={{ transformStyle: 'preserve-3d' }}>
+                    {Array.from({ length: SEATING_DESK_COLS }).map((__, c) => (
+                      <div
+                        key={`${r}-${c}`}
+                        className="relative rounded-xl border border-amber-700/70 bg-gradient-to-b from-amber-50 to-amber-100/90 shadow-[0_8px_0_#92400e,0_12px_18px_rgba(15,23,42,0.28)]"
+                        style={{ transform: 'translateZ(14px)', transformStyle: 'preserve-3d' }}
+                      >
+                        <div className="rounded-t-xl bg-amber-200/80 border-b border-amber-400/60 px-1 py-px text-center text-[8.5px] font-extrabold text-amber-950">
+                          តុ {r + 1}-{c + 1}
+                        </div>
+                        <div
+                          className="grid grid-cols-2 divide-x divide-amber-300/70"
+                          style={{ transformStyle: 'preserve-3d' }}
+                        >
+                          {(['L', 'R'] as const).map((side) => {
+                            const seatKey = `${r}-${c}-${side}`;
+                            const occId = getSeatOccupantId(rawMap, r, c, side);
+                            const stu = occId ? studentById.get(occId) : null;
+                            if (!isBillboardActive || !stu) {
+                              return renderSeatButton(seatKey, stu, side === 'L' ? 'ឆ' : 'ស', r * 10 + c, true);
+                            }
+                            const isSel = selectedSeatKey === seatKey;
+                            const attStatus = showAttendanceRing ? todayAttendanceMap.get(stu.id) : undefined;
+                            const isLeaderStu =
+                              stu.role === 'ប្រធានថ្នាក់' ||
+                              stu.role === 'អនុប្រធានទី១' ||
+                              stu.role === 'អនុប្រធានទី២';
+                            const ringColor =
+                              isSel
+                                ? 'border-amber-500 ring-2 ring-amber-400'
+                                : attStatus === 'absent'
+                                ? 'border-rose-500 ring-2 ring-rose-400'
+                                : attStatus === 'permission'
+                                ? 'border-amber-400 ring-2 ring-amber-300'
+                                : attStatus === 'late'
+                                ? 'border-indigo-400 ring-2 ring-indigo-300'
+                                : stu.gender === 'ស្រី'
+                                ? 'border-pink-400'
+                                : 'border-sky-400';
+
+                            return (
+                              <div
+                                key={seatKey}
+                                className="relative h-12 flex items-end justify-center"
+                                style={{ transformStyle: 'preserve-3d' }}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleSeatClick(seatKey, stu)}
+                                  className="group absolute bottom-1.5 flex flex-col items-center cursor-pointer focus:outline-none"
+                                  style={{
+                                    transformOrigin: 'bottom center',
+                                    transform:
+                                      'translateZ(6px) rotateZ(calc(var(--cam-rz) * -1)) rotateX(calc(var(--cam-rx) * -1))',
+                                    transition: dragging3d || autoOrbit ? 'none' : 'transform 360ms cubic-bezier(0.22,1,0.36,1)',
+                                  }}
+                                >
+                                  <div className="relative">
+                                    <img
+                                      src={resolveStudentAvatarUrl(
+                                        stu.photoUrl,
+                                        stu.fullNameKh,
+                                        stu.gender,
+                                        r * 10 + c
+                                      )}
+                                      alt={stu.fullNameKh}
+                                      className={`h-8 w-8 rounded-full object-cover bg-white border-2 shadow-md ${ringColor}`}
+                                    />
+                                    {isLeaderStu && (
+                                      <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-1 ring-white" />
+                                    )}
+                                  </div>
+                                  <span className="mt-0.5 max-w-[78px] truncate rounded-full bg-white/95 px-1.5 py-px text-[8.5px] font-extrabold text-slate-900 shadow-sm border border-slate-200/80 whitespace-nowrap">
+                                    {stu.fullNameKh}
+                                  </span>
+                                  <span className="h-2.5 w-0.5 bg-amber-800/70 rounded-full" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: SAVE NEW PRESET ==================== */}
+      {presetModalOpen && canEdit && (
+        <div
+          className="ks-modal-backdrop no-print"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPresetModalOpen(false);
+          }}
+        >
+          <form
+            onSubmit={handleSaveNewPreset}
+            className="ks-modal-sheet max-w-sm rounded-t-3xl sm:rounded-3xl bg-white p-5 shadow-2xl space-y-3.5"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <Layers className="h-4 w-4 text-purple-600" /> រក្សាទុកឈុតប្លង់តុថ្មី
+              </h3>
+              <button type="button" onClick={() => setPresetModalOpen(false)}>
+                <X className="h-5 w-5 text-slate-400" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">ឈ្មោះឈុតប្លង់ *</label>
+              <input
+                type="text"
+                required
+                maxLength={60}
+                value={newPresetName}
+                onChange={(e) => setNewPresetName(e.target.value)}
+                placeholder="ឧ. ឈុតដើមឆ្នាំ, ឈុតប្រឡងឆមាស..."
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold focus:border-purple-500 focus:outline-none"
+              />
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                នឹងរក្សាទុក៖ {assignedIds.size} នាក់ • {seatingRows} ជួរដេក • តុគ្រូ ({config.deskPos}) • ទ្វារ ({config.doorSide}) • បង្អួច {config.winLeft}/{config.winRight}
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPresetModalOpen(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600"
+              >
+                បោះបង់
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-purple-700 px-5 py-2 text-xs font-extrabold text-white hover:bg-purple-800"
+              >
+                រក្សាទុកឈុត
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL: STUDENT INFO CARD (Privacy-Safe per Role) ==================== */}
+      {viewingStudent && (
+        <div
+          className="ks-modal-backdrop no-print"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setViewingStudent(null);
+          }}
+        >
+          <div className="ks-modal-sheet max-w-md rounded-t-3xl sm:rounded-3xl bg-white p-5 shadow-2xl space-y-3.5">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPhotoViewer({
+                      src: resolveStudentAvatarUrl(
+                        viewingStudent.photoUrl,
+                        viewingStudent.fullNameKh,
+                        viewingStudent.gender
+                      ),
+                      title: viewingStudent.fullNameKh,
+                      subtitle: `ថ្នាក់ ${activeClass.name} • អត្តលេខ ${viewingStudent.studentCode || '—'}`,
+                    })
+                  }
+                  className="h-14 w-14 rounded-2xl overflow-hidden border border-slate-200 shrink-0 cursor-zoom-in"
+                >
+                  <img
+                    src={resolveStudentAvatarUrl(
+                      viewingStudent.photoUrl,
+                      viewingStudent.fullNameKh,
+                      viewingStudent.gender
+                    )}
+                    alt={viewingStudent.fullNameKh}
+                    className="h-full w-full object-cover"
+                  />
+                </button>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900 truncate">
+                    {viewingStudent.fullNameKh}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {viewingStudent.fullNameEn || '—'} • {viewingStudent.studentCode}
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                      {viewingStudent.gender}
+                    </span>
+                    <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                      {viewingStudent.role}
+                    </span>
+                    {todayAttendanceMap.get(viewingStudent.id) && (
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                          ATTENDANCE_STATUS_MAP[todayAttendanceMap.get(viewingStudent.id)!].color
+                        }`}
+                      >
+                        ថ្ងៃនេះ៖ {ATTENDANCE_STATUS_MAP[todayAttendanceMap.get(viewingStudent.id)!].label}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <button type="button" onClick={() => setViewingStudent(null)}>
+                <X className="h-5 w-5 text-slate-400" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 p-3.5 text-xs space-y-2 text-slate-700">
+              {!isGuest && viewingStudent.dob && (
+                <p>
+                  <strong>ថ្ងៃកំណើត៖</strong> {formatIsoDobToDmy(viewingStudent.dob)}{' '}
+                  {calculateAgeFromDob(viewingStudent.dob)
+                    ? `(${calculateAgeFromDob(viewingStudent.dob)} ឆ្នាំ)`
+                    : ''}
+                </p>
+              )}
+              <p className="flex items-start gap-1">
+                <MapPin className="h-3.5 w-3.5 text-indigo-500 shrink-0 mt-0.5" />
+                <span>
+                  <strong>ទីកន្លែងកំណើត៖</strong>{' '}
+                  {composeKhmerLocation(
+                    viewingStudent.pobVillage,
+                    viewingStudent.pobCommune,
+                    viewingStudent.pobDistrict,
+                    viewingStudent.pob,
+                    viewingStudent.pobProvince
+                  ) || '—'}
+                </span>
+              </p>
+              <p className="flex items-start gap-1">
+                <MapPin className="h-3.5 w-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                <span>
+                  <strong>ទីលំនៅបច្ចុប្បន្ន៖</strong>{' '}
+                  {composeKhmerLocation(
+                    viewingStudent.addrVillage,
+                    viewingStudent.addrCommune,
+                    viewingStudent.addrDistrict,
+                    viewingStudent.address,
+                    viewingStudent.addrProvince
+                  ) || 'មិនទាន់បំពេញ'}
+                </span>
+              </p>
+              {!isRestrictedViewer && (
+                <div className="pt-2 border-t border-slate-200/70 space-y-1">
+                  <p>
+                    <Users className="inline h-3.5 w-3.5 mr-1 text-slate-500" />
+                    <strong>ទូរស័ព្ទសិស្ស៖</strong> {viewingStudent.studentPhone || '—'}
+                  </p>
+                  <p>
+                    <strong>ឪពុក៖</strong> {viewingStudent.fatherName || '—'} ({viewingStudent.fatherPhone || '—'})
+                  </p>
+                  <p>
+                    <strong>ម្ដាយ៖</strong> {viewingStudent.motherName || '—'} ({viewingStudent.motherPhone || '—'})
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <PhotoViewerModal
+        open={Boolean(photoViewer)}
+        src={photoViewer?.src || ''}
+        title={photoViewer?.title}
+        subtitle={photoViewer?.subtitle}
+        onClose={() => setPhotoViewer(null)}
+      />
+    </div>
+  );
+};

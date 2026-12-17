@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   FolderPlus,
   GraduationCap,
+  Grid,
   Home,
   Loader2,
   LogOut,
@@ -88,6 +89,7 @@ import { deleteUploadedMediaUrls } from './utils/imageHelper';
 import { DashboardView } from './components/DashboardView';
 import { AttendanceSlotTarget, AttendanceView } from './components/AttendanceView';
 import { StudentsView } from './components/StudentsView';
+import { SeatingChartView } from './components/SeatingChartView';
 import {
   TeachingAndAttendanceView,
   TimetableViewRequest,
@@ -154,6 +156,7 @@ const TAB_REQUIRED_TABLES: Record<ActiveTab, string[]> = {
   dashboard: ['attendance_records', 'class_score_sheets', 'teaching_logs'],
   attendance: ['attendance_records', 'class_daily_logs'],
   students: ['attendance_records', 'behavior_logs', 'class_score_sheets'],
+  seating: ['attendance_records'],
   teaching: ['teaching_logs'],
   gradebook: ['attendance_records', 'class_score_sheets'],
   reports: [
@@ -1142,7 +1145,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   // Role-specific Mobile Bottom Navigation & Desktop Sidebar (Unified Shell across Teacher, Class Leader, Student & Guest)
   const { mobileNavItems, desktopNavItems } = useMemo(() => {
     if (session.role === 'class_leader' || session.role === 'student' || session.role === 'guest') {
-      const items: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
+      const mobileItems: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
         { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-4 w-4 shrink-0" /> },
         { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
         { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4 shrink-0" /> },
@@ -1150,7 +1153,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         { id: 'gradebook', label: 'ពិន្ទុ', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4 shrink-0" /> },
         { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4 shrink-0" /> },
       ];
-      return { mobileNavItems: items, desktopNavItems: items };
+      const desktopItems: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
+        { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-4 w-4 shrink-0" /> },
+        { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
+        { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4 shrink-0" /> },
+        { id: 'seating', label: 'ប្លង់តុ', shortLabel: 'ប្លង់តុ', icon: <Grid className="h-4 w-4 shrink-0" /> },
+        { id: 'teaching', label: 'កាលវិភាគ', shortLabel: 'កាលវិភាគ', icon: <BookOpen className="h-4 w-4 shrink-0" /> },
+        { id: 'gradebook', label: 'ពិន្ទុ', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4 shrink-0" /> },
+        { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4 shrink-0" /> },
+      ];
+      return { mobileNavItems: mobileItems, desktopNavItems: desktopItems };
     }
 
     // Both Admin and Teacher (Homeroom & Multi-class Teacher)
@@ -1167,6 +1179,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-4 w-4 shrink-0" /> },
       { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
       { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4 shrink-0" /> },
+      { id: 'seating', label: 'ប្លង់តុ', shortLabel: 'ប្លង់តុ', icon: <Grid className="h-4 w-4 shrink-0" /> },
       { id: 'teaching', label: 'កាលវិភាគ', shortLabel: 'កាលវិភាគ', icon: <BookOpen className="h-4 w-4 shrink-0" /> },
       { id: 'gradebook', label: 'ពិន្ទុ', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4 shrink-0" /> },
       { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4 shrink-0" /> },
@@ -3182,6 +3195,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   saveStatus={saveStatus}
                   cloudSyncError={cloudSyncError}
                   onUpdateOwnStudent={session.role === 'student' ? handleUpdateOwnStudent : undefined}
+                  onOpenSeatingChart={() => navigateToTab('seating')}
                   onSaveStudent={handleSaveStudent}
                   onBulkAddStudents={handleBulkAddStudents}
                   onBulkImportStudentsAndClasses={handleBulkImportStudentsAndClasses}
@@ -3190,6 +3204,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   onSaveBehaviorLog={handleSaveBehaviorLog}
                   onDeleteBehaviorLog={handleDeleteBehaviorLog}
                   onBulkUpdateStudentPins={handleBulkUpdateStudentPins}
+                />
+              )}
+
+              {activeTab === 'seating' && activeClass && (
+                <SeatingChartView
+                  db={db}
+                  activeClass={activeClass}
+                  session={session}
+                  onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                  onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
                 />
               )}
 

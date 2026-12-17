@@ -74,6 +74,7 @@ interface StudentsViewProps {
   saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
   cloudSyncError?: string | null;
   onUpdateOwnStudent?: (updated: Student) => Promise<boolean> | void;
+  onOpenSeatingChart?: () => void;
   onSaveStudent: (student: Student) => void;
   onBulkAddStudents: (students: Student[]) => void;
   onBulkImportStudentsAndClasses?: (
@@ -104,6 +105,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   saveStatus = 'saved',
   cloudSyncError = null,
   onUpdateOwnStudent,
+  onOpenSeatingChart,
   onSaveStudent,
   onBulkAddStudents,
   onBulkImportStudentsAndClasses,
@@ -768,12 +770,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               <LayoutGrid className="h-3.5 w-3.5" /> បញ្ជីសិស្ស
             </button>
             <button
-              onClick={() => setSubTab('seating')}
+              onClick={() => {
+                if (onOpenSeatingChart) onOpenSeatingChart();
+                else setSubTab('seating');
+              }}
               className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
                 subTab === 'seating' ? 'bg-indigo-600 text-white' : 'text-slate-600'
               }`}
             >
-              <Grid className="h-3.5 w-3.5" /> ប្លង់តុ
+              <Grid className="h-3.5 w-3.5" /> {onOpenSeatingChart ? 'ប្លង់តុ (2D/3D) →' : 'ប្លង់តុ'}
             </button>
             {onBulkUpdateStudentPins &&
               (isAdmin || (isTeacher && Boolean(teacherHomeroomId))) && (

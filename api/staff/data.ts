@@ -1106,9 +1106,31 @@ export async function POST(request: Request): Promise<Response> {
           }
           if (latestRow.seating_map && typeof latestRow.seating_map === 'object' && !Array.isArray(latestRow.seating_map)) {
             const cleanMap: Record<string, string> = {};
-            for (const [k, v] of Object.entries(latestRow.seating_map as Record<string, unknown>)) {
-              if (typeof k === 'string' && k.length <= 32 && typeof v === 'string' && v.trim()) {
-                cleanMap[k] = v.trim();
+            const entries = Object.entries(latestRow.seating_map as Record<string, unknown>).slice(0, 200);
+            for (const [k, v] of entries) {
+              if (typeof k !== 'string' || typeof v !== 'string') continue;
+              const trimmed = v.trim();
+              if (!trimmed) continue;
+              if (k === '__meta__deskPos' && (trimmed === 'left' || trimmed === 'center' || trimmed === 'right')) {
+                cleanMap[k] = trimmed;
+              } else if (k === '__meta__doorSide' && (trimmed === 'left' || trimmed === 'right')) {
+                cleanMap[k] = trimmed;
+              } else if (k === '__meta__winLeft' || k === '__meta__winRight') {
+                const n = Math.floor(Number(trimmed));
+                if (Number.isFinite(n) && n >= 0 && n <= 5) {
+                  cleanMap[k] = String(n);
+                }
+              } else if (k === '__meta__presets' && trimmed.length <= 40_000) {
+                try {
+                  const parsed = JSON.parse(trimmed);
+                  if (Array.isArray(parsed) && parsed.length <= 10) {
+                    cleanMap[k] = JSON.stringify(parsed);
+                  }
+                } catch {
+                  // ignore malformed preset blob
+                }
+              } else if (!k.startsWith('__meta__') && k.length <= 32) {
+                cleanMap[k] = trimmed;
               }
             }
             leaderPatch.seating_map = cleanMap;

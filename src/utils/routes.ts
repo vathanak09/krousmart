@@ -6,6 +6,7 @@ export type ProtectedRoutePath =
   | '/attendance'
   | '/students'
   | '/seating'
+  | '/picker'
   | '/teaching'
   | '/gradebook'
   | '/reports'
@@ -44,6 +45,12 @@ export const PROTECTED_ROUTES: RouteDef[] = [
     tab: 'seating',
     titleKh: 'ប្លង់តុ (2D / 3D)',
     allowedRoles: ['admin', 'teacher', 'class_leader', 'student', 'guest'],
+  },
+  {
+    path: '/picker',
+    tab: 'picker',
+    titleKh: 'ហៅឈ្មោះ & ចែកក្រុម',
+    allowedRoles: ['admin', 'teacher'],
   },
   {
     path: '/teaching',

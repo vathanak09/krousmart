@@ -482,6 +482,7 @@ export type ActiveTab =
   | 'attendance'
   | 'students'
   | 'seating'
+  | 'picker'
   | 'teaching'
   | 'gradebook'
   | 'reports'

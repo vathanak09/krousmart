@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Cloud,
   Crown,
+  Dices,
   FileBarChart2,
   FileSpreadsheet,
   FolderPlus,
@@ -90,6 +91,7 @@ import { DashboardView } from './components/DashboardView';
 import { AttendanceSlotTarget, AttendanceView } from './components/AttendanceView';
 import { StudentsView } from './components/StudentsView';
 import { SeatingChartView } from './components/SeatingChartView';
+import { StudentPickerView } from './components/StudentPickerView';
 import {
   TeachingAndAttendanceView,
   TimetableViewRequest,
@@ -157,6 +159,7 @@ const TAB_REQUIRED_TABLES: Record<ActiveTab, string[]> = {
   attendance: ['attendance_records', 'class_daily_logs'],
   students: ['attendance_records', 'behavior_logs', 'class_score_sheets'],
   seating: ['attendance_records'],
+  picker: ['attendance_records'],
   teaching: ['teaching_logs'],
   gradebook: ['attendance_records', 'class_score_sheets'],
   reports: [
@@ -1180,6 +1183,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
       { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4 shrink-0" /> },
       { id: 'seating', label: 'ប្លង់តុ', shortLabel: 'ប្លង់តុ', icon: <Grid className="h-4 w-4 shrink-0" /> },
+      { id: 'picker', label: 'ហៅឈ្មោះ', shortLabel: 'ហៅឈ្មោះ', icon: <Dices className="h-4 w-4 shrink-0" /> },
       { id: 'teaching', label: 'កាលវិភាគ', shortLabel: 'កាលវិភាគ', icon: <BookOpen className="h-4 w-4 shrink-0" /> },
       { id: 'gradebook', label: 'ពិន្ទុ', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4 shrink-0" /> },
       { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4 shrink-0" /> },
@@ -3214,6 +3218,18 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   session={session}
                   onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
                   onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
+                />
+              )}
+
+              {activeTab === 'picker' && activeClass && isManager && (
+                <StudentPickerView
+                  db={db}
+                  activeClass={activeClass}
+                  session={session}
+                  isStaffMode={isStaffMode}
+                  adminUserId={cloudUser?.id}
+                  onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                  onOpenSeatingChart={() => navigateToTab('seating')}
                 />
               )}
 

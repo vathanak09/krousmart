@@ -77,6 +77,10 @@ function getTodayIsoLocal(): string {
   return `${y}-${m}-${d}`;
 }
 
+const MIN_ZOOM_3D = 0.45;
+const MAX_ZOOM_3D = 2.0;
+const clampZoom3d = (z: number) => Math.max(MIN_ZOOM_3D, Math.min(MAX_ZOOM_3D, Number(z.toFixed(3))));
+
 export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
   db,
   activeClass,
@@ -112,7 +116,17 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
   const [autoOrbit, setAutoOrbit] = useState(false);
   const [billboardEnabled, setBillboardEnabled] = useState(true);
   const [dragging3d, setDragging3d] = useState(false);
+  const [wheelZooming3d, setWheelZooming3d] = useState(false);
+  const stage3dRef = useRef<HTMLDivElement | null>(null);
+  const camRef = useRef(cam);
   const drag3dRef = useRef<{ x: number; y: number; rotX: number; rotZ: number } | null>(null);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+  const wheelTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    camRef.current = cam;
+  }, [cam]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -391,16 +405,95 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
     else setCam({ rotX: 54, rotZ: -24, zoom: 0.88 });
   };
 
+  useEffect(() => {
+    if (viewMode !== '3d') return;
+    const el = stage3dRef.current;
+    if (!el) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      // Normalize mouse wheel (line/page) vs trackpad pixel / pinch (ctrlKey) deltas
+      const unitScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1;
+      const dy = e.deltaY * unitScale;
+      if (dy === 0) return;
+      const sensitivity = e.ctrlKey ? 0.01 : 0.0018;
+      const factor = Math.exp(-dy * sensitivity);
+      setWheelZooming3d(true);
+      setCam((prev) => ({
+        ...prev,
+        zoom: clampZoom3d(prev.zoom * factor),
+      }));
+      if (wheelTimerRef.current !== null) window.clearTimeout(wheelTimerRef.current);
+      wheelTimerRef.current = window.setTimeout(() => {
+        setWheelZooming3d(false);
+        wheelTimerRef.current = null;
+      }, 140);
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+      if (wheelTimerRef.current !== null) {
+        window.clearTimeout(wheelTimerRef.current);
+        wheelTimerRef.current = null;
+      }
+      setWheelZooming3d(false);
+      activePointersRef.current.clear();
+      pinchRef.current = null;
+      drag3dRef.current = null;
+      setDragging3d(false);
+    };
+  }, [viewMode]);
+
   const handle3dPointerDown = (e: React.PointerEvent) => {
-    if (e.target instanceof HTMLElement && e.target.closest('button')) return;
+    // Allow single-finger taps on student standee buttons to trigger click normally
+    if (activePointersRef.current.size === 0 && e.target instanceof HTMLElement && e.target.closest('button')) {
+      return;
+    }
     setAutoOrbit(false);
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    setDragging3d(true);
-    drag3dRef.current = { x: e.clientX, y: e.clientY, rotX: cam.rotX, rotZ: cam.rotZ };
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture is unavailable
+    }
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size === 2) {
+      const [p1, p2] = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      pinchRef.current = { startDist: Math.max(10, dist), startZoom: camRef.current.zoom };
+      drag3dRef.current = null;
+      setDragging3d(true);
+      return;
+    }
+
+    if (activePointersRef.current.size === 1) {
+      setDragging3d(true);
+      drag3dRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        rotX: camRef.current.rotX,
+        rotZ: camRef.current.rotZ,
+      };
+    }
   };
 
   const handle3dPointerMove = (e: React.PointerEvent) => {
-    if (!dragging3d || !drag3dRef.current) return;
+    if (!activePointersRef.current.has(e.pointerId)) return;
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size >= 2) {
+      const [p1, p2] = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      if (!pinchRef.current) {
+        pinchRef.current = { startDist: Math.max(10, dist), startZoom: camRef.current.zoom };
+      }
+      const nextZoom = clampZoom3d(pinchRef.current.startZoom * (dist / pinchRef.current.startDist));
+      setCam((prev) => ({ ...prev, zoom: nextZoom }));
+      return;
+    }
+
+    if (!drag3dRef.current) return;
     const dx = e.clientX - drag3dRef.current.x;
     const dy = e.clientY - drag3dRef.current.y;
     setCam((prev) => ({
@@ -410,7 +503,22 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
     }));
   };
 
-  const handle3dPointerUp = () => {
+  const handle3dPointerUp = (e: React.PointerEvent) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchRef.current = null;
+    }
+    if (activePointersRef.current.size === 1) {
+      const [rem] = Array.from(activePointersRef.current.values());
+      drag3dRef.current = {
+        x: rem.x,
+        y: rem.y,
+        rotX: camRef.current.rotX,
+        rotZ: camRef.current.rotZ,
+      };
+      setDragging3d(true);
+      return;
+    }
     setDragging3d(false);
     drag3dRef.current = null;
   };
@@ -1088,7 +1196,7 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setCam((c) => ({ ...c, zoom: Math.max(0.45, Number((c.zoom - 0.1).toFixed(2))) }))}
+                onClick={() => setCam((c) => ({ ...c, zoom: clampZoom3d(c.zoom - 0.1) }))}
                 className="rounded-lg border border-white/20 bg-white/10 p-1.5 hover:bg-white/20"
                 title="បង្រួម"
               >
@@ -1097,7 +1205,7 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
               <span className="text-[11px] font-mono w-10 text-center">{Math.round(cam.zoom * 100)}%</span>
               <button
                 type="button"
-                onClick={() => setCam((c) => ({ ...c, zoom: Math.min(1.4, Number((c.zoom + 0.1).toFixed(2))) }))}
+                onClick={() => setCam((c) => ({ ...c, zoom: clampZoom3d(c.zoom + 0.1) }))}
                 className="rounded-lg border border-white/20 bg-white/10 p-1.5 hover:bg-white/20"
                 title="ពង្រីក"
               >
@@ -1116,11 +1224,12 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
 
           <p className="text-[11px] text-indigo-200 flex items-center gap-1.5">
             <Orbit className="h-3.5 w-3.5 text-amber-300 shrink-0" />
-            អូសលើប្លង់ដើម្បីបង្វិល 360° ឬចុចលើកន្លែងអង្គុយដើម្បីមើលព័ត៌មាន/ដូរតុ ({Math.round(cam.rotX)}° tilt • {Math.round(((cam.rotZ % 360) + 360) % 360)}° orbit)
+            អូសដើម្បីបង្វិល 360° • Mouse wheel / Trackpad ឬខ្ទាស់ម្រាមដៃ 2 ដើម្បី Zoom ({Math.round(cam.rotX)}° tilt • {Math.round(((cam.rotZ % 360) + 360) % 360)}° orbit)
           </p>
 
           {/* 3D Interactive Stage */}
           <div
+            ref={stage3dRef}
             onPointerDown={handle3dPointerDown}
             onPointerMove={handle3dPointerMove}
             onPointerUp={handle3dPointerUp}
@@ -1140,7 +1249,10 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                 width: '760px',
                 transformStyle: 'preserve-3d',
                 transform: `scale(${cam.zoom}) rotateX(${cam.rotX}deg) rotateZ(${cam.rotZ}deg)`,
-                transition: dragging3d || autoOrbit ? 'none' : 'transform 360ms cubic-bezier(0.22,1,0.36,1)',
+                transition:
+                  dragging3d || wheelZooming3d || autoOrbit
+                    ? 'none'
+                    : 'transform 360ms cubic-bezier(0.22,1,0.36,1)',
               }}
             >
               {/* Upright 3D Blackboard Wall */}

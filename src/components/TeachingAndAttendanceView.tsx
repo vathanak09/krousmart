@@ -141,6 +141,7 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
 }) => {
   const isManager = session.role === 'admin' || session.role === 'teacher';
   const canEditLogs = isManager || session.role === 'class_leader';
+  const canEditClassTimetable = isManager || session.role === 'class_leader';
 
   const [subTab, setSubTab] = useState<'logs' | 'timetable'>(
     initialViewRequest?.subTab || 'timetable'
@@ -391,7 +392,9 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
       matchedTeacher?.fullName ??
       (timetableMode === 'teacher' ? selectedTeacher?.fullName || '' : '');
 
-    if (!isManager && !existing) return;
+    const canEditThisSlot =
+      isManager || (canEditClassTimetable && timetableMode === 'classroom');
+    if (!canEditThisSlot && !existing) return;
 
     const defaultSubId =
       existing?.slot.subjectId ||
@@ -524,7 +527,7 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
             >
               <Printer className="h-3.5 w-3.5" /> បោះពុម្ព
             </button>
-            {isManager && (
+            {canEditClassTimetable && timetableMode === 'classroom' && (
               <button
                 type="button"
                 onClick={() =>
@@ -994,7 +997,7 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                                       className={`border-r last:border-r-0 border-slate-700 p-1.5 align-middle transition ${
                                         matchedSlot
                                           ? 'bg-white hover:bg-indigo-50/70 cursor-pointer'
-                                          : isManager
+                                          : canEditClassTimetable
                                           ? 'ks-tt-hatch hover:bg-slate-200/80 cursor-pointer'
                                           : 'ks-tt-hatch'
                                       }`}
@@ -1014,7 +1017,7 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                                         </div>
                                       ) : (
                                         <div className="min-h-[42px] flex items-center justify-center text-xs font-bold text-slate-400 opacity-0 hover:opacity-100 no-print">
-                                          {isManager ? '+' : ''}
+                                          {canEditClassTimetable ? '+' : ''}
                                         </div>
                                       )}
                                     </td>
@@ -1292,7 +1295,9 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
               <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                 <div className="min-w-0">
                   <h3 className="text-sm font-extrabold text-slate-900 truncate">
-                    {isManager ? 'កែសម្រួលម៉ោងកាលវិភាគ' : 'ព័ត៌មានម៉ោងសិក្សា'}
+                    {isManager || (canEditClassTimetable && timetableMode === 'classroom')
+                      ? 'កែសម្រួលម៉ោងកាលវិភាគ'
+                      : 'ព័ត៌មានម៉ោងសិក្សា'}
                   </h3>
                   <p className="text-[11px] text-slate-500">
                     {dayLabel} • <strong>{cellModal.row.timeLabel}</strong> ({cellModal.row.session})
@@ -1303,7 +1308,7 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                 </button>
               </div>
 
-              {isManager ? (
+              {isManager || (canEditClassTimetable && timetableMode === 'classroom') ? (
                 <>
                   {timetableMode === 'teacher' && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

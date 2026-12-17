@@ -1075,6 +1075,71 @@ export async function POST(request: Request): Promise<Response> {
       if (!Array.isArray(rawRows) || rawRows.length === 0) continue;
 
       if (ctx.payload.role === 'class_leader') {
+        // Strictly scoped field-level update for Class Leader's own class timetable & seating chart only
+        if (table === 'classrooms') {
+          const onlyClassId = Array.from(ctx.allowedClassIds)[0];
+          if (!onlyClassId) {
+            return jsonError('រកមិនឃើញថ្នាក់រៀនរបស់អ្នកទេ។', 403);
+          }
+          for (const row of rawRows) {
+            const targetId = String(row.id || row.class_id || '');
+            if (!targetId || targetId !== onlyClassId) {
+              return jsonError('ប្រធាន/អនុប្រធានថ្នាក់អាចកែប្រែបានតែកាលវិភាគ និងប្លង់តុថ្នាក់ខ្លួនប៉ុណ្ណោះ។', 403);
+            }
+          }
+          const latestRow = rawRows[rawRows.length - 1];
+          const leaderPatch: Record<string, unknown> = { updated_at: nowIso };
+          if (Array.isArray(latestRow.timetable)) {
+            leaderPatch.timetable = latestRow.timetable;
+          }
+          if ('seating_rows' in latestRow) {
+            const rawRowsNum = Math.floor(Number(latestRow.seating_rows));
+            leaderPatch.seating_rows = Number.isFinite(rawRowsNum)
+              ? Math.max(6, Math.min(9, rawRowsNum))
+              : 6;
+          }
+          if ('seating_cols' in latestRow) {
+            const rawColsNum = Math.floor(Number(latestRow.seating_cols));
+            leaderPatch.seating_cols = Number.isFinite(rawColsNum)
+              ? Math.max(1, Math.min(6, rawColsNum))
+              : 4;
+          }
+          if (latestRow.seating_map && typeof latestRow.seating_map === 'object' && !Array.isArray(latestRow.seating_map)) {
+            const cleanMap: Record<string, string> = {};
+            for (const [k, v] of Object.entries(latestRow.seating_map as Record<string, unknown>)) {
+              if (typeof k === 'string' && k.length <= 32 && typeof v === 'string' && v.trim()) {
+                cleanMap[k] = v.trim();
+              }
+            }
+            leaderPatch.seating_map = cleanMap;
+          }
+          if (Object.keys(leaderPatch).length <= 1) {
+            continue;
+          }
+          let { data: clsUpdated, error: clsErr } = await ctx.supabase
+            .from('classrooms')
+            .update(leaderPatch)
+            .eq('teacher_id', ownerId)
+            .eq('id', onlyClassId)
+            .select('id');
+          if (clsErr && String(clsErr.message || '').toLowerCase().includes('updated_at')) {
+            const { updated_at: _u, ...rest } = leaderPatch;
+            const retry = await ctx.supabase
+              .from('classrooms')
+              .update(rest)
+              .eq('teacher_id', ownerId)
+              .eq('id', onlyClassId)
+              .select('id');
+            clsUpdated = retry.data;
+            clsErr = retry.error;
+          }
+          if (clsErr) throw new Error(`classrooms: ${clsErr.message}`);
+          if (!Array.isArray(clsUpdated) || clsUpdated.length === 0) {
+            return jsonError('រកមិនឃើញថ្នាក់រៀនសម្រាប់រក្សាទុកទេ។', 404);
+          }
+          wroteCount += 1;
+          continue;
+        }
         if (!CLASS_LEADER_WRITE_TABLES.has(table)) {
           return jsonError(`ប្រធាន/អនុប្រធានថ្នាក់គ្មានសិទ្ធិកែប្រែតារាង ${table} ទេ។`, 403);
         }

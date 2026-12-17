@@ -759,6 +759,30 @@ export async function syncStaffDatabaseToCloud(
     (l) => teachingLogCoreRow(ownerId, l)
   );
 
+  // Class leaders may update ONLY timetable & seating chart fields on their own class
+  if (session.role === 'class_leader') {
+    const leaderClassId = session.assignedClassIds[0];
+    const leaderCls = leaderClassId
+      ? slices.classes.find((c) => c.id === leaderClassId)
+      : undefined;
+    if (leaderCls) {
+      const prevSig = prevState?.tables.classrooms?.get(leaderCls.id);
+      const nextSig = nextState.tables.classrooms?.get(leaderCls.id);
+      if (forceFull || (prevSig !== undefined && prevSig !== nextSig)) {
+        changes.classrooms = [
+          {
+            id: leaderCls.id,
+            class_id: leaderCls.id,
+            timetable: leaderCls.timetable || [],
+            seating_rows: Math.max(6, Math.min(9, Number(leaderCls.seatingRows) || 6)),
+            seating_cols: leaderCls.seatingCols || 4,
+            seating_map: leaderCls.seatingMap || {},
+          },
+        ];
+      }
+    }
+  }
+
   let selfTeacherPayload: Record<string, unknown> | undefined;
 
   if (session.role === 'teacher') {

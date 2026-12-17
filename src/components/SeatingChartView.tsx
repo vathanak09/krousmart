@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Bookmark,
   Box,
   Check,
@@ -17,9 +18,12 @@ import {
   Printer,
   RotateCcw,
   Save,
+  Search,
   Shuffle,
   Trash2,
   UserCheck,
+  UserMinus,
+  UserPlus,
   Users,
   X,
   ZoomIn,
@@ -81,6 +85,17 @@ const MIN_ZOOM_3D = 0.45;
 const MAX_ZOOM_3D = 2.0;
 const clampZoom3d = (z: number) => Math.max(MIN_ZOOM_3D, Math.min(MAX_ZOOM_3D, Number(z.toFixed(3))));
 
+function formatSeatLabel(seatKey: string): string {
+  const parts = seatKey.split('-');
+  const r = Number(parts[0]);
+  const c = Number(parts[1]);
+  const side = parts[2] === 'R' ? 'ស្ដាំ' : parts[2] === 'L' ? 'ឆ្វេង' : '';
+  if (!Number.isFinite(r) || !Number.isFinite(c)) return seatKey;
+  return side ? `តុ ${r + 1}-${c + 1} (${side})` : `តុ ${r + 1}-${c + 1}`;
+}
+
+type PickerFilterMode = 'all' | 'unassigned' | 'boy' | 'girl';
+
 export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
   db,
   activeClass,
@@ -101,10 +116,20 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
   const [showAttendanceRing, setShowAttendanceRing] = useState(true);
   const [arrangeMode, setArrangeMode] = useState<AutoArrangeMode>('order');
 
-  // Seat editing & inspection modals
-  const [selectedSeatKey, setSelectedSeatKey] = useState<string | null>(null);
+  // Seat editing, swap mode & inspection modals
+  const [swapSourceSeatKey, setSwapSourceSeatKey] = useState<string | null>(null);
+  const [pickerSeatKey, setPickerSeatKey] = useState<string | null>(null);
+  const [pickerSearch, setPickerSearch] = useState('');
+  const [pickerFilter, setPickerFilter] = useState<PickerFilterMode>('all');
+  const pickerSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
+  const [viewingSeatKey, setViewingSeatKey] = useState<string | null>(null);
   const [photoViewer, setPhotoViewer] = useState<{ src: string; title: string; subtitle?: string } | null>(null);
+
+  // Long-press gesture refs (shared across 2D & 3D seat buttons)
+  const holdTimerRef = useRef<number | null>(null);
+  const holdStartRef = useRef<{ x: number; y: number; seatKey: string } | null>(null);
+  const suppressClickRef = useRef(false);
 
   // Preset save modal
   const [presetModalOpen, setPresetModalOpen] = useState(false);
@@ -134,8 +159,27 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
   };
 
   useEffect(() => {
-    setSelectedSeatKey(null);
+    setSwapSourceSeatKey(null);
+    setPickerSeatKey(null);
+    setViewingStudent(null);
+    setViewingSeatKey(null);
   }, [activeClass.id]);
+
+  useEffect(() => {
+    return () => {
+      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pickerSeatKey) return;
+    setPickerSearch('');
+    setPickerFilter('all');
+    if (window.innerWidth >= 640) {
+      const t = window.setTimeout(() => pickerSearchInputRef.current?.focus(), 60);
+      return () => window.clearTimeout(t);
+    }
+  }, [pickerSeatKey]);
 
   useEffect(() => {
     if (!autoOrbit || viewMode !== '3d') return;
@@ -186,25 +230,61 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
   const seatingRows = clampSeatingRows(activeClass.seatingRows);
   const config = useMemo(() => getSeatingConfig(rawMap), [rawMap]);
 
-  const { assignedIds, unassignedCount, totalCapacity } = useMemo(() => {
+  const { assignedIds, unassignedCount, totalCapacity, studentSeatKeyMap } = useMemo(() => {
     const ids = new Set<string>();
+    const stuToSeat = new Map<string, string>();
     for (let r = 0; r < seatingRows; r++) {
       for (let c = 0; c < SEATING_DESK_COLS; c++) {
         const l = getSeatOccupantId(rawMap, r, c, 'L');
         const rr = getSeatOccupantId(rawMap, r, c, 'R');
-        if (l && studentById.has(l)) ids.add(l);
-        if (rr && studentById.has(rr)) ids.add(rr);
+        if (l && studentById.has(l)) {
+          ids.add(l);
+          stuToSeat.set(l, `${r}-${c}-L`);
+        }
+        if (rr && studentById.has(rr)) {
+          ids.add(rr);
+          stuToSeat.set(rr, `${r}-${c}-R`);
+        }
       }
     }
     return {
       assignedIds: ids,
       unassignedCount: classStudents.filter((s) => !ids.has(s.id)).length,
       totalCapacity: SEATING_DESK_COLS * seatingRows * 2,
+      studentSeatKeyMap: stuToSeat,
     };
   }, [rawMap, seatingRows, studentById, classStudents]);
 
-  const selectedSeatValue = selectedSeatKey ? resolveSeatValue(rawMap, selectedSeatKey) : '';
-  const selectedSeatStudent = selectedSeatValue ? studentById.get(selectedSeatValue) : undefined;
+  const pickerSeatOccupantId = pickerSeatKey ? resolveSeatValue(rawMap, pickerSeatKey) : '';
+  const pickerSeatStudent = pickerSeatOccupantId ? studentById.get(pickerSeatOccupantId) : undefined;
+  const swapSourceStudent = swapSourceSeatKey
+    ? studentById.get(resolveSeatValue(rawMap, swapSourceSeatKey))
+    : undefined;
+
+  const pickerStudents = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    return [...classStudents]
+      .filter((s) => {
+        if (pickerFilter === 'unassigned' && assignedIds.has(s.id)) return false;
+        if (pickerFilter === 'boy' && s.gender !== 'ប្រុស') return false;
+        if (pickerFilter === 'girl' && s.gender !== 'ស្រី') return false;
+        if (!q) return true;
+        return (
+          s.fullNameKh.toLowerCase().includes(q) ||
+          (s.fullNameEn || '').toLowerCase().includes(q) ||
+          (s.studentCode || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aCurrent = a.id === pickerSeatOccupantId ? -1 : 0;
+        const bCurrent = b.id === pickerSeatOccupantId ? -1 : 0;
+        if (aCurrent !== bCurrent) return aCurrent - bCurrent;
+        const aUn = assignedIds.has(a.id) ? 1 : 0;
+        const bUn = assignedIds.has(b.id) ? 1 : 0;
+        if (aUn !== bUn) return aUn - bUn;
+        return a.fullNameKh.localeCompare(b.fullNameKh, 'km');
+      });
+  }, [classStudents, pickerSearch, pickerFilter, assignedIds, pickerSeatOccupantId]);
 
   // Perspective-adjusted indices (Teacher View rotates 180°: bottom board, flipped left<->right)
   const displayRows = useMemo(
@@ -248,7 +328,8 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
   const handleRowCountChange = (rows: number) => {
     if (!canEdit) return;
     commitMapUpdate({ ...rawMap }, rows);
-    setSelectedSeatKey(null);
+    setSwapSourceSeatKey(null);
+    setPickerSeatKey(null);
   };
 
   const handleDeskPosChange = (deskPos: TeacherDeskPosition) => {
@@ -280,7 +361,8 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
       presets: config.presets,
     });
     commitMapUpdate(nextMap, rows);
-    setSelectedSeatKey(null);
+    setSwapSourceSeatKey(null);
+    setPickerSeatKey(null);
     showToast(
       arrangeMode === 'alternate_gender'
         ? 'បានរៀបប្លង់តុឆ្លាស់ប្រុស–ស្រីរួចរាល់!'
@@ -292,35 +374,97 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
     if (!canEdit) return;
     if (!window.confirm(`សម្អាតឈ្មោះសិស្សទាំងអស់ពីប្លង់តុថ្នាក់ ${activeClass.name} មែនទេ?`)) return;
     commitMapUpdate(clearPureSeatsPreservingMeta(rawMap));
-    setSelectedSeatKey(null);
+    setSwapSourceSeatKey(null);
+    setPickerSeatKey(null);
     showToast('បានសម្អាតប្លង់តុរួចរាល់ (ឈុតប្លង់ដែលបានរក្សាទុកនៅដដែល)។');
   };
 
-  const handleSeatClick = (seatKey: string, occupant?: Student | null) => {
-    if (!canEdit) {
-      if (occupant) setViewingStudent(occupant);
-      return;
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
     }
-    if (!selectedSeatKey) {
-      setSelectedSeatKey(seatKey);
-      return;
-    }
-    if (selectedSeatKey === seatKey) {
-      setSelectedSeatKey(null);
-      return;
-    }
-    const nextMap = { ...rawMap };
-    const firstStu = resolveSeatValue(nextMap, selectedSeatKey);
-    const secondStu = resolveSeatValue(nextMap, seatKey);
-    setSeatMapValue(nextMap, selectedSeatKey, secondStu);
-    setSeatMapValue(nextMap, seatKey, firstStu);
-    commitMapUpdate(nextMap);
-    setSelectedSeatKey(null);
-    showToast('បានប្ដូរកន្លែងអង្គុយរួចរាល់!');
+    holdStartRef.current = null;
   };
 
-  const handleAssignStudent = (studentId: string) => {
-    if (!canEdit || !selectedSeatKey) return;
+  const openSeatPicker = (seatKey: string) => {
+    if (!canEdit) return;
+    setViewingStudent(null);
+    setViewingSeatKey(null);
+    setSwapSourceSeatKey(null);
+    setPickerSeatKey(seatKey);
+  };
+
+  const handleSeatClick = (seatKey: string, occupant?: Student | null) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    if (swapSourceSeatKey && canEdit) {
+      if (swapSourceSeatKey === seatKey) {
+        setSwapSourceSeatKey(null);
+        return;
+      }
+      const nextMap = { ...rawMap };
+      const firstStu = resolveSeatValue(nextMap, swapSourceSeatKey);
+      const secondStu = resolveSeatValue(nextMap, seatKey);
+      setSeatMapValue(nextMap, swapSourceSeatKey, secondStu);
+      setSeatMapValue(nextMap, seatKey, firstStu);
+      commitMapUpdate(nextMap);
+      setSwapSourceSeatKey(null);
+      showToast('បានដូរកន្លែងអង្គុយរួចរាល់!');
+      return;
+    }
+    if (occupant) {
+      setViewingStudent(occupant);
+      setViewingSeatKey(seatKey);
+      return;
+    }
+    if (canEdit) {
+      openSeatPicker(seatKey);
+    }
+  };
+
+  const makeSeatGestureHandlers = (seatKey: string, occupant?: Student | null) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      suppressClickRef.current = false;
+      clearHoldTimer();
+      if (!canEdit || !occupant || swapSourceSeatKey) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      holdStartRef.current = { x: e.clientX, y: e.clientY, seatKey };
+      holdTimerRef.current = window.setTimeout(() => {
+        suppressClickRef.current = true;
+        holdTimerRef.current = null;
+        holdStartRef.current = null;
+        try {
+          navigator.vibrate?.(25);
+        } catch {
+          // ignore vibrate unsupported
+        }
+        openSeatPicker(seatKey);
+      }, 450);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
+      const start = holdStartRef.current;
+      if (!start) return;
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) {
+        clearHoldTimer();
+      }
+    },
+    onPointerUp: clearHoldTimer,
+    onPointerCancel: clearHoldTimer,
+    onPointerLeave: clearHoldTimer,
+    onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => {
+      if (canEdit && occupant && !swapSourceSeatKey) {
+        e.preventDefault();
+        clearHoldTimer();
+        openSeatPicker(seatKey);
+      }
+    },
+  });
+
+  const handleAssignStudentToSeat = (seatKey: string, studentId: string) => {
+    if (!canEdit || !seatKey) return;
     const nextMap = { ...rawMap };
     if (studentId) {
       for (const [k, v] of Object.entries(nextMap)) {
@@ -329,9 +473,15 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
         }
       }
     }
-    setSeatMapValue(nextMap, selectedSeatKey, studentId);
+    setSeatMapValue(nextMap, seatKey, studentId);
     commitMapUpdate(nextMap);
-    setSelectedSeatKey(null);
+    setPickerSeatKey(null);
+    if (studentId) {
+      const stu = studentById.get(studentId);
+      showToast(`បានដាក់ ${stu?.fullNameKh || 'សិស្ស'} ចូល ${formatSeatLabel(seatKey)}!`);
+    } else {
+      showToast(`បានដកសិស្សចេញពី ${formatSeatLabel(seatKey)}។`);
+    }
   };
 
   // ==================== MULTIPLE LAYOUT PRESETS CRUD ====================
@@ -365,7 +515,8 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
   const handleLoadPreset = (preset: SeatingPreset) => {
     if (!canEdit) return;
     onUpdateClassroom(applySeatingPreset(activeClass, preset));
-    setSelectedSeatKey(null);
+    setSwapSourceSeatKey(null);
+    setPickerSeatKey(null);
     showToast(`បានផ្ទុកឈុត «${preset.name}»!`);
   };
 
@@ -493,13 +644,15 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
       return;
     }
 
-    if (!drag3dRef.current) return;
-    const dx = e.clientX - drag3dRef.current.x;
-    const dy = e.clientY - drag3dRef.current.y;
+    const drag = drag3dRef.current;
+    if (!drag) return;
+    const nextRotZ = drag.rotZ + (e.clientX - drag.x) * 0.45;
+    const nextRotX = Math.max(5, Math.min(82, drag.rotX - (e.clientY - drag.y) * 0.35));
+    camRef.current = { ...camRef.current, rotZ: nextRotZ, rotX: nextRotX };
     setCam((prev) => ({
       ...prev,
-      rotZ: drag3dRef.current!.rotZ + dx * 0.45,
-      rotX: Math.max(5, Math.min(82, drag3dRef.current!.rotX - dy * 0.35)),
+      rotZ: nextRotZ,
+      rotX: nextRotX,
     }));
   };
 
@@ -575,7 +728,7 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
     seed: number,
     compact3d = false
   ) => {
-    const isSel = selectedSeatKey === seatKey;
+    const isSel = swapSourceSeatKey === seatKey || pickerSeatKey === seatKey;
     const attStatus = stu && showAttendanceRing ? todayAttendanceMap.get(stu.id) : undefined;
     const attRing = stu ? getAttendanceRingCls(stu.id) : '';
     const isLeaderStu =
@@ -585,17 +738,30 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
       <button
         key={seatKey}
         type="button"
+        {...makeSeatGestureHandlers(seatKey, stu)}
         onClick={() => handleSeatClick(seatKey, stu)}
-        className={`relative flex flex-col items-center justify-center p-1.5 text-center min-w-0 transition ${
+        style={{ WebkitTouchCallout: 'none' }}
+        title={
+          stu
+            ? canEdit
+              ? `${stu.fullNameKh} — ចុចមើលព័ត៌មាន • សង្កត់/Right-click ដើម្បីប្ដូរ`
+              : stu.fullNameKh
+            : canEdit
+            ? 'ចុចដើម្បីជ្រើសសិស្សដាក់តុ'
+            : fallbackLabel
+        }
+        className={`relative flex flex-col items-center justify-center p-1.5 text-center min-w-0 select-none transition ${
           compact3d ? 'min-h-[54px]' : infoDensity === 'compact' ? 'min-h-[44px]' : infoDensity === 'detailed' ? 'min-h-[78px]' : 'min-h-[66px]'
         } ${
           isSel
-            ? 'bg-amber-100 ring-2 ring-inset ring-amber-500'
+            ? 'bg-amber-100 ring-2 ring-inset ring-amber-500 animate-pulse'
             : attRing
             ? attRing
             : stu
             ? 'bg-white hover:bg-indigo-50/70'
-            : 'bg-slate-50/70 hover:bg-slate-100/80'
+            : canEdit
+            ? 'bg-slate-50/70 hover:bg-indigo-50/50 cursor-pointer'
+            : 'bg-slate-50/70'
         }`}
       >
         {stu ? (
@@ -618,7 +784,8 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
               <img
                 src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, seed)}
                 alt={stu.fullNameKh}
-                className={`${compact3d ? 'h-6 w-6' : 'h-7 w-7'} rounded-md object-cover mb-0.5 shrink-0 border border-slate-200`}
+                draggable={false}
+                className={`${compact3d ? 'h-6 w-6' : 'h-7 w-7'} rounded-md object-cover mb-0.5 shrink-0 border border-slate-200 pointer-events-none`}
               />
             )}
             <p className={`${compact3d ? 'text-[9.5px]' : 'text-[10.5px]'} font-bold text-slate-900 leading-tight line-clamp-1 w-full`}>
@@ -641,7 +808,10 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
             )}
           </>
         ) : (
-          <span className="text-[9.5px] font-semibold text-slate-400">{fallbackLabel}</span>
+          <span className="inline-flex items-center gap-0.5 text-[9.5px] font-semibold text-slate-400">
+            {canEdit && <Plus className="h-2.5 w-2.5 text-slate-300" />}
+            {fallbackLabel}
+          </span>
         )}
       </button>
     );
@@ -982,47 +1152,31 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
         )}
       </div>
 
-      {/* Selected Seat Quick Editor Bar */}
-      {selectedSeatKey && canEdit && (
-        <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-amber-50 border border-amber-300 p-3 text-xs shadow-xs no-print">
-          <span className="font-extrabold text-amber-950 shrink-0">
-            កំពុងជ្រើសតុ ({selectedSeatKey.replace(/-L$/, ' ឆ្វេង').replace(/-R$/, ' ស្ដាំ')})៖
-          </span>
-          <AppSelect
-            value={selectedSeatValue}
-            onChange={handleAssignStudent}
-            title="ជ្រើសសិស្សដាក់តុ"
-            placeholder="— ទុកទំនេរ —"
-            searchable
-            allowClear
-            options={[
-              { value: '', label: '— ទុកទំនេរ —' },
-              ...classStudents.map((s) => ({
-                value: s.id,
-                label: s.fullNameKh,
-                subLabel: assignedIds.has(s.id) ? `${s.studentCode} • មានតុរួច` : s.studentCode,
-              })),
-            ]}
-            className="flex-1 min-w-[180px] rounded-xl border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-bold"
-          />
-          {selectedSeatStudent && (
-            <button
-              type="button"
-              onClick={() => setViewingStudent(selectedSeatStudent)}
-              className="inline-flex items-center gap-1 rounded-xl bg-white border border-indigo-200 px-3 py-1.5 font-bold text-indigo-700 hover:bg-indigo-50"
-            >
-              <Info className="h-3.5 w-3.5" /> ព័ត៌មានសិស្ស
-            </button>
-          )}
+      {/* Active Swap Mode Banner */}
+      {swapSourceSeatKey && canEdit ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-amber-50 border-2 border-amber-400 px-3.5 py-2.5 text-xs shadow-xs no-print">
+          <div className="flex items-center gap-2 min-w-0 font-extrabold text-amber-950">
+            <ArrowLeftRight className="h-4 w-4 text-amber-600 shrink-0" />
+            <span className="truncate">
+              កំពុងដូរតុ៖ ជ្រើសតុគោលដៅដើម្បីដូរជាមួយ{' '}
+              {swapSourceStudent ? `«${swapSourceStudent.fullNameKh}»` : formatSeatLabel(swapSourceSeatKey)}
+            </span>
+          </div>
           <button
             type="button"
-            onClick={() => setSelectedSeatKey(null)}
-            className="rounded-xl bg-white px-3 py-1.5 font-bold text-slate-600 border border-amber-200"
+            onClick={() => setSwapSourceSeatKey(null)}
+            className="rounded-xl bg-white px-3 py-1.5 font-bold text-slate-700 border border-amber-300 hover:bg-amber-100 shrink-0"
           >
-            បិទ
+            បោះបង់
           </button>
         </div>
-      )}
+      ) : canEdit ? (
+        <p className="text-[11px] text-slate-500 px-1 flex flex-wrap items-center gap-x-3 gap-y-1 no-print">
+          <span>💡 ចុចតុទំនេរ៖ បញ្ចូលសិស្ស</span>
+          <span>• ចុចសិស្ស៖ មើលព័ត៌មាន</span>
+          <span>• ចុចសង្កត់ (Hold) ឬ Right-click៖ ប្ដូរ / ដូរតុ / ដកចេញ</span>
+        </p>
+      ) : null}
 
       {/* ==================== 2D PRINTABLE SEATING CHART ==================== */}
       {viewMode === '2d' && (
@@ -1368,7 +1522,7 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                             if (!isBillboardActive || !stu) {
                               return renderSeatButton(seatKey, stu, side === 'L' ? 'ឆ' : 'ស', r * 10 + c, true);
                             }
-                            const isSel = selectedSeatKey === seatKey;
+                            const isSel = swapSourceSeatKey === seatKey || pickerSeatKey === seatKey;
                             const attStatus = showAttendanceRing ? todayAttendanceMap.get(stu.id) : undefined;
                             const isLeaderStu =
                               stu.role === 'ប្រធានថ្នាក់' ||
@@ -1395,9 +1549,16 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                               >
                                 <button
                                   type="button"
+                                  {...makeSeatGestureHandlers(seatKey, stu)}
                                   onClick={() => handleSeatClick(seatKey, stu)}
-                                  className="group absolute bottom-1.5 flex flex-col items-center cursor-pointer focus:outline-none"
+                                  title={
+                                    canEdit
+                                      ? `${stu.fullNameKh} — ចុចមើលព័ត៌មាន • សង្កត់/Right-click ដើម្បីប្ដូរ`
+                                      : stu.fullNameKh
+                                  }
+                                  className="group absolute bottom-1.5 flex flex-col items-center cursor-pointer select-none focus:outline-none"
                                   style={{
+                                    WebkitTouchCallout: 'none',
                                     transformOrigin: 'bottom center',
                                     transform:
                                       'translateZ(6px) rotateZ(calc(var(--cam-rz) * -1)) rotateX(calc(var(--cam-rx) * -1))',
@@ -1413,7 +1574,8 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                                         r * 10 + c
                                       )}
                                       alt={stu.fullNameKh}
-                                      className={`h-8 w-8 rounded-full object-cover bg-white border-2 shadow-md ${ringColor}`}
+                                      draggable={false}
+                                      className={`h-8 w-8 rounded-full object-cover bg-white border-2 shadow-md pointer-events-none ${ringColor}`}
                                     />
                                     {isLeaderStu && (
                                       <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-1 ring-white" />
@@ -1492,12 +1654,195 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
         </div>
       )}
 
+      {/* ==================== MODAL: SEARCH & SELECT STUDENT FOR SEAT ==================== */}
+      {pickerSeatKey && canEdit && (
+        <div
+          className="ks-modal-backdrop no-print"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPickerSeatKey(null);
+          }}
+        >
+          <div className="ks-modal-card max-w-md w-full rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl">
+            <div className="shrink-0 p-4 pb-3 border-b border-slate-100 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+                    <UserPlus className="h-4 w-4 text-indigo-600 shrink-0" />
+                    <span className="truncate">
+                      {pickerSeatStudent ? 'ប្ដូរ / កែប្រែសិស្ស' : 'បញ្ចូលសិស្សចូលតុ'} — {formatSeatLabel(pickerSeatKey)}
+                    </span>
+                  </h3>
+                  {pickerSeatStudent && (
+                    <p className="mt-0.5 text-[11px] text-slate-500 truncate">
+                      កំពុងអង្គុយ៖ <strong className="text-slate-800">{pickerSeatStudent.fullNameKh}</strong>
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPickerSeatKey(null)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 shrink-0"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              {pickerSeatStudent && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSwapSourceSeatKey(pickerSeatKey);
+                      setPickerSeatKey(null);
+                    }}
+                    className="inline-flex flex-1 min-w-[120px] items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-extrabold text-amber-900 hover:bg-amber-100"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
+                    ដូរកន្លែង (Swap)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewingStudent(pickerSeatStudent);
+                      setViewingSeatKey(pickerSeatKey);
+                      setPickerSeatKey(null);
+                    }}
+                    className="inline-flex items-center justify-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
+                  >
+                    <Info className="h-3.5 w-3.5 shrink-0" />
+                    ព័ត៌មាន
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAssignStudentToSeat(pickerSeatKey, '')}
+                    className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                  >
+                    <UserMinus className="h-3.5 w-3.5 shrink-0" />
+                    ដកចេញ
+                  </button>
+                </div>
+              )}
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                <input
+                  ref={pickerSearchInputRef}
+                  type="text"
+                  value={pickerSearch}
+                  onChange={(e) => setPickerSearch(e.target.value)}
+                  placeholder="ស្វែងរកឈ្មោះសិស្ស ឬអត្តលេខ..."
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50 pl-9 pr-8 py-2 text-xs font-bold text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                />
+                {pickerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setPickerSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 text-[11px] font-bold">
+                {(
+                  [
+                    ['all', `ទាំងអស់ (${classStudents.length})`],
+                    ['unassigned', `មិនទាន់មានតុ (${unassignedCount})`],
+                    ['boy', 'ប្រុស'],
+                    ['girl', 'ស្រី'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setPickerFilter(id)}
+                    className={`rounded-full px-2.5 py-1 border transition ${
+                      pickerFilter === id
+                        ? 'border-indigo-600 bg-indigo-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto overscroll-contain p-2.5 space-y-1.5 safe-bottom">
+              {pickerStudents.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  រកមិនឃើញសិស្សត្រូវនឹងលក្ខខណ្ឌទេ។
+                </div>
+              ) : (
+                pickerStudents.map((stu, idx) => {
+                  const isCurrent = stu.id === pickerSeatOccupantId;
+                  const existingSeat = studentSeatKeyMap.get(stu.id);
+                  return (
+                    <button
+                      key={stu.id}
+                      type="button"
+                      onClick={() => handleAssignStudentToSeat(pickerSeatKey, stu.id)}
+                      className={`w-full flex items-center gap-2.5 rounded-2xl border p-2 text-left transition min-w-0 ${
+                        isCurrent
+                          ? 'border-indigo-400 bg-indigo-50'
+                          : 'border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/40'
+                      }`}
+                    >
+                      <img
+                        src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, idx)}
+                        alt={stu.fullNameKh}
+                        className="h-9 w-9 rounded-xl object-cover border border-slate-200 shrink-0 bg-white"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-extrabold text-slate-900 truncate">
+                          {stu.fullNameKh}
+                        </p>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                          <span className="font-mono text-slate-500">{stu.studentCode || '—'}</span>
+                          <span
+                            className={`rounded px-1.5 py-px font-bold ${
+                              stu.gender === 'ស្រី'
+                                ? 'bg-pink-50 text-pink-700'
+                                : 'bg-sky-50 text-sky-700'
+                            }`}
+                          >
+                            {stu.gender}
+                          </span>
+                          {isCurrent ? (
+                            <span className="rounded bg-indigo-100 px-1.5 py-px font-bold text-indigo-800">
+                              កំពុងអង្គុយតុនេះ
+                            </span>
+                          ) : existingSeat ? (
+                            <span className="rounded bg-amber-50 px-1.5 py-px font-bold text-amber-800">
+                              {formatSeatLabel(existingSeat)}
+                            </span>
+                          ) : (
+                            <span className="rounded bg-emerald-50 px-1.5 py-px font-bold text-emerald-700">
+                              មិនទាន់មានតុ
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {isCurrent && <Check className="h-4 w-4 text-indigo-600 shrink-0" />}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ==================== MODAL: STUDENT INFO CARD (Privacy-Safe per Role) ==================== */}
       {viewingStudent && (
         <div
           className="ks-modal-backdrop no-print"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setViewingStudent(null);
+            if (e.target === e.currentTarget) {
+              setViewingStudent(null);
+              setViewingSeatKey(null);
+            }
           }}
         >
           <div className="ks-modal-sheet max-w-md rounded-t-3xl sm:rounded-3xl bg-white p-5 shadow-2xl space-y-3.5">
@@ -1554,7 +1899,13 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                   </div>
                 </div>
               </div>
-              <button type="button" onClick={() => setViewingStudent(null)}>
+              <button
+                type="button"
+                onClick={() => {
+                  setViewingStudent(null);
+                  setViewingSeatKey(null);
+                }}
+              >
                 <X className="h-5 w-5 text-slate-400" />
               </button>
             </div>
@@ -1609,6 +1960,43 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                 </div>
               )}
             </div>
+
+            {canEdit && viewingSeatKey && (
+              <div className="flex flex-wrap gap-2 pt-1 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => openSeatPicker(viewingSeatKey)}
+                  className="inline-flex flex-1 min-w-[110px] items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-extrabold text-white hover:bg-indigo-700"
+                >
+                  <UserPlus className="h-3.5 w-3.5 shrink-0" />
+                  ប្ដូរសិស្ស
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSwapSourceSeatKey(viewingSeatKey);
+                    setViewingStudent(null);
+                    setViewingSeatKey(null);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-extrabold text-amber-900 hover:bg-amber-100"
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
+                  ដូរកន្លែង
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleAssignStudentToSeat(viewingSeatKey, '');
+                    setViewingStudent(null);
+                    setViewingSeatKey(null);
+                  }}
+                  className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                >
+                  <UserMinus className="h-3.5 w-3.5 shrink-0" />
+                  ដកចេញ
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

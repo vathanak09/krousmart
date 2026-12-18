@@ -720,41 +720,19 @@ export async function parseStudentsFromExcel(
 }
 
 /**
- * 2. Exact School Standard Monthly Score Excel Template (វិទ្យាល័យហ៊ុនសែនសំពៅពូន)
+ * 2. Exact School Standard Score Excel Template (វិទ្យាល័យហ៊ុនសែនសំពៅពូន)
+ * Header-only empty template (does NOT export existing system student/score data).
  * Columns match the user's exact specification:
- * ថ្នាក់ទី, អត្តលេខ, នាមត្រកូល និងនាមខ្លួន, ភេទ, លេខតុ, លេខបន្ទប់,
- * សរសេរតាមអាន, តែងសេចក្ដី, ល្បឿនអំណាន, ភាសាខ្មែរ, គណិតវិទ្យា, រូបវិទ្យា, គីមីវិទ្យា, ជីវវិទ្យា,
- * ប្រវត្តិវិទ្យា, ព័ត៌មានវិទ្យា, សីល-ពលរដ្ឋ, ផែនដីវិទ្យា, ភូមិវិទ្យា, គេហ, អប់រំកាយ, បំណិន, សេដ្ឋកិច្ច, សិល្បៈ, កសិកម្ម, ភាសាបរទេស
+ * ថ្នាក់ទី, អត្តលេខ, នាមត្រកូល និងនាមខ្លួន, ភេទ, លេខតុ, លេខបន្ទប់, ...subjects
  */
 export function downloadMonthlyScoreExcelTemplate(
   classroom: Classroom,
-  students: Student[],
   periodLabel: string,
-  existingScores?: Record<string, Record<string, number | null>>,
-  existingMeta?: Record<string, StudentExamMeta>,
   includeAll20Columns = true
 ) {
-  const activeStudents = students.filter((s) => s.status === 'កំពុងសិក្សា');
   const subjectList = includeAll20Columns
     ? classroom.subjects.filter((s) => !s.isScheduleOnly)
     : classroom.subjects.filter((s) => !s.isScheduleOnly && s.maxScore > 0);
-
-  const rows = activeStudents.map((stu, idx) => {
-    const meta = existingMeta?.[stu.id];
-    const row: Record<string, string | number> = {
-      'ថ្នាក់ទី': classroom.name,
-      'អត្តលេខ': stu.studentCode,
-      'នាមត្រកូល និងនាមខ្លួន': stu.fullNameKh,
-      'ភេទ': stu.gender,
-      'លេខតុ': meta?.seatNumber || String(idx + 1).padStart(2, '0'),
-      'លេខបន្ទប់': meta?.examRoom || classroom.roomNumber || '',
-    };
-    subjectList.forEach((sub) => {
-      const val = existingScores?.[stu.id]?.[sub.id];
-      row[sub.name] = typeof val === 'number' ? val : '';
-    });
-    return row;
-  });
 
   const headers = [
     'ថ្នាក់ទី',
@@ -765,7 +743,7 @@ export function downloadMonthlyScoreExcelTemplate(
     'លេខបន្ទប់',
     ...subjectList.map((s) => s.name),
   ];
-  const ws = XLSX.utils.json_to_sheet(rows, { header: headers });
+  const ws = XLSX.utils.aoa_to_sheet([headers]);
   ws['!cols'] = [
     { wch: 12 },
     { wch: 11 },
@@ -1002,46 +980,10 @@ function detectUpperSecondaryTrackFromScores(
 }
 
 /**
- * Download ONE School-Wide Master Excel Template covering ALL classes (Grades 7-12)
+ * Download ONE Header-Only School-Wide Master Excel Template (Grades 7-12)
+ * Contains ONLY column headers (no student or score data from the system).
  */
-export function downloadSchoolMasterScoreTemplate(
-  classes: Classroom[],
-  students: Student[],
-  periodLabel: string,
-  scoreSheets: Array<{
-    classId: string;
-    periodId: string;
-    scores: Record<string, Record<string, number | null>>;
-    examMeta?: Record<string, StudentExamMeta>;
-  }>,
-  periodId: string
-) {
-  const sheetByClassId = new Map(
-    scoreSheets.filter((s) => s.periodId === periodId).map((s) => [s.classId, s])
-  );
-
-  const rows: Array<Record<string, string | number>> = [];
-  classes.forEach((cls) => {
-    const activeStudents = students.filter((s) => s.classId === cls.id && s.status === 'កំពុងសិក្សា');
-    const existing = sheetByClassId.get(cls.id);
-    activeStudents.forEach((stu, idx) => {
-      const meta = existing?.examMeta?.[stu.id];
-      const row: Record<string, string | number> = {
-        'ថ្នាក់ទី': cls.name,
-        'អត្តលេខ': stu.studentCode,
-        'នាមត្រកូល និងនាមខ្លួន': stu.fullNameKh,
-        'ភេទ': stu.gender,
-        'លេខតុ': meta?.seatNumber || String(idx + 1).padStart(2, '0'),
-        'លេខបន្ទប់': meta?.examRoom || cls.roomNumber || '',
-      };
-      SCHOOL_CANONICAL_SUBJECTS.forEach((canon) => {
-        const val = existing?.scores?.[stu.id]?.[canon.id];
-        row[canon.name] = typeof val === 'number' ? val : '';
-      });
-      rows.push(row);
-    });
-  });
-
+export function downloadSchoolMasterScoreTemplate(periodLabel: string) {
   const headers = [
     'ថ្នាក់ទី',
     'អត្តលេខ',
@@ -1051,7 +993,7 @@ export function downloadSchoolMasterScoreTemplate(
     'លេខបន្ទប់',
     ...SCHOOL_CANONICAL_SUBJECTS.map((c) => c.name),
   ];
-  const ws = XLSX.utils.json_to_sheet(rows, { header: headers });
+  const ws = XLSX.utils.aoa_to_sheet([headers]);
   ws['!cols'] = [
     { wch: 14 },
     { wch: 12 },

@@ -32,6 +32,7 @@ import {
 import {
   generateSmartTeacherComment,
   getScaleMaxNumber,
+  getScorePeriodGroupLabel,
   SCORE_PERIODS,
   TRACK_LABEL_MAP,
 } from '../utils/constants';
@@ -196,7 +197,10 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
   );
 
   const currentPeriodDef = useMemo(
-    () => SCORE_PERIODS.find((p) => p.id === selectedPeriodId) || SCORE_PERIODS[1],
+    () =>
+      SCORE_PERIODS.find((p) => p.id === selectedPeriodId) ||
+      SCORE_PERIODS.find((p) => p.id === 'm_oct') ||
+      SCORE_PERIODS[0],
     [selectedPeriodId]
   );
 
@@ -574,7 +578,7 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                   options={SCORE_PERIODS.map((p) => ({
                     value: p.id,
                     label: p.label,
-                    group: p.semester === 1 ? 'ឆមាសទី ១' : 'ឆមាសទី ២',
+                    group: getScorePeriodGroupLabel(p),
                   }))}
                   className="w-full sm:w-auto max-w-full rounded-xl bg-white px-3 py-2 text-xs font-extrabold text-indigo-950 shadow-sm border border-indigo-200"
                 />
@@ -613,7 +617,7 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                   options={SCORE_PERIODS.map((p) => ({
                     value: p.id,
                     label: p.label,
-                    group: p.semester === 1 ? 'ឆមាសទី ១' : 'ឆមាសទី ២',
+                    group: getScorePeriodGroupLabel(p),
                   }))}
                   className="w-full sm:w-auto max-w-full rounded-xl bg-white px-3 py-2 text-xs font-extrabold text-indigo-950 shadow-sm border border-indigo-200"
                 />
@@ -647,14 +651,9 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                 <button
                   type="button"
                   onClick={() =>
-                    downloadSchoolMasterScoreTemplate(
-                      db.classes,
-                      db.students,
-                      currentPeriodDef.label,
-                      db.scoreSheets,
-                      selectedPeriodId
-                    )
+                    downloadSchoolMasterScoreTemplate(currentPeriodDef.label)
                   }
+                  title="ទាញយកតែក្បាលតារាង Header ទទេ (មិនទាញយកទិន្នន័យសិស្ស/ពិន្ទុក្នុងប្រព័ន្ធទេ)"
                   className="flex items-center justify-center gap-1.5 rounded-2xl bg-white/15 border border-white/25 px-3 py-2.5 text-xs font-bold text-white hover:bg-white/25 transition"
                 >
                   <Download className="h-4 w-4 text-amber-300 shrink-0" />
@@ -699,13 +698,11 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                     onClick={() =>
                       downloadMonthlyScoreExcelTemplate(
                         activeClass,
-                        classStudents,
                         currentPeriodDef.label,
-                        currentSheet?.scores,
-                        currentSheet?.examMeta,
                         true
                       )
                     }
+                    title="ទាញយកតែក្បាលតារាង Header ទទេ (គ្មានទិន្នន័យប្រព័ន្ធ)"
                     className="underline text-amber-200 hover:text-white font-semibold"
                   >
                     ទាញគំរូតែ {activeClass.name}
@@ -751,7 +748,7 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                   options={SCORE_PERIODS.map((p) => ({
                     value: p.id,
                     label: p.label,
-                    group: p.semester === 1 ? 'ឆមាសទី ១' : 'ឆមាសទី ២',
+                    group: getScorePeriodGroupLabel(p),
                   }))}
                   className="w-full sm:w-auto max-w-full rounded-xl bg-white px-3 py-2 text-xs font-extrabold text-indigo-950 shadow-sm border border-indigo-200"
                 />

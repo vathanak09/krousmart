@@ -12,6 +12,7 @@ import {
 import { AppDatabase, Classroom, PeriodGradingConfig } from '../types';
 import {
   getScaleMaxNumber,
+  getScorePeriodGroupLabel,
   SCHOOL_CANONICAL_SUBJECTS,
   SCORE_PERIODS,
   SUBJECT_PRESETS,
@@ -141,7 +142,10 @@ export const CoefficientMatrixModal: React.FC<CoefficientMatrixModalProps> = ({
     return filtered.length > 0 ? filtered : [activeClass];
   }, [isPureAdmin, db.classes, assignedClassIds, activeClass]);
 
-  const periodDef = SCORE_PERIODS.find((p) => p.id === selectedPeriodId) || SCORE_PERIODS[1];
+  const periodDef =
+    SCORE_PERIODS.find((p) => p.id === selectedPeriodId) ||
+    SCORE_PERIODS.find((p) => p.id === 'm_oct') ||
+    SCORE_PERIODS[0];
 
   const liveRows = useMemo(() => {
     return scopedClasses.map((cls) => {
@@ -267,7 +271,7 @@ export const CoefficientMatrixModal: React.FC<CoefficientMatrixModalProps> = ({
                   options={SCORE_PERIODS.map((p) => ({
                     value: p.id,
                     label: p.label,
-                    group: p.semester === 1 ? 'ឆមាសទី ១' : 'ឆមាសទី ២',
+                    group: getScorePeriodGroupLabel(p),
                   }))}
                   className="w-full sm:w-auto max-w-full rounded-xl border border-orange-300 bg-white px-3 py-1.5 text-xs font-extrabold text-slate-900"
                 />

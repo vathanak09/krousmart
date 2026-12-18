@@ -36,6 +36,7 @@ import {
   formatIsoDobToDmy,
   generateSmartTeacherComment,
   getScaleMaxNumber,
+  getScorePeriodGroupLabel,
   resolveStudentAvatarUrl,
   SCORE_PERIODS,
   SOCIAL_STATUS_OPTIONS,
@@ -535,7 +536,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                 options={SCORE_PERIODS.map((p) => ({
                   value: p.id,
                   label: p.label,
-                  group: p.semester === 1 ? 'ឆមាសទី ១' : 'ឆមាសទី ២',
+                  group: getScorePeriodGroupLabel(p),
                 }))}
                 className="w-full sm:w-auto max-w-full rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-950"
               />
@@ -1660,7 +1661,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                   ...SCORE_PERIODS.map((p) => ({
                     value: p.id,
                     label: p.label,
-                    group: p.semester === 1 ? 'ឆមាសទី ១' : 'ឆមាសទី ២',
+                    group: getScorePeriodGroupLabel(p),
                   })),
                   { value: 'sem1', label: 'សរុបឆមាសទី ១', group: 'សរុបឆមាស & ប្រចាំឆ្នាំ' },
                   { value: 'sem2', label: 'សរុបឆមាសទី ២', group: 'សរុបឆមាស & ប្រចាំឆ្នាំ' },

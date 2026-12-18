@@ -465,6 +465,7 @@ export function applyPresetMaxScoresToSubjects(
 }
 
 export const SCORE_PERIODS: ScorePeriodDef[] = [
+  { id: 'start_year', label: 'ដើមឆ្នាំ', shortLabel: 'ដើមឆ្នាំ', semester: 'annual', kind: 'special' },
   { id: 'm_oct', label: 'ខែតុលា', shortLabel: 'តុលា', semester: 1, kind: 'month', monthNumber: 10 },
   { id: 'm_nov', label: 'ខែវិច្ឆិកា', shortLabel: 'វិច្ឆិកា', semester: 1, kind: 'month', monthNumber: 11 },
   { id: 'm_dec', label: 'ខែធ្នូ', shortLabel: 'ធ្នូ', semester: 1, kind: 'month', monthNumber: 12 },
@@ -477,7 +478,14 @@ export const SCORE_PERIODS: ScorePeriodDef[] = [
   { id: 'm_jul', label: 'ខែកក្កដា', shortLabel: 'កក្កដា', semester: 2, kind: 'month', monthNumber: 7 },
   { id: 'm_aug', label: 'ខែសីហា', shortLabel: 'សីហា', semester: 2, kind: 'month', monthNumber: 8 },
   { id: 'sem2_exam', label: 'ប្រឡងឆមាសទី ២', shortLabel: 'ប្រឡងឆមាស ២', semester: 2, kind: 'semester_exam' },
+  { id: 'end_year', label: 'ដំណាច់ឆ្នាំ', shortLabel: 'ដំណាច់ឆ្នាំ', semester: 'annual', kind: 'special' },
 ];
+
+export function getScorePeriodGroupLabel(period: ScorePeriodDef): string {
+  if (period.semester === 1) return 'ឆមាសទី ១';
+  if (period.semester === 2) return 'ឆមាសទី ២';
+  return period.id === 'start_year' ? 'ដើមឆ្នាំ' : 'ដំណាច់ឆ្នាំ';
+}
 
 export interface TimetablePeriodRowDef {
   periodIndex: number;

@@ -417,8 +417,8 @@ export interface ScorePeriodDef {
   id: string;
   label: string;
   shortLabel: string;
-  semester: 1 | 2;
-  kind: 'month' | 'semester_exam';
+  semester: 1 | 2 | 'annual';
+  kind: 'month' | 'semester_exam' | 'special';
   monthNumber?: number;
 }
 

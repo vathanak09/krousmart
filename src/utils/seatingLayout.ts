@@ -3,6 +3,7 @@ import { Classroom, Student } from '../types';
 export type TeacherDeskPosition = 'left' | 'center' | 'right';
 export type DoorSidePosition = 'left' | 'right';
 export type AutoArrangeMode = 'order' | 'alternate_gender';
+export type SeatSide = 'L' | 'M' | 'R';
 
 export interface SeatingPreset {
   id: string;
@@ -12,7 +13,9 @@ export interface SeatingPreset {
   doorSide: DoorSidePosition;
   winLeft: number; // 0..5
   winRight: number; // 0..5
-  seats: Record<string, string>; // `${r}-${c}-${L|R}` -> studentId
+  hiddenDesks: string[]; // desk keys `${r}-${c}` that do not exist
+  tripleDesks: string[]; // desk keys `${r}-${c}` that seat 3 students (L, M, R)
+  seats: Record<string, string>; // `${r}-${c}-${L|M|R}` -> studentId
   savedAt: string;
 }
 
@@ -21,6 +24,8 @@ export interface SeatingConfig {
   doorSide: DoorSidePosition;
   winLeft: number; // 0..5
   winRight: number; // 0..5
+  hiddenDesks: string[];
+  tripleDesks: string[];
   presets: SeatingPreset[];
 }
 
@@ -35,7 +40,50 @@ export const META_DESK_POS_KEY = '__meta__deskPos';
 export const META_DOOR_SIDE_KEY = '__meta__doorSide';
 export const META_WIN_LEFT_KEY = '__meta__winLeft';
 export const META_WIN_RIGHT_KEY = '__meta__winRight';
+export const META_HIDDEN_DESKS_KEY = '__meta__hiddenDesks';
+export const META_TRIPLE_DESKS_KEY = '__meta__tripleDesks';
 export const META_PRESETS_KEY = '__meta__presets';
+
+const DESK_KEY_RE = /^([0-8])-([0-3])$/;
+
+export function getDeskKey(r: number, c: number): string {
+  return `${r}-${c}`;
+}
+
+export function sanitizeDeskKeyList(raw: unknown): string[] {
+  let list: unknown = raw;
+  if (typeof raw === 'string') {
+    if (!raw.trim()) return [];
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (DESK_KEY_RE.test(trimmed)) {
+      seen.add(trimmed);
+    }
+  }
+  return Array.from(seen).slice(0, SEATING_DESK_COLS * SEATING_MAX_ROWS);
+}
+
+export function getDeskSides(
+  tripleDesks: Set<string>,
+  r: number,
+  c: number,
+  perspective: 'student' | 'teacher' = 'student'
+): SeatSide[] {
+  const isTriple = tripleDesks.has(getDeskKey(r, c));
+  if (isTriple) {
+    return perspective === 'student' ? ['L', 'M', 'R'] : ['R', 'M', 'L'];
+  }
+  return perspective === 'student' ? ['L', 'R'] : ['R', 'L'];
+}
 
 export function clampWindowCount(raw?: unknown, fallback = SEATING_DEFAULT_WINDOWS): number {
   if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
@@ -89,6 +137,8 @@ export function parseSeatingPresets(raw?: string): SeatingPreset[] {
         doorSide: getSafeDoorSide(obj.doorSide),
         winLeft: clampWindowCount(obj.winLeft),
         winRight: clampWindowCount(obj.winRight),
+        hiddenDesks: sanitizeDeskKeyList(obj.hiddenDesks),
+        tripleDesks: sanitizeDeskKeyList(obj.tripleDesks),
         seats: cleanSeats,
         savedAt: String(obj.savedAt || ''),
       });
@@ -106,6 +156,8 @@ export function getSeatingConfig(map?: Record<string, string> | null): SeatingCo
     doorSide: getSafeDoorSide(safe[META_DOOR_SIDE_KEY]),
     winLeft: clampWindowCount(safe[META_WIN_LEFT_KEY]),
     winRight: clampWindowCount(safe[META_WIN_RIGHT_KEY]),
+    hiddenDesks: sanitizeDeskKeyList(safe[META_HIDDEN_DESKS_KEY]),
+    tripleDesks: sanitizeDeskKeyList(safe[META_TRIPLE_DESKS_KEY]),
     presets: parseSeatingPresets(safe[META_PRESETS_KEY]),
   };
 }
@@ -127,6 +179,16 @@ export function withSeatingConfig(
   if (patch.winRight !== undefined) {
     next[META_WIN_RIGHT_KEY] = String(clampWindowCount(patch.winRight));
   }
+  if (patch.hiddenDesks !== undefined) {
+    const cleanHidden = sanitizeDeskKeyList(patch.hiddenDesks);
+    if (cleanHidden.length > 0) next[META_HIDDEN_DESKS_KEY] = JSON.stringify(cleanHidden);
+    else delete next[META_HIDDEN_DESKS_KEY];
+  }
+  if (patch.tripleDesks !== undefined) {
+    const cleanTriple = sanitizeDeskKeyList(patch.tripleDesks);
+    if (cleanTriple.length > 0) next[META_TRIPLE_DESKS_KEY] = JSON.stringify(cleanTriple);
+    else delete next[META_TRIPLE_DESKS_KEY];
+  }
   if (patch.presets !== undefined) {
     next[META_PRESETS_KEY] = JSON.stringify(patch.presets.slice(0, MAX_SEATING_PRESETS));
   }
@@ -147,7 +209,7 @@ export function getSeatOccupantId(
   map: Record<string, string> | undefined | null,
   r: number,
   c: number,
-  side: 'L' | 'R'
+  side: SeatSide
 ): string {
   const safe = map || {};
   const key = `${r}-${c}-${side}`;
@@ -173,6 +235,13 @@ export function setSeatMapValue(map: Record<string, string>, key: string, studen
   else delete map[key];
 }
 
+export function clearDeskSeats(map: Record<string, string>, r: number, c: number): void {
+  delete map[`${r}-${c}`];
+  delete map[`${r}-${c}-L`];
+  delete map[`${r}-${c}-M`];
+  delete map[`${r}-${c}-R`];
+}
+
 export function clearPureSeatsPreservingMeta(
   map?: Record<string, string> | null
 ): Record<string, string> {
@@ -187,7 +256,12 @@ export function clearPureSeatsPreservingMeta(
 
 export function buildAutoArrangedSeats(
   students: Student[],
-  mode: AutoArrangeMode
+  mode: AutoArrangeMode,
+  options?: {
+    hiddenDesks?: string[];
+    tripleDesks?: string[];
+    currentRows?: number;
+  }
 ): { seats: Record<string, string>; rows: number } {
   const active = students.filter((s) => s.status === 'កំពុងសិក្សា');
   let ordered: Student[] = [];
@@ -204,18 +278,33 @@ export function buildAutoArrangedSeats(
     ordered = [...active];
   }
 
-  const rows = clampSeatingRows(Math.ceil(ordered.length / (SEATING_DESK_COLS * 2)));
-  const seats: Record<string, string> = {};
-  ordered.forEach((stu, idx) => {
-    const deskIdx = Math.floor(idx / 2);
-    const side: 'L' | 'R' = idx % 2 === 0 ? 'L' : 'R';
-    const r = Math.floor(deskIdx / SEATING_DESK_COLS);
-    if (r >= SEATING_MAX_ROWS) return;
-    const c = deskIdx % SEATING_DESK_COLS;
-    seats[`${r}-${c}-${side}`] = stu.id;
-  });
+  const hiddenSet = new Set(sanitizeDeskKeyList(options?.hiddenDesks));
+  const tripleSet = new Set(sanitizeDeskKeyList(options?.tripleDesks));
+  const slots: string[] = [];
 
-  return { seats, rows };
+  for (let r = 0; r < SEATING_MAX_ROWS; r++) {
+    for (let c = 0; c < SEATING_DESK_COLS; c++) {
+      const dk = getDeskKey(r, c);
+      if (hiddenSet.has(dk)) continue;
+      const sides: SeatSide[] = tripleSet.has(dk) ? ['L', 'M', 'R'] : ['L', 'R'];
+      for (const side of sides) {
+        slots.push(`${r}-${c}-${side}`);
+      }
+    }
+  }
+
+  const seats: Record<string, string> = {};
+  let maxUsedRow = 0;
+  const count = Math.min(ordered.length, slots.length);
+  for (let i = 0; i < count; i++) {
+    const slotKey = slots[i];
+    seats[slotKey] = ordered[i].id;
+    const rowIdx = Number(slotKey.split('-')[0]);
+    if (Number.isFinite(rowIdx) && rowIdx > maxUsedRow) maxUsedRow = rowIdx;
+  }
+
+  const rowsNeeded = clampSeatingRows(Math.max(maxUsedRow + 1, options?.currentRows || SEATING_MIN_ROWS));
+  return { seats, rows: rowsNeeded };
 }
 
 export function applySeatingPreset(cls: Classroom, preset: SeatingPreset): Classroom {
@@ -227,6 +316,8 @@ export function applySeatingPreset(cls: Classroom, preset: SeatingPreset): Class
       doorSide: preset.doorSide,
       winLeft: clampWindowCount(preset.winLeft),
       winRight: clampWindowCount(preset.winRight),
+      hiddenDesks: preset.hiddenDesks || [],
+      tripleDesks: preset.tripleDesks || [],
       presets: currentConfig.presets,
     }
   );

@@ -1106,7 +1106,7 @@ export async function POST(request: Request): Promise<Response> {
           }
           if (latestRow.seating_map && typeof latestRow.seating_map === 'object' && !Array.isArray(latestRow.seating_map)) {
             const cleanMap: Record<string, string> = {};
-            const entries = Object.entries(latestRow.seating_map as Record<string, unknown>).slice(0, 200);
+            const entries = Object.entries(latestRow.seating_map as Record<string, unknown>).slice(0, 250);
             for (const [k, v] of entries) {
               if (typeof k !== 'string' || typeof v !== 'string') continue;
               const trimmed = v.trim();
@@ -1119,6 +1119,24 @@ export async function POST(request: Request): Promise<Response> {
                 const n = Math.floor(Number(trimmed));
                 if (Number.isFinite(n) && n >= 0 && n <= 5) {
                   cleanMap[k] = String(n);
+                }
+              } else if (k === '__meta__hiddenDesks' || k === '__meta__tripleDesks') {
+                try {
+                  const parsed = JSON.parse(trimmed);
+                  if (Array.isArray(parsed)) {
+                    const validKeys = Array.from(
+                      new Set(
+                        parsed
+                          .filter((x): x is string => typeof x === 'string' && /^[0-8]-[0-3]$/.test(x.trim()))
+                          .map((x) => x.trim())
+                      )
+                    ).slice(0, 36);
+                    if (validKeys.length > 0) {
+                      cleanMap[k] = JSON.stringify(validKeys);
+                    }
+                  }
+                } catch {
+                  // ignore malformed desk list
                 }
               } else if (k === '__meta__presets' && trimmed.length <= 40_000) {
                 try {

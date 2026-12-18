@@ -43,9 +43,12 @@ import {
   buildAutoArrangedSeats,
   clampSeatingRows,
   clampWindowCount,
+  clearDeskSeats,
   clearPureSeatsPreservingMeta,
   DoorSidePosition,
   extractPureSeats,
+  getDeskKey,
+  getDeskSides,
   getSeatOccupantId,
   getSeatingConfig,
   MAX_SEATING_PRESETS,
@@ -53,6 +56,7 @@ import {
   SEATING_DESK_COLS,
   SEATING_MAX_WINDOWS,
   SeatingPreset,
+  SeatSide,
   setSeatMapValue,
   TeacherDeskPosition,
   withSeatingConfig,
@@ -89,7 +93,14 @@ function formatSeatLabel(seatKey: string): string {
   const parts = seatKey.split('-');
   const r = Number(parts[0]);
   const c = Number(parts[1]);
-  const side = parts[2] === 'R' ? 'ស្ដាំ' : parts[2] === 'L' ? 'ឆ្វេង' : '';
+  const side =
+    parts[2] === 'R'
+      ? 'ស្ដាំ'
+      : parts[2] === 'M'
+      ? 'កណ្ដាល'
+      : parts[2] === 'L'
+      ? 'ឆ្វេង'
+      : '';
   if (!Number.isFinite(r) || !Number.isFinite(c)) return seatKey;
   return side ? `តុ ${r + 1}-${c + 1} (${side})` : `តុ ${r + 1}-${c + 1}`;
 }
@@ -229,31 +240,55 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
   const rawMap = activeClass.seatingMap || {};
   const seatingRows = clampSeatingRows(activeClass.seatingRows);
   const config = useMemo(() => getSeatingConfig(rawMap), [rawMap]);
+  const hiddenDeskSet = useMemo(() => new Set(config.hiddenDesks), [config.hiddenDesks]);
+  const tripleDeskSet = useMemo(() => new Set(config.tripleDesks), [config.tripleDesks]);
 
-  const { assignedIds, unassignedCount, totalCapacity, studentSeatKeyMap } = useMemo(() => {
+  const {
+    assignedIds,
+    unassignedCount,
+    totalCapacity,
+    studentSeatKeyMap,
+    activeDesksCount,
+    hiddenDeskVisibleCount,
+    tripleDeskVisibleCount,
+  } = useMemo(() => {
     const ids = new Set<string>();
     const stuToSeat = new Map<string, string>();
+    let capacity = 0;
+    let deskCount = 0;
+    let hiddenCount = 0;
+    let tripleCount = 0;
+
     for (let r = 0; r < seatingRows; r++) {
       for (let c = 0; c < SEATING_DESK_COLS; c++) {
-        const l = getSeatOccupantId(rawMap, r, c, 'L');
-        const rr = getSeatOccupantId(rawMap, r, c, 'R');
-        if (l && studentById.has(l)) {
-          ids.add(l);
-          stuToSeat.set(l, `${r}-${c}-L`);
+        const dk = getDeskKey(r, c);
+        if (hiddenDeskSet.has(dk)) {
+          hiddenCount += 1;
+          continue;
         }
-        if (rr && studentById.has(rr)) {
-          ids.add(rr);
-          stuToSeat.set(rr, `${r}-${c}-R`);
+        deskCount += 1;
+        const sides = getDeskSides(tripleDeskSet, r, c, 'student');
+        if (sides.length === 3) tripleCount += 1;
+        capacity += sides.length;
+        for (const side of sides) {
+          const occId = getSeatOccupantId(rawMap, r, c, side);
+          if (occId && studentById.has(occId)) {
+            ids.add(occId);
+            stuToSeat.set(occId, `${r}-${c}-${side}`);
+          }
         }
       }
     }
     return {
       assignedIds: ids,
       unassignedCount: classStudents.filter((s) => !ids.has(s.id)).length,
-      totalCapacity: SEATING_DESK_COLS * seatingRows * 2,
+      totalCapacity: capacity,
       studentSeatKeyMap: stuToSeat,
+      activeDesksCount: deskCount,
+      hiddenDeskVisibleCount: hiddenCount,
+      tripleDeskVisibleCount: tripleCount,
     };
-  }, [rawMap, seatingRows, studentById, classStudents]);
+  }, [rawMap, seatingRows, studentById, classStudents, hiddenDeskSet, tripleDeskSet]);
 
   const pickerSeatOccupantId = pickerSeatKey ? resolveSeatValue(rawMap, pickerSeatKey) : '';
   const pickerSeatStudent = pickerSeatOccupantId ? studentById.get(pickerSeatOccupantId) : undefined;
@@ -352,12 +387,18 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
 
   const handleAutoArrange = () => {
     if (!canEdit) return;
-    const { seats, rows } = buildAutoArrangedSeats(classStudents, arrangeMode);
+    const { seats, rows } = buildAutoArrangedSeats(classStudents, arrangeMode, {
+      hiddenDesks: config.hiddenDesks,
+      tripleDesks: config.tripleDesks,
+      currentRows: seatingRows,
+    });
     const nextMap = withSeatingConfig(seats, {
       deskPos: config.deskPos,
       doorSide: config.doorSide,
       winLeft: config.winLeft,
       winRight: config.winRight,
+      hiddenDesks: config.hiddenDesks,
+      tripleDesks: config.tripleDesks,
       presets: config.presets,
     });
     commitMapUpdate(nextMap, rows);
@@ -368,6 +409,72 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
         ? 'បានរៀបប្លង់តុឆ្លាស់ប្រុស–ស្រីរួចរាល់!'
         : 'បានរៀបប្លង់តុតាមលំដាប់រួចរាល់!'
     );
+  };
+
+  const handleToggleDeskHidden = (r: number, c: number) => {
+    if (!canEdit) return;
+    const dk = getDeskKey(r, c);
+    const nextMap = { ...rawMap };
+    if (hiddenDeskSet.has(dk)) {
+      const nextHidden = config.hiddenDesks.filter((k) => k !== dk);
+      commitMapUpdate(withSeatingConfig(nextMap, { hiddenDesks: nextHidden }));
+      showToast(`បានបន្ថែមតុ ${r + 1}-${c + 1} ចូលវិញ!`);
+      return;
+    }
+
+    const sides = getDeskSides(tripleDeskSet, r, c, 'student');
+    const hasOccupied = sides.some((side) => {
+      const occ = getSeatOccupantId(rawMap, r, c, side);
+      return Boolean(occ && studentById.has(occ));
+    });
+    if (
+      hasOccupied &&
+      !window.confirm(`លុបតុ ${r + 1}-${c + 1} មែនទេ? សិស្សដែលអង្គុយតុនេះនឹងត្រូវដកចេញ។`)
+    ) {
+      return;
+    }
+
+    clearDeskSeats(nextMap, r, c);
+    const nextHidden = Array.from(new Set([...config.hiddenDesks, dk]));
+    const nextTriple = config.tripleDesks.filter((k) => k !== dk);
+    if (swapSourceSeatKey?.startsWith(`${dk}-`)) setSwapSourceSeatKey(null);
+    if (pickerSeatKey?.startsWith(`${dk}-`)) setPickerSeatKey(null);
+    commitMapUpdate(withSeatingConfig(nextMap, { hiddenDesks: nextHidden, tripleDesks: nextTriple }));
+    showToast(`បានលុបតុ ${r + 1}-${c + 1} (គ្មានតុ)។`);
+  };
+
+  const handleRestoreAllHiddenDesks = () => {
+    if (!canEdit || config.hiddenDesks.length === 0) return;
+    commitMapUpdate(withSeatingConfig(rawMap, { hiddenDesks: [] }));
+    showToast('បានស្ដារតុទាំងអស់ឡើងវិញ!');
+  };
+
+  const handleToggleDeskTriple = (r: number, c: number) => {
+    if (!canEdit) return;
+    const dk = getDeskKey(r, c);
+    const isTriple = tripleDeskSet.has(dk);
+    const nextMap = { ...rawMap };
+
+    if (isTriple) {
+      const midOcc = getSeatOccupantId(rawMap, r, c, 'M');
+      if (
+        midOcc &&
+        studentById.has(midOcc) &&
+        !window.confirm(`ប្ដូរតុ ${r + 1}-${c + 1} មក ២ នាក់វិញ? សិស្សកៅអីកណ្ដាលនឹងត្រូវដកចេញ។`)
+      ) {
+        return;
+      }
+      delete nextMap[`${dk}-M`];
+      if (swapSourceSeatKey === `${dk}-M`) setSwapSourceSeatKey(null);
+      if (pickerSeatKey === `${dk}-M`) setPickerSeatKey(null);
+      const nextTriple = config.tripleDesks.filter((k) => k !== dk);
+      commitMapUpdate(withSeatingConfig(nextMap, { tripleDesks: nextTriple }));
+      showToast(`តុ ${r + 1}-${c + 1} → ២ នាក់។`);
+    } else {
+      const nextTriple = Array.from(new Set([...config.tripleDesks, dk]));
+      commitMapUpdate(withSeatingConfig(nextMap, { tripleDesks: nextTriple }));
+      showToast(`តុ ${r + 1}-${c + 1} → ៣ នាក់ (ឆ្វេង • កណ្ដាល • ស្ដាំ)!`);
+    }
   };
 
   const handleClearSeats = () => {
@@ -502,6 +609,8 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
       doorSide: config.doorSide,
       winLeft: config.winLeft,
       winRight: config.winRight,
+      hiddenDesks: config.hiddenDesks,
+      tripleDesks: config.tripleDesks,
       seats: extractPureSeats(rawMap),
       savedAt: new Date().toISOString(),
     };
@@ -530,6 +639,8 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
       doorSide: config.doorSide,
       winLeft: config.winLeft,
       winRight: config.winRight,
+      hiddenDesks: config.hiddenDesks,
+      tripleDesks: config.tripleDesks,
       seats: extractPureSeats(rawMap),
       savedAt: new Date().toISOString(),
     };
@@ -726,7 +837,8 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
     stu: Student | null | undefined,
     fallbackLabel: string,
     seed: number,
-    compact3d = false
+    compact3d = false,
+    tripleSeat = false
   ) => {
     const isSel = swapSourceSeatKey === seatKey || pickerSeatKey === seatKey;
     const attStatus = stu && showAttendanceRing ? todayAttendanceMap.get(stu.id) : undefined;
@@ -750,7 +862,9 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
             ? 'ចុចដើម្បីជ្រើសសិស្សដាក់តុ'
             : fallbackLabel
         }
-        className={`relative flex flex-col items-center justify-center p-1.5 text-center min-w-0 select-none transition ${
+        className={`relative flex flex-col items-center justify-center ${
+          tripleSeat ? 'p-1' : 'p-1.5'
+        } text-center min-w-0 select-none transition ${
           compact3d ? 'min-h-[54px]' : infoDensity === 'compact' ? 'min-h-[44px]' : infoDensity === 'detailed' ? 'min-h-[78px]' : 'min-h-[66px]'
         } ${
           isSel
@@ -836,7 +950,9 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                 ប្លង់តុអង្គុយ ({activeClass.name})
               </h1>
               <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-[10.5px] font-extrabold text-indigo-800">
-                ៤ ជួរ × {seatingRows} ជួរដេក • ១ តុ ២ នាក់ ({totalCapacity})
+                {activeDesksCount} តុ ({totalCapacity} កៅអី)
+                {tripleDeskVisibleCount > 0 ? ` • ${tripleDeskVisibleCount} តុ ៣ នាក់` : ''}
+                {hiddenDeskVisibleCount > 0 ? ` • លុប ${hiddenDeskVisibleCount}` : ''}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
@@ -1083,6 +1199,16 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                 >
                   <Trash2 className="h-3.5 w-3.5" /> សម្អាត
                 </button>
+                {config.hiddenDesks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleRestoreAllHiddenDesks}
+                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 font-bold text-emerald-700 hover:bg-emerald-100"
+                    title="បង្ហាញតុដែលបានលុបទាំងអស់ឡើងវិញ"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> ស្ដារតុ ({hiddenDeskVisibleCount})
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -1174,7 +1300,8 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
         <p className="text-[11px] text-slate-500 px-1 flex flex-wrap items-center gap-x-3 gap-y-1 no-print">
           <span>💡 ចុចតុទំនេរ៖ បញ្ចូលសិស្ស</span>
           <span>• ចុចសិស្ស៖ មើលព័ត៌មាន</span>
-          <span>• ចុចសង្កត់ (Hold) ឬ Right-click៖ ប្ដូរ / ដូរតុ / ដកចេញ</span>
+          <span>• សង្កត់/Right-click៖ ប្ដូរ / ដូរតុ</span>
+          <span>• លើក្បាលតុ៖ ចុច <strong>២↔៣នាក់</strong> ឬ <strong>×</strong> លុបតុ</span>
         </p>
       ) : null}
 
@@ -1185,7 +1312,7 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
             <OfficialSchoolHeader
               settings={db.settings}
               title={`ប្លង់តុអង្គុយសិស្ស ${activeClass.name}`}
-              subtitle={`បន្ទប់ ${activeClass.roomNumber} • ៤ ជួរ × ${seatingRows} ជួរដេក (១ តុ ២ នាក់) • ${
+              subtitle={`បន្ទប់ ${activeClass.roomNumber} • ${activeDesksCount} តុ (${totalCapacity} កៅអី) • ${
                 perspective === 'student' ? 'ទិដ្ឋភាពសិស្ស' : 'ទិដ្ឋភាពគ្រូ'
               } • ឆ្នាំសិក្សា ${activeClass.academicYear}`}
             />
@@ -1239,22 +1366,86 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                 {displayRows.map((r) => (
                   <div key={r} className="grid grid-cols-4 gap-3">
                     {displayCols.map((c) => {
-                      const sides: Array<'L' | 'R'> = perspective === 'student' ? ['L', 'R'] : ['R', 'L'];
+                      const dk = getDeskKey(r, c);
+                      const isHidden = hiddenDeskSet.has(dk);
+                      const isTriple = tripleDeskSet.has(dk);
+                      if (isHidden) {
+                        return (
+                          <div
+                            key={dk}
+                            className="print:invisible rounded-xl border border-dashed border-slate-200 bg-slate-50/40 min-h-[76px] flex flex-col items-center justify-center gap-1 p-2 text-center"
+                          >
+                            <span className="text-[9.5px] font-bold text-slate-300">
+                              គ្មានតុ ({r + 1}-{c + 1})
+                            </span>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleDeskHidden(r, c)}
+                                className="no-print inline-flex items-center gap-0.5 rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50"
+                              >
+                                <Plus className="h-3 w-3" /> បន្ថែមតុវិញ
+                              </button>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      const sides = getDeskSides(tripleDeskSet, r, c, perspective);
                       return (
                         <div
-                          key={`${r}-${c}`}
-                          className="rounded-xl border border-slate-300 bg-white overflow-hidden shadow-2xs"
+                          key={dk}
+                          className={`rounded-xl border bg-white overflow-hidden shadow-2xs ${
+                            isTriple ? 'border-purple-300 ring-1 ring-purple-200/70' : 'border-slate-300'
+                          }`}
                         >
-                          <div className="border-b border-slate-200 bg-slate-50 px-2 py-0.5 text-center text-[9.5px] font-bold text-slate-500">
-                            តុ {r + 1}
+                          <div
+                            className={`border-b px-1.5 py-0.5 flex items-center justify-between gap-1 text-[9.5px] font-bold ${
+                              isTriple
+                                ? 'border-purple-200 bg-purple-50/80 text-purple-900'
+                                : 'border-slate-200 bg-slate-50 text-slate-500'
+                            }`}
+                          >
+                            <span className="truncate">
+                              តុ {r + 1}{isTriple ? ' (៣)' : ''}
+                            </span>
+                            {canEdit && (
+                              <div className="no-print flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleDeskTriple(r, c)}
+                                  title={isTriple ? 'ប្ដូរទៅ ២ នាក់' : 'ប្ដូរតុនេះជា ៣ នាក់'}
+                                  className={`rounded px-1.5 py-px text-[9px] font-extrabold transition ${
+                                    isTriple
+                                      ? 'bg-purple-600 text-white hover:bg-purple-700'
+                                      : 'bg-white border border-slate-200 text-slate-600 hover:border-purple-300 hover:text-purple-700'
+                                  }`}
+                                >
+                                  {isTriple ? '៣នាក់' : '២នាក់'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleDeskHidden(r, c)}
+                                  title={`លុបតុ ${r + 1}-${c + 1} (មិនមានតុ)`}
+                                  className="rounded p-0.5 text-slate-400 hover:bg-rose-100 hover:text-rose-600 transition"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </div>
+                            )}
                           </div>
-                          <div className="grid grid-cols-2 divide-x divide-slate-200">
+                          <div
+                            className={`grid ${
+                              isTriple ? 'grid-cols-3' : 'grid-cols-2'
+                            } divide-x divide-slate-200`}
+                          >
                             {sides.map((side) => {
                               const seatKey = `${r}-${c}-${side}`;
                               const occId = getSeatOccupantId(rawMap, r, c, side);
                               const stu = occId ? studentById.get(occId) : null;
-                              const label = side === 'L' ? 'ឆ្វេង' : 'ស្ដាំ';
-                              return renderSeatButton(seatKey, stu, label, r * 10 + c);
+                              const label =
+                                side === 'L' ? 'ឆ្វេង' : side === 'M' ? 'កណ្ដាល' : 'ស្ដាំ';
+                              return renderSeatButton(seatKey, stu, label, r * 10 + c, false, isTriple);
                             })}
                           </div>
                         </div>
@@ -1502,96 +1693,120 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
               <div className="space-y-3 px-6" style={{ transformStyle: 'preserve-3d' }}>
                 {Array.from({ length: seatingRows }).map((_, r) => (
                   <div key={r} className="grid grid-cols-4 gap-3" style={{ transformStyle: 'preserve-3d' }}>
-                    {Array.from({ length: SEATING_DESK_COLS }).map((__, c) => (
-                      <div
-                        key={`${r}-${c}`}
-                        className="relative rounded-xl border border-amber-700/70 bg-gradient-to-b from-amber-50 to-amber-100/90 shadow-[0_8px_0_#92400e,0_12px_18px_rgba(15,23,42,0.28)]"
-                        style={{ transform: 'translateZ(14px)', transformStyle: 'preserve-3d' }}
-                      >
-                        <div className="rounded-t-xl bg-amber-200/80 border-b border-amber-400/60 px-1 py-px text-center text-[8.5px] font-extrabold text-amber-950">
-                          តុ {r + 1}-{c + 1}
-                        </div>
-                        <div
-                          className="grid grid-cols-2 divide-x divide-amber-300/70"
-                          style={{ transformStyle: 'preserve-3d' }}
-                        >
-                          {(['L', 'R'] as const).map((side) => {
-                            const seatKey = `${r}-${c}-${side}`;
-                            const occId = getSeatOccupantId(rawMap, r, c, side);
-                            const stu = occId ? studentById.get(occId) : null;
-                            if (!isBillboardActive || !stu) {
-                              return renderSeatButton(seatKey, stu, side === 'L' ? 'ឆ' : 'ស', r * 10 + c, true);
-                            }
-                            const isSel = swapSourceSeatKey === seatKey || pickerSeatKey === seatKey;
-                            const attStatus = showAttendanceRing ? todayAttendanceMap.get(stu.id) : undefined;
-                            const isLeaderStu =
-                              stu.role === 'ប្រធានថ្នាក់' ||
-                              stu.role === 'អនុប្រធានទី១' ||
-                              stu.role === 'អនុប្រធានទី២';
-                            const ringColor =
-                              isSel
-                                ? 'border-amber-500 ring-2 ring-amber-400'
-                                : attStatus === 'absent'
-                                ? 'border-rose-500 ring-2 ring-rose-400'
-                                : attStatus === 'permission'
-                                ? 'border-amber-400 ring-2 ring-amber-300'
-                                : attStatus === 'late'
-                                ? 'border-indigo-400 ring-2 ring-indigo-300'
-                                : stu.gender === 'ស្រី'
-                                ? 'border-pink-400'
-                                : 'border-sky-400';
+                    {Array.from({ length: SEATING_DESK_COLS }).map((__, c) => {
+                      const dk = getDeskKey(r, c);
+                      if (hiddenDeskSet.has(dk)) {
+                        return <div key={dk} className="min-h-[68px]" aria-hidden="true" />;
+                      }
+                      const isTriple = tripleDeskSet.has(dk);
+                      const sides: SeatSide[] = isTriple ? ['L', 'M', 'R'] : ['L', 'R'];
 
-                            return (
-                              <div
-                                key={seatKey}
-                                className="relative h-12 flex items-end justify-center"
-                                style={{ transformStyle: 'preserve-3d' }}
-                              >
-                                <button
-                                  type="button"
-                                  {...makeSeatGestureHandlers(seatKey, stu)}
-                                  onClick={() => handleSeatClick(seatKey, stu)}
-                                  title={
-                                    canEdit
-                                      ? `${stu.fullNameKh} — ចុចមើលព័ត៌មាន • សង្កត់/Right-click ដើម្បីប្ដូរ`
-                                      : stu.fullNameKh
-                                  }
-                                  className="group absolute bottom-1.5 flex flex-col items-center cursor-pointer select-none focus:outline-none"
-                                  style={{
-                                    WebkitTouchCallout: 'none',
-                                    transformOrigin: 'bottom center',
-                                    transform:
-                                      'translateZ(6px) rotateZ(calc(var(--cam-rz) * -1)) rotateX(calc(var(--cam-rx) * -1))',
-                                    transition: dragging3d || autoOrbit ? 'none' : 'transform 360ms cubic-bezier(0.22,1,0.36,1)',
-                                  }}
+                      return (
+                        <div
+                          key={dk}
+                          className={`relative rounded-xl border bg-gradient-to-b shadow-[0_8px_0_#92400e,0_12px_18px_rgba(15,23,42,0.28)] ${
+                            isTriple
+                              ? 'border-purple-700/80 from-purple-50 to-amber-100/90'
+                              : 'border-amber-700/70 from-amber-50 to-amber-100/90'
+                          }`}
+                          style={{ transform: 'translateZ(14px)', transformStyle: 'preserve-3d' }}
+                        >
+                          <div
+                            className={`rounded-t-xl border-b px-1 py-px text-center text-[8.5px] font-extrabold ${
+                              isTriple
+                                ? 'bg-purple-200/80 border-purple-400/60 text-purple-950'
+                                : 'bg-amber-200/80 border-amber-400/60 text-amber-950'
+                            }`}
+                          >
+                            តុ {r + 1}-{c + 1}{isTriple ? ' (៣)' : ''}
+                          </div>
+                          <div
+                            className={`grid ${isTriple ? 'grid-cols-3' : 'grid-cols-2'} divide-x divide-amber-300/70`}
+                            style={{ transformStyle: 'preserve-3d' }}
+                          >
+                            {sides.map((side) => {
+                              const seatKey = `${r}-${c}-${side}`;
+                              const occId = getSeatOccupantId(rawMap, r, c, side);
+                              const stu = occId ? studentById.get(occId) : null;
+                              const shortSide = side === 'L' ? 'ឆ' : side === 'M' ? 'ក' : 'ស';
+                              if (!isBillboardActive || !stu) {
+                                return renderSeatButton(seatKey, stu, shortSide, r * 10 + c, true, isTriple);
+                              }
+                              const isSel = swapSourceSeatKey === seatKey || pickerSeatKey === seatKey;
+                              const attStatus = showAttendanceRing ? todayAttendanceMap.get(stu.id) : undefined;
+                              const isLeaderStu =
+                                stu.role === 'ប្រធានថ្នាក់' ||
+                                stu.role === 'អនុប្រធានទី១' ||
+                                stu.role === 'អនុប្រធានទី២';
+                              const ringColor =
+                                isSel
+                                  ? 'border-amber-500 ring-2 ring-amber-400'
+                                  : attStatus === 'absent'
+                                  ? 'border-rose-500 ring-2 ring-rose-400'
+                                  : attStatus === 'permission'
+                                  ? 'border-amber-400 ring-2 ring-amber-300'
+                                  : attStatus === 'late'
+                                  ? 'border-indigo-400 ring-2 ring-indigo-300'
+                                  : stu.gender === 'ស្រី'
+                                  ? 'border-pink-400'
+                                  : 'border-sky-400';
+
+                              return (
+                                <div
+                                  key={seatKey}
+                                  className="relative h-12 flex items-end justify-center"
+                                  style={{ transformStyle: 'preserve-3d' }}
                                 >
-                                  <div className="relative">
-                                    <img
-                                      src={resolveStudentAvatarUrl(
-                                        stu.photoUrl,
-                                        stu.fullNameKh,
-                                        stu.gender,
-                                        r * 10 + c
+                                  <button
+                                    type="button"
+                                    {...makeSeatGestureHandlers(seatKey, stu)}
+                                    onClick={() => handleSeatClick(seatKey, stu)}
+                                    title={
+                                      canEdit
+                                        ? `${stu.fullNameKh} — ចុចមើលព័ត៌មាន • សង្កត់/Right-click ដើម្បីប្ដូរ`
+                                        : stu.fullNameKh
+                                    }
+                                    className="group absolute bottom-1.5 flex flex-col items-center cursor-pointer select-none focus:outline-none"
+                                    style={{
+                                      WebkitTouchCallout: 'none',
+                                      transformOrigin: 'bottom center',
+                                      transform:
+                                        'translateZ(6px) rotateZ(calc(var(--cam-rz) * -1)) rotateX(calc(var(--cam-rx) * -1))',
+                                      transition: dragging3d || autoOrbit ? 'none' : 'transform 360ms cubic-bezier(0.22,1,0.36,1)',
+                                    }}
+                                  >
+                                    <div className="relative">
+                                      <img
+                                        src={resolveStudentAvatarUrl(
+                                          stu.photoUrl,
+                                          stu.fullNameKh,
+                                          stu.gender,
+                                          r * 10 + c
+                                        )}
+                                        alt={stu.fullNameKh}
+                                        draggable={false}
+                                        className={`${isTriple ? 'h-7 w-7' : 'h-8 w-8'} rounded-full object-cover bg-white border-2 shadow-md pointer-events-none ${ringColor}`}
+                                      />
+                                      {isLeaderStu && (
+                                        <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-1 ring-white" />
                                       )}
-                                      alt={stu.fullNameKh}
-                                      draggable={false}
-                                      className={`h-8 w-8 rounded-full object-cover bg-white border-2 shadow-md pointer-events-none ${ringColor}`}
-                                    />
-                                    {isLeaderStu && (
-                                      <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-1 ring-white" />
-                                    )}
-                                  </div>
-                                  <span className="mt-0.5 max-w-[78px] truncate rounded-full bg-white/95 px-1.5 py-px text-[8.5px] font-extrabold text-slate-900 shadow-sm border border-slate-200/80 whitespace-nowrap">
-                                    {stu.fullNameKh}
-                                  </span>
-                                  <span className="h-2.5 w-0.5 bg-amber-800/70 rounded-full" />
-                                </button>
-                              </div>
-                            );
-                          })}
+                                    </div>
+                                    <span
+                                      className={`mt-0.5 ${
+                                        isTriple ? 'max-w-[56px] text-[8px]' : 'max-w-[78px] text-[8.5px]'
+                                      } truncate rounded-full bg-white/95 px-1.5 py-px font-extrabold text-slate-900 shadow-sm border border-slate-200/80 whitespace-nowrap`}
+                                    >
+                                      {stu.fullNameKh}
+                                    </span>
+                                    <span className="h-2.5 w-0.5 bg-amber-800/70 rounded-full" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ))}
               </div>
@@ -1632,7 +1847,7 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold focus:border-purple-500 focus:outline-none"
               />
               <p className="mt-1.5 text-[11px] text-slate-500">
-                នឹងរក្សាទុក៖ {assignedIds.size} នាក់ • {seatingRows} ជួរដេក • តុគ្រូ ({config.deskPos}) • ទ្វារ ({config.doorSide}) • បង្អួច {config.winLeft}/{config.winRight}
+                នឹងរក្សាទុក៖ {assignedIds.size} នាក់ • {activeDesksCount} តុ ({totalCapacity} កៅអី) • តុគ្រូ ({config.deskPos}) • ទ្វារ ({config.doorSide}) • បង្អួច {config.winLeft}/{config.winRight}
               </p>
             </div>
             <div className="flex justify-end gap-2 pt-1">

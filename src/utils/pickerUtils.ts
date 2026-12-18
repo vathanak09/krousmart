@@ -1,6 +1,13 @@
 import { supabase } from '../lib/supabase';
 import { Classroom, Student } from '../types';
-import { getSeatOccupantId, SEATING_DESK_COLS, clampSeatingRows } from './seatingLayout';
+import {
+  clampSeatingRows,
+  getDeskKey,
+  getDeskSides,
+  getSeatOccupantId,
+  getSeatingConfig,
+  SEATING_DESK_COLS,
+} from './seatingLayout';
 
 export type PickerMode = 'wheel' | 'shuffle' | 'group';
 export type PickerResultTag = 'star' | 'ok' | 'retry' | 'absent';
@@ -174,13 +181,17 @@ export function generateStudentGroups(
 export function findStudentSeatLabel(classroom: Classroom, studentId: string): string | null {
   const rows = clampSeatingRows(classroom.seatingRows);
   const map = classroom.seatingMap || {};
+  const cfg = getSeatingConfig(map);
+  const hiddenSet = new Set(cfg.hiddenDesks);
+  const tripleSet = new Set(cfg.tripleDesks);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < SEATING_DESK_COLS; c++) {
-      if (getSeatOccupantId(map, r, c, 'L') === studentId) {
-        return `ជួរ ${c + 1} • តុ ${r + 1} (ឆ្វេង)`;
-      }
-      if (getSeatOccupantId(map, r, c, 'R') === studentId) {
-        return `ជួរ ${c + 1} • តុ ${r + 1} (ស្ដាំ)`;
+      if (hiddenSet.has(getDeskKey(r, c))) continue;
+      for (const side of getDeskSides(tripleSet, r, c, 'student')) {
+        if (getSeatOccupantId(map, r, c, side) === studentId) {
+          const sideLabel = side === 'L' ? 'ឆ្វេង' : side === 'M' ? 'កណ្ដាល' : 'ស្ដាំ';
+          return `ជួរ ${c + 1} • តុ ${r + 1} (${sideLabel})`;
+        }
       }
     }
   }

@@ -53,7 +53,14 @@ import {
   calculatePeriodResults,
   calculateSemesterSummary,
   getEffectiveSubjectMax,
+  StudentPeriodResult,
 } from '../utils/grading';
+import {
+  compareSortValues,
+  getNextSortState,
+  SortHeaderButton,
+  SortState,
+} from './ui/TableSortHeader';
 import { CoefficientMatrixModal } from './CoefficientMatrixView';
 import {
   OfficialSchoolHeader,
@@ -127,6 +134,8 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('m_oct');
   const [summaryMode, setSummaryMode] = useState<'sem1' | 'sem2' | 'annual'>('sem1');
   const [searchQuery, setSearchQuery] = useState('');
+  const [periodSort, setPeriodSort] = useState<SortState<string>>({ key: 'rank', dir: 'asc' });
+  const [summarySort, setSummarySort] = useState<SortState<string>>({ key: 'rank', dir: 'asc' });
 
   // Column Multi-Checkbox Dropdown state
   const [colDropdownOpen, setColDropdownOpen] = useState(false);
@@ -485,6 +494,249 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
   const showEngBonusCol = visibleResultCols.eng_bonus && periodCalc.stats.englishDeductionUsed > 0;
   const showSemCols = isSemesterExam && visibleResultCols.sem_summary && Boolean(currentSemesterRowsMap);
 
+  const handlePeriodSort = (key: string) => {
+    const descFirst =
+      key.startsWith('sub:') ||
+      key === 'eng_bonus' ||
+      key === 'total_calc' ||
+      key === 'total_actual' ||
+      key === 'average' ||
+      key === 'sem_months_avg' ||
+      key === 'sem_avg';
+    setPeriodSort((prev) => getNextSortState(prev, key, descFirst ? 'desc' : 'asc'));
+  };
+
+  const handleSummarySort = (key: string) => {
+    const descFirst =
+      key.startsWith('month:') ||
+      key === 'monthsAverage' ||
+      key === 'examAverage' ||
+      key === 'semesterAverage' ||
+      key === 'sem1Average' ||
+      key === 'sem2Average' ||
+      key === 'annualAverage';
+    setSummarySort((prev) => getNextSortState(prev, key, descFirst ? 'desc' : 'asc'));
+  };
+
+  const effectivePeriodSort = useMemo<SortState<string>>(() => {
+    if (periodSort.key.startsWith('sem_') && !showSemCols) {
+      return { key: 'rank', dir: 'asc' };
+    }
+    return periodSort;
+  }, [periodSort, showSemCols]);
+
+  const periodOrderMap = useMemo(
+    () => new Map(periodCalc.results.map((r, idx) => [r.student.id, idx])),
+    [periodCalc.results]
+  );
+
+  const sortedFilteredResults = useMemo(() => {
+    const { key, dir } = effectivePeriodSort;
+    const getVal = (r: StudentPeriodResult, sortKey: string): string | number | null => {
+      if (sortKey.startsWith('sub:')) {
+        const subId = sortKey.slice(4);
+        const val = r.scoresBySubject[subId];
+        return val !== null && val !== undefined ? val : null;
+      }
+      const semRow = showSemCols ? currentSemesterRowsMap?.get(r.student.id) : undefined;
+      switch (sortKey) {
+        case 'order':
+          return periodOrderMap.get(r.student.id) ?? 0;
+        case 'grade':
+          return activeClass.name;
+        case 'code':
+          return r.student.studentCode || '';
+        case 'name':
+          return r.student.fullNameKh || '';
+        case 'gender':
+          return r.student.gender || '';
+        case 'seat':
+          return r.seatNumber || '';
+        case 'room':
+          return r.examRoom || '';
+        case 'eng_bonus':
+          return r.hasAnyScore ? r.englishBonus : null;
+        case 'total_calc':
+          return r.hasAnyScore ? r.totalScore : null;
+        case 'total_actual':
+          return r.hasAnyScore ? r.actualTotalScore : null;
+        case 'average':
+          return r.hasAnyScore ? r.average : null;
+        case 'letter':
+          return r.hasAnyScore ? r.grade.letter : null;
+        case 'rank':
+          return r.rank;
+        case 'sem_months_avg':
+          return semRow?.monthsAverage ?? null;
+        case 'sem_avg':
+          return semRow?.semesterAverage ?? null;
+        case 'sem_letter':
+          return semRow?.hasData ? semRow.grade.letter : null;
+        case 'sem_rank':
+          return semRow?.rank ?? null;
+        default:
+          return r.rank;
+      }
+    };
+
+    const numericString = key === 'code' || key === 'seat' || key === 'room' || key === 'grade';
+    return [...filteredResults].sort((a, b) =>
+      compareSortValues(getVal(a, key), getVal(b, key), dir, {
+        numericString,
+        tieBreaker: () =>
+          compareSortValues(a.rank, b.rank, 'asc', {
+            tieBreaker: () =>
+              compareSortValues(a.student.fullNameKh, b.student.fullNameKh, 'asc', {
+                tieBreaker: () =>
+                  (periodOrderMap.get(a.student.id) ?? 0) - (periodOrderMap.get(b.student.id) ?? 0),
+              }),
+          }),
+      })
+    );
+  }, [filteredResults, effectivePeriodSort, showSemCols, currentSemesterRowsMap, periodOrderMap, activeClass.name]);
+
+  const activeSummaryCalc = summaryMode === 'sem1' ? sem1Calc : sem2Calc;
+
+  const effectiveSummarySort = useMemo<SortState<string>>(() => {
+    const key = summarySort.key;
+    if (summaryMode === 'annual') {
+      const validAnnual = new Set([
+        'order',
+        'name',
+        'gender',
+        'sem1Average',
+        'sem2Average',
+        'annualAverage',
+        'letter',
+        'rank',
+        'outcome',
+      ]);
+      return validAnnual.has(key) ? summarySort : { key: 'rank', dir: 'asc' };
+    }
+    const validSem = new Set([
+      'order',
+      'name',
+      'gender',
+      'monthsAverage',
+      'examAverage',
+      'semesterAverage',
+      'letter',
+      'rank',
+    ]);
+    if (key.startsWith('month:') && activeSummaryCalc.activeMonthIds.includes(key.slice(6))) {
+      return summarySort;
+    }
+    return validSem.has(key) ? summarySort : { key: 'rank', dir: 'asc' };
+  }, [summarySort, summaryMode, activeSummaryCalc.activeMonthIds]);
+
+  const sortedSemesterRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const base = q
+      ? activeSummaryCalc.rows.filter(
+          (r) =>
+            r.student.fullNameKh.toLowerCase().includes(q) ||
+            r.student.studentCode.toLowerCase().includes(q) ||
+            String(r.rank || '') === q
+        )
+      : activeSummaryCalc.rows;
+    const orderMap = new Map(activeSummaryCalc.rows.map((r, i) => [r.student.id, i]));
+    const { key, dir } = effectiveSummarySort;
+    const getVal = (
+      r: (typeof activeSummaryCalc.rows)[number],
+      sortKey: string
+    ): string | number | null => {
+      if (sortKey.startsWith('month:')) {
+        const mId = sortKey.slice(6);
+        return r.monthlyAverages[mId] ?? null;
+      }
+      switch (sortKey) {
+        case 'order':
+          return orderMap.get(r.student.id) ?? 0;
+        case 'name':
+          return r.student.fullNameKh || '';
+        case 'gender':
+          return r.student.gender || '';
+        case 'monthsAverage':
+          return r.monthsAverage;
+        case 'examAverage':
+          return r.examAverage;
+        case 'semesterAverage':
+          return r.semesterAverage;
+        case 'letter':
+          return r.hasData ? r.grade.letter : null;
+        case 'rank':
+          return r.rank;
+        default:
+          return r.rank;
+      }
+    };
+    return [...base].sort((a, b) =>
+      compareSortValues(getVal(a, key), getVal(b, key), dir, {
+        tieBreaker: () =>
+          compareSortValues(a.rank, b.rank, 'asc', {
+            tieBreaker: () =>
+              compareSortValues(a.student.fullNameKh, b.student.fullNameKh, 'asc', {
+                tieBreaker: () =>
+                  (orderMap.get(a.student.id) ?? 0) - (orderMap.get(b.student.id) ?? 0),
+              }),
+          }),
+      })
+    );
+  }, [activeSummaryCalc, searchQuery, effectiveSummarySort]);
+
+  const sortedAnnualRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const base = q
+      ? annualCalc.rows.filter(
+          (r) =>
+            r.student.fullNameKh.toLowerCase().includes(q) ||
+            r.student.studentCode.toLowerCase().includes(q) ||
+            String(r.rank || '') === q
+        )
+      : annualCalc.rows;
+    const orderMap = new Map(annualCalc.rows.map((r, i) => [r.student.id, i]));
+    const { key, dir } = effectiveSummarySort;
+    const getVal = (
+      r: (typeof annualCalc.rows)[number],
+      sortKey: string
+    ): string | number | null => {
+      switch (sortKey) {
+        case 'order':
+          return orderMap.get(r.student.id) ?? 0;
+        case 'name':
+          return r.student.fullNameKh || '';
+        case 'gender':
+          return r.student.gender || '';
+        case 'sem1Average':
+          return r.sem1Average;
+        case 'sem2Average':
+          return r.sem2Average;
+        case 'annualAverage':
+          return r.annualAverage;
+        case 'letter':
+          return r.hasData ? r.grade.letter : null;
+        case 'rank':
+          return r.rank;
+        case 'outcome':
+          return r.outcome === 'ឡើងថ្នាក់' ? 1 : r.outcome === 'ត្រួតថ្នាក់' ? 2 : null;
+        default:
+          return r.rank;
+      }
+    };
+    return [...base].sort((a, b) =>
+      compareSortValues(getVal(a, key), getVal(b, key), dir, {
+        tieBreaker: () =>
+          compareSortValues(a.rank, b.rank, 'asc', {
+            tieBreaker: () =>
+              compareSortValues(a.student.fullNameKh, b.student.fullNameKh, 'asc', {
+                tieBreaker: () =>
+                  (orderMap.get(a.student.id) ?? 0) - (orderMap.get(b.student.id) ?? 0),
+              }),
+          }),
+      })
+    );
+  }, [annualCalc.rows, searchQuery, effectiveSummarySort]);
+
   return (
     <div className="space-y-4">
       {toastMsg && (
@@ -509,7 +761,6 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
             {isPureAdmin ? 'បញ្ចូលពិន្ទុ & លទ្ធផលខែ' : isReadOnlyViewer ? 'លទ្ធផលពិន្ទុខែ' : 'ទាញពិន្ទុ & លទ្ធផលខែ'}
           </button>
 
-          {!isGuest && (
           <button
             onClick={() => setSubTab('summary')}
             className={`inline-flex items-center gap-1.5 rounded-2xl px-3.5 py-2.5 text-xs font-bold whitespace-nowrap transition ${
@@ -521,7 +772,6 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
             <Calculator className="h-4 w-4 shrink-0" />
             សរុបឆមាស & ប្រចាំឆ្នាំ
           </button>
-          )}
         </div>
 
         {!isReadOnlyViewer && (
@@ -556,15 +806,13 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                 <div className="min-w-0">
                   <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 border border-white/25 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-200 mb-1">
                     <Lock className="h-3 w-3" />
-                    {isGuest ? 'ភ្ញៀវ • ស្វែងរកពិន្ទុតាមឈ្មោះ' : 'មើលរួម (Read-Only)'}
+                    {isGuest ? 'ភ្ញៀវ • មើលពិន្ទុទូទាំងថ្នាក់ (Read-Only)' : 'មើលរួម (Read-Only)'}
                   </div>
                   <h2 className="text-sm sm:text-base font-extrabold">
                     លទ្ធផលសិក្សា {activeClass.name} — {currentPeriodDef.label}
                   </h2>
                   <p className="text-[11px] text-sky-100 mt-0.5">
-                    {isGuest
-                      ? 'វាយឈ្មោះសិស្ស ឬអត្តលេខក្នុងប្រអប់ស្វែងរកខាងក្រោម ដើម្បីមើលពិន្ទុ'
-                      : `សិស្ស ${classStudents.length} នាក់ • មធ្យមថ្នាក់ ${periodCalc.stats.classAverage.toFixed(2)}/${scaleMax}`}
+                    សិស្ស {classStudents.length} នាក់ • មធ្យមថ្នាក់ {periodCalc.stats.classAverage.toFixed(2)}/{scaleMax}
                   </p>
                 </div>
 
@@ -1159,31 +1407,30 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
               </div>
             </div>
 
-            <div className="relative">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={`ស្វែងរកសិស្ស (${classStudents.length} នាក់)...`}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs font-medium"
-              />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={`ស្វែងរកសិស្ស (${classStudents.length} នាក់)...`}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs font-medium"
+                />
+              </div>
+              {(effectivePeriodSort.key !== 'rank' || effectivePeriodSort.dir !== 'asc') && (
+                <button
+                  type="button"
+                  onClick={() => setPeriodSort({ key: 'rank', dir: 'asc' })}
+                  className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] font-bold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3 w-3" /> តម្រៀប៖ ចំណាត់ថ្នាក់ (តូច→ធំ)
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Guest Search-Only Score Lookup Gate */}
-          {isGuest && !searchQuery.trim() ? (
-            <div className="rounded-2xl border border-dashed border-sky-300 bg-white p-8 text-center space-y-2 shadow-xs">
-              <Search className="h-8 w-8 mx-auto text-sky-500" />
-              <h3 className="text-sm font-extrabold text-slate-800">
-                ស្វែងរកពិន្ទុសិស្សតាមឈ្មោះ ឬអត្តលេខ
-              </h3>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
-                សូមវាយឈ្មោះសិស្ស (ខ្មែរ/ឡាតាំង) ឬអត្តលេខ នៅក្នុងប្រអប់ស្វែងរកខាងលើ ដើម្បីមើលពិន្ទុប្រចាំ{currentPeriodDef.label}។
-              </p>
-            </div>
-          ) : (
-          /* Official School Standard Ranked Table */
+          {/* Official School Standard Ranked Table */}
           <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-5 shadow-xs print-area">
             <div className="print-only hidden">
               <OfficialSchoolHeader
@@ -1197,24 +1444,72 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
               <table className="w-full text-[11px] sm:text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-100 border-b border-slate-300 text-slate-700">
-                    <th className="p-1.5 border border-slate-200 text-center">ល.រ</th>
+                    <th className="p-1.5 border border-slate-200 text-center">
+                      <SortHeaderButton
+                        sortKey="order"
+                        sortState={effectivePeriodSort}
+                        onSort={handlePeriodSort}
+                        label="ល.រ"
+                      />
+                    </th>
                     {visibleInfoCols.grade && (
-                      <th className="p-1.5 border border-slate-200 text-center whitespace-nowrap">ថ្នាក់ទី</th>
+                      <th className="p-1.5 border border-slate-200 text-center whitespace-nowrap">
+                        <SortHeaderButton
+                          sortKey="grade"
+                          sortState={effectivePeriodSort}
+                          onSort={handlePeriodSort}
+                          label="ថ្នាក់ទី"
+                        />
+                      </th>
                     )}
                     {visibleInfoCols.code && (
-                      <th className="p-1.5 border border-slate-200 text-center whitespace-nowrap">អត្តលេខ</th>
+                      <th className="p-1.5 border border-slate-200 text-center whitespace-nowrap">
+                        <SortHeaderButton
+                          sortKey="code"
+                          sortState={effectivePeriodSort}
+                          onSort={handlePeriodSort}
+                          label="អត្តលេខ"
+                        />
+                      </th>
                     )}
                     <th className="p-1.5 border border-slate-200 text-left min-w-[130px] sticky left-0 bg-slate-100 z-10">
-                      នាមត្រកូល និងនាមខ្លួន
+                      <SortHeaderButton
+                        sortKey="name"
+                        sortState={effectivePeriodSort}
+                        onSort={handlePeriodSort}
+                        label="នាមត្រកូល និងនាមខ្លួន"
+                        align="left"
+                      />
                     </th>
                     {visibleInfoCols.gender && (
-                      <th className="p-1.5 border border-slate-200 text-center">ភេទ</th>
+                      <th className="p-1.5 border border-slate-200 text-center">
+                        <SortHeaderButton
+                          sortKey="gender"
+                          sortState={effectivePeriodSort}
+                          onSort={handlePeriodSort}
+                          label="ភេទ"
+                        />
+                      </th>
                     )}
                     {visibleInfoCols.seat && (
-                      <th className="p-1.5 border border-slate-200 text-center whitespace-nowrap">លេខតុ</th>
+                      <th className="p-1.5 border border-slate-200 text-center whitespace-nowrap">
+                        <SortHeaderButton
+                          sortKey="seat"
+                          sortState={effectivePeriodSort}
+                          onSort={handlePeriodSort}
+                          label="លេខតុ"
+                        />
+                      </th>
                     )}
                     {visibleInfoCols.room && (
-                      <th className="p-1.5 border border-slate-200 text-center whitespace-nowrap">លេខបន្ទប់</th>
+                      <th className="p-1.5 border border-slate-200 text-center whitespace-nowrap">
+                        <SortHeaderButton
+                          sortKey="room"
+                          sortState={effectivePeriodSort}
+                          onSort={handlePeriodSort}
+                          label="លេខបន្ទប់"
+                        />
+                      </th>
                     )}
 
                     {visibleSubjects.map((sub) => {
@@ -1226,61 +1521,122 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                             sub.isSubComponentOf ? 'bg-slate-50 text-slate-500' : ''
                           }`}
                         >
-                          <div className="font-bold whitespace-nowrap">{sub.shortName}</div>
-                          {effMax > 0 && <div className="text-[9px] text-slate-400">/{effMax}</div>}
+                          <SortHeaderButton
+                            sortKey={`sub:${sub.id}`}
+                            sortState={effectivePeriodSort}
+                            onSort={handlePeriodSort}
+                            label={sub.shortName}
+                            subLabel={
+                              effMax > 0 ? (
+                                <span className="text-[9px] font-normal text-slate-400">/{effMax}</span>
+                              ) : undefined
+                            }
+                          />
                         </th>
                       );
                     })}
 
                     {showEngBonusCol && (
                       <th className="p-1.5 border border-slate-200 text-center bg-sky-50 text-sky-900 whitespace-nowrap">
-                        ENG-25
+                        <SortHeaderButton
+                          sortKey="eng_bonus"
+                          sortState={effectivePeriodSort}
+                          onSort={handlePeriodSort}
+                          label="ENG-25"
+                        />
                       </th>
                     )}
                     {visibleResultCols.total_calc && (
                       <th className="p-1.5 border border-slate-200 text-center bg-indigo-50 whitespace-nowrap">
-                        សរុប(គណនា)
+                        <SortHeaderButton
+                          sortKey="total_calc"
+                          sortState={effectivePeriodSort}
+                          onSort={handlePeriodSort}
+                          label="សរុប(គណនា)"
+                        />
                       </th>
                     )}
                     {visibleResultCols.total_actual && (
                       <th className="p-1.5 border border-slate-200 text-center bg-slate-50 whitespace-nowrap">
-                        សរុប(ជាក់ស្តែង)
+                        <SortHeaderButton
+                          sortKey="total_actual"
+                          sortState={effectivePeriodSort}
+                          onSort={handlePeriodSort}
+                          label="សរុប(ជាក់ស្តែង)"
+                        />
                       </th>
                     )}
                     {visibleResultCols.average && (
                       <th className="p-1.5 border border-slate-200 text-center bg-indigo-100/70 whitespace-nowrap">
-                        មធ្យមភាគ
+                        <SortHeaderButton
+                          sortKey="average"
+                          sortState={effectivePeriodSort}
+                          onSort={handlePeriodSort}
+                          label="មធ្យមភាគ"
+                        />
                       </th>
                     )}
                     {visibleResultCols.letter && (
-                      <th className="p-1.5 border border-slate-200 text-center whitespace-nowrap">និទ្ទេស</th>
+                      <th className="p-1.5 border border-slate-200 text-center whitespace-nowrap">
+                        <SortHeaderButton
+                          sortKey="letter"
+                          sortState={effectivePeriodSort}
+                          onSort={handlePeriodSort}
+                          label="និទ្ទេស"
+                        />
+                      </th>
                     )}
                     {visibleResultCols.rank && (
                       <th className="p-1.5 border border-slate-200 text-center bg-amber-50 whitespace-nowrap">
-                        ចំ.ថ្នាក់
+                        <SortHeaderButton
+                          sortKey="rank"
+                          sortState={effectivePeriodSort}
+                          onSort={handlePeriodSort}
+                          label="ចំ.ថ្នាក់"
+                        />
                       </th>
                     )}
 
                     {showSemCols && (
                       <>
                         <th className="p-1.5 border border-slate-200 text-center bg-purple-50 text-purple-900 whitespace-nowrap">
-                          មធ្យមខែឆមាស
+                          <SortHeaderButton
+                            sortKey="sem_months_avg"
+                            sortState={effectivePeriodSort}
+                            onSort={handlePeriodSort}
+                            label="មធ្យមខែឆមាស"
+                          />
                         </th>
                         <th className="p-1.5 border border-slate-200 text-center bg-purple-100/80 text-purple-950 whitespace-nowrap">
-                          ម.ប្រចាំឆមាស
+                          <SortHeaderButton
+                            sortKey="sem_avg"
+                            sortState={effectivePeriodSort}
+                            onSort={handlePeriodSort}
+                            label="ម.ប្រចាំឆមាស"
+                          />
                         </th>
                         <th className="p-1.5 border border-slate-200 text-center bg-purple-50 whitespace-nowrap">
-                          និទ្ទេស(ឆ)
+                          <SortHeaderButton
+                            sortKey="sem_letter"
+                            sortState={effectivePeriodSort}
+                            onSort={handlePeriodSort}
+                            label="និទ្ទេស(ឆ)"
+                          />
                         </th>
                         <th className="p-1.5 border border-slate-200 text-center bg-amber-100/70 whitespace-nowrap">
-                          ចំ.ថ្នាក់(ឆ)
+                          <SortHeaderButton
+                            sortKey="sem_rank"
+                            sortState={effectivePeriodSort}
+                            onSort={handlePeriodSort}
+                            label="ចំ.ថ្នាក់(ឆ)"
+                          />
                         </th>
                       </>
                     )}
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredResults.length === 0 ? (
+                  {sortedFilteredResults.length === 0 ? (
                     <tr>
                       <td colSpan={30} className="p-6 text-center text-xs text-slate-500">
                         {classStudents.length === 0
@@ -1289,7 +1645,7 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
                       </td>
                     </tr>
                   ) : (
-                    filteredResults.map((r, idx) => {
+                    sortedFilteredResults.map((r, idx) => {
                     const semRow = showSemCols ? currentSemesterRowsMap?.get(r.student.id) : undefined;
                     return (
                       <tr key={r.student.id} className="hover:bg-slate-50/80">
@@ -1406,12 +1762,11 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
               />
             </div>
           </div>
-          )}
         </div>
       )}
 
       {/* ==================== TAB 2: SEMESTER & ANNUAL SUMMARY ==================== */}
-      {subTab === 'summary' && !isGuest && (
+      {subTab === 'summary' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 no-print">
             <div className="inline-flex rounded-2xl border border-slate-200 bg-white p-1">
@@ -1434,27 +1789,53 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
               ))}
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => {
-                  if (summaryMode === 'sem1') {
-                    exportSemesterSummaryToExcel(activeClass, 1, sem1Calc.activeMonthIds, sem1Calc.rows);
-                  } else if (summaryMode === 'sem2') {
-                    exportSemesterSummaryToExcel(activeClass, 2, sem2Calc.activeMonthIds, sem2Calc.rows);
-                  } else {
-                    exportAnnualSummaryToExcel(activeClass, annualCalc.rows);
-                  }
-                }}
-                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white"
-              >
-                <Download className="h-3.5 w-3.5" /> Excel
-              </button>
-              <button
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white"
-              >
-                <Printer className="h-3.5 w-3.5" /> Print A4
-              </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(effectiveSummarySort.key !== 'rank' || effectiveSummarySort.dir !== 'asc') && (
+                <button
+                  type="button"
+                  onClick={() => setSummarySort({ key: 'rank', dir: 'asc' })}
+                  className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] font-bold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3 w-3" /> ចំណាត់ថ្នាក់ (តូច→ធំ)
+                </button>
+              )}
+              {!isGuest && (
+                <>
+                  <button
+                    onClick={() => {
+                      if (summaryMode === 'sem1') {
+                        exportSemesterSummaryToExcel(activeClass, 1, sem1Calc.activeMonthIds, sem1Calc.rows);
+                      } else if (summaryMode === 'sem2') {
+                        exportSemesterSummaryToExcel(activeClass, 2, sem2Calc.activeMonthIds, sem2Calc.rows);
+                      } else {
+                        exportAnnualSummaryToExcel(activeClass, annualCalc.rows);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Excel
+                  </button>
+                  <button
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white"
+                  >
+                    <Printer className="h-3.5 w-3.5" /> Print A4
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs no-print">
+            <div className="relative">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={`ស្វែងរកសិស្ស (${classStudents.length} នាក់)...`}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs font-medium"
+              />
             </div>
           </div>
 
@@ -1474,100 +1855,225 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
             </div>
 
             {summaryMode !== 'annual' ? (
-              (() => {
-                const calc = summaryMode === 'sem1' ? sem1Calc : sem2Calc;
-                return (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs border-collapse">
-                      <thead>
-                        <tr className="bg-slate-100 text-slate-700">
-                          <th className="p-2 border border-slate-200">ល.រ</th>
-                          <th className="p-2 border border-slate-200 text-left">នាមត្រកូល និងនាមខ្លួន</th>
-                          <th className="p-2 border border-slate-200">ភេទ</th>
-                          {calc.activeMonthIds.map((mId) => (
-                            <th key={mId} className="p-2 border border-slate-200">
-                              {SCORE_PERIODS.find((p) => p.id === mId)?.shortLabel}
-                            </th>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 text-slate-700">
+                      <th className="p-2 border border-slate-200">
+                        <SortHeaderButton
+                          sortKey="order"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="ល.រ"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200 text-left">
+                        <SortHeaderButton
+                          sortKey="name"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="នាមត្រកូល និងនាមខ្លួន"
+                          align="left"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200">
+                        <SortHeaderButton
+                          sortKey="gender"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="ភេទ"
+                        />
+                      </th>
+                      {activeSummaryCalc.activeMonthIds.map((mId) => (
+                        <th key={mId} className="p-2 border border-slate-200">
+                          <SortHeaderButton
+                            sortKey={`month:${mId}`}
+                            sortState={effectiveSummarySort}
+                            onSort={handleSummarySort}
+                            label={SCORE_PERIODS.find((p) => p.id === mId)?.shortLabel}
+                          />
+                        </th>
+                      ))}
+                      <th className="p-2 border border-slate-200 bg-blue-50">
+                        <SortHeaderButton
+                          sortKey="monthsAverage"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="មធ្យមខែឆមាស"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200 bg-blue-50">
+                        <SortHeaderButton
+                          sortKey="examAverage"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="ប្រឡងឆមាស"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200 bg-indigo-50">
+                        <SortHeaderButton
+                          sortKey="semesterAverage"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="ម.ប្រចាំឆមាស"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200">
+                        <SortHeaderButton
+                          sortKey="letter"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="និទ្ទេស"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200 bg-amber-50">
+                        <SortHeaderButton
+                          sortKey="rank"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="ចំណាត់ថ្នាក់"
+                        />
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedSemesterRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={15} className="p-6 text-center text-xs text-slate-500">
+                          {activeSummaryCalc.rows.length === 0
+                            ? `មិនទាន់មានសិស្សនៅក្នុង ${activeClass.name} ទេ។`
+                            : 'រកមិនឃើញសិស្សដែលត្រូវនឹងការស្វែងរកទេ។'}
+                        </td>
+                      </tr>
+                    ) : (
+                      sortedSemesterRows.map((r, idx) => (
+                        <tr key={r.student.id}>
+                          <td className="p-2 border border-slate-200 text-center">{idx + 1}</td>
+                          <td className="p-2 border border-slate-200 font-bold">{r.student.fullNameKh}</td>
+                          <td className="p-2 border border-slate-200 text-center">{r.student.gender}</td>
+                          {activeSummaryCalc.activeMonthIds.map((mId) => (
+                            <td key={mId} className="p-2 border border-slate-200 text-center">
+                              {r.monthlyAverages[mId] !== null ? r.monthlyAverages[mId]!.toFixed(2) : '—'}
+                            </td>
                           ))}
-                          <th className="p-2 border border-slate-200 bg-blue-50">មធ្យមខែឆមាស</th>
-                          <th className="p-2 border border-slate-200 bg-blue-50">ប្រឡងឆមាស</th>
-                          <th className="p-2 border border-slate-200 bg-indigo-50">ម.ប្រចាំឆមាស</th>
-                          <th className="p-2 border border-slate-200">និទ្ទេស</th>
-                          <th className="p-2 border border-slate-200 bg-amber-50">ចំណាត់ថ្នាក់</th>
+                          <td className="p-2 border border-slate-200 text-center font-semibold bg-blue-50/40">
+                            {r.monthsAverage !== null ? r.monthsAverage.toFixed(2) : '—'}
+                          </td>
+                          <td className="p-2 border border-slate-200 text-center font-semibold bg-blue-50/40">
+                            {r.examAverage !== null ? r.examAverage.toFixed(2) : '—'}
+                          </td>
+                          <td className="p-2 border border-slate-200 text-center font-extrabold text-indigo-900 bg-indigo-50/40">
+                            {r.semesterAverage !== null ? r.semesterAverage.toFixed(2) : '—'}
+                          </td>
+                          <td className="p-2 border border-slate-200 text-center">
+                            {r.hasData ? (
+                              <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${r.grade.badgeClass}`}>
+                                {r.grade.letter}
+                              </span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="p-2 border border-slate-200 text-center font-extrabold text-amber-800 bg-amber-50/40">
+                            {r.rank ?? '—'}
+                          </td>
                         </tr>
-                      </thead>
-                      <tbody>
-                        {calc.rows.length === 0 ? (
-                          <tr>
-                            <td colSpan={15} className="p-6 text-center text-xs text-slate-500">
-                              មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។
-                            </td>
-                          </tr>
-                        ) : (
-                        calc.rows.map((r, idx) => (
-                          <tr key={r.student.id}>
-                            <td className="p-2 border border-slate-200 text-center">{idx + 1}</td>
-                            <td className="p-2 border border-slate-200 font-bold">{r.student.fullNameKh}</td>
-                            <td className="p-2 border border-slate-200 text-center">{r.student.gender}</td>
-                            {calc.activeMonthIds.map((mId) => (
-                              <td key={mId} className="p-2 border border-slate-200 text-center">
-                                {r.monthlyAverages[mId] !== null ? r.monthlyAverages[mId]!.toFixed(2) : '—'}
-                              </td>
-                            ))}
-                            <td className="p-2 border border-slate-200 text-center font-semibold bg-blue-50/40">
-                              {r.monthsAverage !== null ? r.monthsAverage.toFixed(2) : '—'}
-                            </td>
-                            <td className="p-2 border border-slate-200 text-center font-semibold bg-blue-50/40">
-                              {r.examAverage !== null ? r.examAverage.toFixed(2) : '—'}
-                            </td>
-                            <td className="p-2 border border-slate-200 text-center font-extrabold text-indigo-900 bg-indigo-50/40">
-                              {r.semesterAverage !== null ? r.semesterAverage.toFixed(2) : '—'}
-                            </td>
-                            <td className="p-2 border border-slate-200 text-center">
-                              {r.hasData ? (
-                                <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${r.grade.badgeClass}`}>
-                                  {r.grade.letter}
-                                </span>
-                              ) : (
-                                '—'
-                              )}
-                            </td>
-                            <td className="p-2 border border-slate-200 text-center font-extrabold text-amber-800 bg-amber-50/40">
-                              {r.rank ?? '—'}
-                            </td>
-                          </tr>
-                        ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                );
-              })()
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs border-collapse">
                   <thead>
                     <tr className="bg-slate-100 text-slate-700">
-                      <th className="p-2 border border-slate-200">ល.រ</th>
-                      <th className="p-2 border border-slate-200 text-left">នាមត្រកូល និងនាមខ្លួន</th>
-                      <th className="p-2 border border-slate-200">ភេទ</th>
-                      <th className="p-2 border border-slate-200">ម.ឆមាស ១</th>
-                      <th className="p-2 border border-slate-200">ម.ឆមាស ២</th>
-                      <th className="p-2 border border-slate-200 bg-indigo-50">ប្រចាំឆ្នាំ</th>
-                      <th className="p-2 border border-slate-200">និទ្ទេស</th>
-                      <th className="p-2 border border-slate-200 bg-amber-50">ចំណាត់ថ្នាក់</th>
-                      <th className="p-2 border border-slate-200">សេចក្ដីសម្រេច</th>
+                      <th className="p-2 border border-slate-200">
+                        <SortHeaderButton
+                          sortKey="order"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="ល.រ"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200 text-left">
+                        <SortHeaderButton
+                          sortKey="name"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="នាមត្រកូល និងនាមខ្លួន"
+                          align="left"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200">
+                        <SortHeaderButton
+                          sortKey="gender"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="ភេទ"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200">
+                        <SortHeaderButton
+                          sortKey="sem1Average"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="ម.ឆមាស ១"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200">
+                        <SortHeaderButton
+                          sortKey="sem2Average"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="ម.ឆមាស ២"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200 bg-indigo-50">
+                        <SortHeaderButton
+                          sortKey="annualAverage"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="ប្រចាំឆ្នាំ"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200">
+                        <SortHeaderButton
+                          sortKey="letter"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="និទ្ទេស"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200 bg-amber-50">
+                        <SortHeaderButton
+                          sortKey="rank"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="ចំណាត់ថ្នាក់"
+                        />
+                      </th>
+                      <th className="p-2 border border-slate-200">
+                        <SortHeaderButton
+                          sortKey="outcome"
+                          sortState={effectiveSummarySort}
+                          onSort={handleSummarySort}
+                          label="សេចក្ដីសម្រេច"
+                        />
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
-                    {annualCalc.rows.length === 0 ? (
+                    {sortedAnnualRows.length === 0 ? (
                       <tr>
                         <td colSpan={9} className="p-6 text-center text-xs text-slate-500">
-                          មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។
+                          {annualCalc.rows.length === 0
+                            ? `មិនទាន់មានសិស្សនៅក្នុង ${activeClass.name} ទេ។`
+                            : 'រកមិនឃើញសិស្សដែលត្រូវនឹងការស្វែងរកទេ។'}
                         </td>
                       </tr>
                     ) : (
-                    annualCalc.rows.map((r, idx) => (
+                      sortedAnnualRows.map((r, idx) => (
                       <tr key={r.student.id}>
                         <td className="p-2 border border-slate-200 text-center">{idx + 1}</td>
                         <td className="p-2 border border-slate-200 font-bold">{r.student.fullNameKh}</td>

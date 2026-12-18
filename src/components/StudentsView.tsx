@@ -66,6 +66,25 @@ import { AvatarCropModal } from './ui/AvatarCropModal';
 import { CambodiaAddressSelector } from './ui/CambodiaAddressSelector';
 import { PhotoViewerModal } from './ui/PhotoViewerModal';
 import { AppCombobox, AppDatePicker, AppSelect } from './ui/SystemControls';
+import {
+  compareSortValues,
+  getNextSortState,
+  SortHeaderButton,
+  SortState,
+} from './ui/TableSortHeader';
+
+type StudentSortKey =
+  | 'order'
+  | 'class'
+  | 'code'
+  | 'name'
+  | 'gender'
+  | 'dob'
+  | 'address'
+  | 'origin'
+  | 'phone'
+  | 'role'
+  | 'status';
 
 interface StudentsViewProps {
   db: AppDatabase;
@@ -139,6 +158,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [genderFilter, setGenderFilter] = useState<'all' | StudentGender>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | StudentStatus>('កំពុងសិក្សា');
+  const [studentSort, setStudentSort] = useState<SortState<StudentSortKey>>({
+    key: 'order',
+    dir: 'asc',
+  });
 
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
   const [showGuardianFields, setShowGuardianFields] = useState<boolean>(false);
@@ -282,8 +305,17 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     [db.students, seatingClass]
   );
 
+  const handleStudentSort = (key: StudentSortKey) => {
+    setStudentSort((prev) => getNextSortState(prev, key, 'asc'));
+  };
+
+  const studentOrderMap = useMemo(
+    () => new Map(classStudents.map((s, index) => [s.id, index])),
+    [classStudents]
+  );
+
   const filteredStudents = useMemo(() => {
-    return classStudents.filter((s) => {
+    const matched = classStudents.filter((s) => {
       if (statusFilter !== 'all' && s.status !== statusFilter) return false;
       if (genderFilter !== 'all' && s.gender !== genderFilter) return false;
       if (!searchQuery.trim()) return true;
@@ -299,7 +331,72 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           getStudentPrimaryContactPhone(s).toLowerCase().includes(q))
       );
     });
-  }, [classStudents, statusFilter, genderFilter, searchQuery, isPresident, classMap]);
+
+    if (studentSort.key === 'order' && studentSort.dir === 'asc') {
+      return matched;
+    }
+
+    const roleOrderMap = new Map<string, number>(ROLES.map((r, i) => [r, i]));
+    const getSortValue = (stu: Student, key: StudentSortKey): string | number | null => {
+      switch (key) {
+        case 'order':
+          return studentOrderMap.get(stu.id) ?? 0;
+        case 'class':
+          return classMap.get(stu.classId)?.name || '';
+        case 'code':
+          return stu.studentCode || '';
+        case 'name':
+          return stu.fullNameKh || stu.fullNameEn || '';
+        case 'gender':
+          return stu.gender || '';
+        case 'dob':
+          return stu.dob || '';
+        case 'address':
+          return composeKhmerLocation(
+            stu.addrVillage,
+            stu.addrCommune,
+            stu.addrDistrict,
+            stu.address,
+            stu.addrProvince
+          );
+        case 'origin':
+          return `${stu.previousGrade || ''} ${stu.previousSchool || ''}`.trim();
+        case 'phone':
+          return getStudentPrimaryContactPhone(stu);
+        case 'role':
+          return roleOrderMap.get(stu.role) ?? 99;
+        case 'status':
+          return stu.status || '';
+      }
+    };
+
+    const useNumericString =
+      studentSort.key === 'code' || studentSort.key === 'class' || studentSort.key === 'phone';
+
+    return [...matched].sort((a, b) =>
+      compareSortValues(
+        getSortValue(a, studentSort.key),
+        getSortValue(b, studentSort.key),
+        studentSort.dir,
+        {
+          numericString: useNumericString,
+          tieBreaker: () =>
+            compareSortValues(a.fullNameKh, b.fullNameKh, 'asc', {
+              tieBreaker: () => (studentOrderMap.get(a.id) ?? 0) - (studentOrderMap.get(b.id) ?? 0),
+            }),
+        }
+      )
+    );
+  }, [
+    classStudents,
+    statusFilter,
+    genderFilter,
+    searchQuery,
+    isPresident,
+    classMap,
+    studentSort,
+    studentOrderMap,
+  ]);
 
   const startViewStudent = (stu: Student) => {
     setViewingStudent(stu);
@@ -679,7 +776,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     });
 
     const periodScores =
-      isPresident || !studentClass
+      isLeaderRole || isStudent || !studentClass
         ? []
         : (SCORE_PERIODS.map((p) => {
             const sheet = db.scoreSheets.find(
@@ -701,7 +798,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       .sort((a, b) => b.date.localeCompare(a.date));
 
     return { attCounts, periodScores, behaviorLogs };
-  }, [viewingStudent, db, classMap, isPresident]);
+  }, [viewingStudent, db, classMap, isLeaderRole, isStudent]);
 
   const activeCount = classStudents.filter((s) => s.status === 'កំពុងសិក្សា').length;
   const activeFemaleCount = classStudents.filter(
@@ -903,9 +1000,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 />
               </div>
 
-              <div className="hidden sm:inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+              <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 shrink-0">
                 <button
+                  type="button"
                   onClick={() => setDisplayMode('cards')}
+                  title="បង្ហាញជាកាត"
                   className={`rounded-lg p-1.5 ${
                     displayMode === 'cards' ? 'bg-white text-indigo-600 shadow-xs' : 'text-slate-500'
                   }`}
@@ -913,7 +1012,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   <LayoutGrid className="h-4 w-4" />
                 </button>
                 <button
+                  type="button"
                   onClick={() => setDisplayMode('table')}
+                  title="បង្ហាញជាតារាង"
                   className={`rounded-lg p-1.5 ${
                     displayMode === 'table' ? 'bg-white text-indigo-600 shadow-xs' : 'text-slate-500'
                   }`}
@@ -923,7 +1024,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
               {(['កំពុងសិក្សា', 'all', 'ផ្ទេរចេញ', 'ឈប់រៀន'] as const).map((st) => (
                 <button
                   key={st}
@@ -951,6 +1053,47 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   {g === 'all' ? 'គ្រប់ភេទ' : g}
                 </button>
               ))}
+              </div>
+
+              <div className="flex items-center gap-1.5 w-full sm:w-auto min-w-0">
+                <AppSelect
+                  value={studentSort.key}
+                  onChange={(v) => setStudentSort({ key: v as StudentSortKey, dir: 'asc' })}
+                  title="តម្រៀបបញ្ជីសិស្ស"
+                  options={[
+                    { value: 'order', label: 'តម្រៀប៖ លំនាំដើម (ល.រ)' },
+                    { value: 'name', label: 'តម្រៀប៖ គោត្តនាម និងនាម' },
+                    { value: 'code', label: 'តម្រៀប៖ អត្តលេខ' },
+                    { value: 'gender', label: 'តម្រៀប៖ ភេទ' },
+                    { value: 'class', label: 'តម្រៀប៖ ថ្នាក់ទី' },
+                    ...(isGuest
+                      ? [{ value: 'address', label: 'តម្រៀប៖ ទីលំនៅបច្ចុប្បន្ន' }]
+                      : [{ value: 'dob', label: 'តម្រៀប៖ ថ្ងៃកំណើត' }]),
+                    ...(!isPresident
+                      ? [
+                          { value: 'origin', label: 'តម្រៀប៖ មកពីថ្នាក់/សាលា' },
+                          { value: 'phone', label: 'តម្រៀប៖ ទូរស័ព្ទ' },
+                        ]
+                      : []),
+                    { value: 'role', label: 'តម្រៀប៖ តួនាទី' },
+                    { value: 'status', label: 'តម្រៀប៖ ស្ថានភាព' },
+                  ]}
+                  className="flex-1 min-w-0 sm:flex-none sm:w-auto max-w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setStudentSort((prev) => ({
+                      ...prev,
+                      dir: prev.dir === 'asc' ? 'desc' : 'asc',
+                    }))
+                  }
+                  title="ប្ដូរទិសដៅតម្រៀប (តូច→ធំ / ធំ→តូច)"
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-indigo-50 whitespace-nowrap shrink-0"
+                >
+                  {studentSort.dir === 'asc' ? '↑ តូច→ធំ' : '↓ ធំ→តូច'}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1109,17 +1252,109 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 <table className="w-full text-xs border-collapse">
                   <thead className="sticky top-0 z-10 bg-slate-100/95 backdrop-blur-xs border-b border-slate-200 text-slate-700">
                     <tr>
-                      <th className="p-2.5 text-center w-12">ល.រ</th>
-                      <th className="p-2.5 text-center w-20">ថ្នាក់ទី</th>
-                      <th className="p-2.5 text-left">អត្តលេខ</th>
-                      <th className="p-2.5 text-left min-w-[190px]">គោត្តនាម និងនាម</th>
-                      <th className="p-2.5 text-center w-16">ភេទ</th>
-                      {!isGuest && <th className="p-2.5 text-left whitespace-nowrap">ថ្ងៃកំណើត</th>}
-                      {isGuest && <th className="p-2.5 text-left min-w-[200px]">ទីលំនៅបច្ចុប្បន្ន</th>}
-                      {!isPresident && <th className="p-2.5 text-left min-w-[160px]">មកពីថ្នាក់ / សាលា</th>}
-                      {!isPresident && <th className="p-2.5 text-left whitespace-nowrap">ទូរស័ព្ទទំនាក់ទំនង</th>}
-                      <th className="p-2.5 text-left">តួនាទី</th>
-                      <th className="p-2.5 text-center w-36">សកម្មភាព</th>
+                      <th className="p-2.5 text-center w-14">
+                        <SortHeaderButton
+                          sortKey="order"
+                          sortState={studentSort}
+                          onSort={handleStudentSort}
+                          label="ល.រ"
+                        />
+                      </th>
+                      <th className="p-2.5 text-center w-22">
+                        <SortHeaderButton
+                          sortKey="class"
+                          sortState={studentSort}
+                          onSort={handleStudentSort}
+                          label="ថ្នាក់ទី"
+                        />
+                      </th>
+                      <th className="p-2.5 text-left">
+                        <SortHeaderButton
+                          sortKey="code"
+                          sortState={studentSort}
+                          onSort={handleStudentSort}
+                          label="អត្តលេខ"
+                          align="left"
+                        />
+                      </th>
+                      <th className="p-2.5 text-left min-w-[190px]">
+                        <SortHeaderButton
+                          sortKey="name"
+                          sortState={studentSort}
+                          onSort={handleStudentSort}
+                          label="គោត្តនាម និងនាម"
+                          align="left"
+                        />
+                      </th>
+                      <th className="p-2.5 text-center w-20">
+                        <SortHeaderButton
+                          sortKey="gender"
+                          sortState={studentSort}
+                          onSort={handleStudentSort}
+                          label="ភេទ"
+                        />
+                      </th>
+                      {!isGuest && (
+                        <th className="p-2.5 text-left whitespace-nowrap">
+                          <SortHeaderButton
+                            sortKey="dob"
+                            sortState={studentSort}
+                            onSort={handleStudentSort}
+                            label="ថ្ងៃកំណើត"
+                            align="left"
+                          />
+                        </th>
+                      )}
+                      {isGuest && (
+                        <th className="p-2.5 text-left min-w-[200px]">
+                          <SortHeaderButton
+                            sortKey="address"
+                            sortState={studentSort}
+                            onSort={handleStudentSort}
+                            label="ទីលំនៅបច្ចុប្បន្ន"
+                            align="left"
+                          />
+                        </th>
+                      )}
+                      {!isPresident && (
+                        <th className="p-2.5 text-left min-w-[160px]">
+                          <SortHeaderButton
+                            sortKey="origin"
+                            sortState={studentSort}
+                            onSort={handleStudentSort}
+                            label="មកពីថ្នាក់ / សាលា"
+                            align="left"
+                          />
+                        </th>
+                      )}
+                      {!isPresident && (
+                        <th className="p-2.5 text-left whitespace-nowrap">
+                          <SortHeaderButton
+                            sortKey="phone"
+                            sortState={studentSort}
+                            onSort={handleStudentSort}
+                            label="ទូរស័ព្ទទំនាក់ទំនង"
+                            align="left"
+                          />
+                        </th>
+                      )}
+                      <th className="p-2.5 text-left">
+                        <SortHeaderButton
+                          sortKey="role"
+                          sortState={studentSort}
+                          onSort={handleStudentSort}
+                          label="តួនាទី"
+                          align="left"
+                        />
+                      </th>
+                      <th className="p-2.5 text-center w-36">
+                        <SortHeaderButton
+                          sortKey="status"
+                          sortState={studentSort}
+                          onSort={handleStudentSort}
+                          label="សកម្មភាព"
+                        />
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1788,8 +2023,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               </div>
             )}
 
-            {/* Academic History Summary (Hidden from Class President) */}
-            {!isPresident && viewingInsights.periodScores.length > 0 && (
+            {/* Academic History Summary (Hidden from Class President & Student) */}
+            {!isLeaderRole && !isStudent && viewingInsights.periodScores.length > 0 && (
               <div className="space-y-1.5">
                 <h4 className="text-xs font-extrabold text-slate-800">លទ្ធផលសិក្សាឆ្នាំនេះ</h4>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">

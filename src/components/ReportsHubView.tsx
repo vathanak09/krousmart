@@ -100,7 +100,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   const [selectedStudentId, setSelectedStudentId] = useState<string>('first');
   const [honorSource, setHonorSource] = useState<string>('m_oct');
   const [honorMode, setHonorMode] = useState<'poster' | 'certificate'>('poster');
-  const [honorLimit, setHonorLimit] = useState<5 | 10>(5);
+  const [honorLimit, setHonorLimit] = useState<'all_passed' | 5 | 10>('all_passed');
   const [certStudentId, setCertStudentId] = useState<string>('');
   const [monthFilter, setMonthFilter] = useState<string>('');
   const [downloadingPng, setDownloadingPng] = useState(false);
@@ -240,61 +240,73 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
     }
   }, [existingNarrative, activeClass.id, activeClass.academicYear]);
 
-  // Honor Roll list
+  // Honor Roll list (default: all passing students sorted by rank ascending)
   const honorRollData = useMemo(() => {
     const scaleMax = getScaleMaxNumber(activeClass.gradingScale);
-    if (honorSource === 'sem1') {
-      const items = [...sem1Calc.rows]
-        .filter((r) => r.hasData && r.rank !== null)
-        .sort((a, b) => (a.rank || 99) - (b.rank || 99))
-        .slice(0, honorLimit)
-        .map((r) => ({
-          student: r.student,
-          rank: r.rank!,
-          average: r.semesterAverage || 0,
-          grade: r.grade,
+    const buildHonorItems = (
+      raw: Array<{
+        student: (typeof sem1Calc.rows)[number]['student'];
+        rank: number | null;
+        average: number;
+        grade: (typeof sem1Calc.rows)[number]['grade'];
+      }>
+    ) => {
+      const sorted = raw
+        .filter((item) => item.rank !== null && item.grade.passed)
+        .sort((a, b) => (a.rank ?? 99999) - (b.rank ?? 99999) || b.average - a.average)
+        .map((item) => ({
+          student: item.student,
+          rank: item.rank!,
+          average: item.average,
+          grade: item.grade,
         }));
-      return { title: 'ប្រចាំឆមាសទី ១', items, scaleMax };
-    }
-    if (honorSource === 'sem2') {
-      const items = [...sem2Calc.rows]
-        .filter((r) => r.hasData && r.rank !== null)
-        .sort((a, b) => (a.rank || 99) - (b.rank || 99))
-        .slice(0, honorLimit)
-        .map((r) => ({
-          student: r.student,
-          rank: r.rank!,
-          average: r.semesterAverage || 0,
-          grade: r.grade,
-        }));
-      return { title: 'ប្រចាំឆមាសទី ២', items, scaleMax };
+      return typeof honorLimit === 'number' ? sorted.slice(0, honorLimit) : sorted;
+    };
+
+    if (honorSource === 'sem1' || honorSource === 'sem2') {
+      const targetCalc = honorSource === 'sem1' ? sem1Calc : sem2Calc;
+      const items = buildHonorItems(
+        targetCalc.rows
+          .filter((r) => r.hasData)
+          .map((r) => ({
+            student: r.student,
+            rank: r.rank,
+            average: r.semesterAverage || 0,
+            grade: r.grade,
+          }))
+      );
+      return {
+        title: honorSource === 'sem1' ? 'ប្រចាំឆមាសទី ១' : 'ប្រចាំឆមាសទី ២',
+        items,
+        scaleMax,
+      };
     }
     if (honorSource === 'annual') {
-      const items = [...annualCalc.rows]
-        .filter((r) => r.hasData && r.rank !== null)
-        .sort((a, b) => (a.rank || 99) - (b.rank || 99))
-        .slice(0, honorLimit)
-        .map((r) => ({
-          student: r.student,
-          rank: r.rank!,
-          average: r.annualAverage || 0,
-          grade: r.grade,
-        }));
+      const items = buildHonorItems(
+        annualCalc.rows
+          .filter((r) => r.hasData)
+          .map((r) => ({
+            student: r.student,
+            rank: r.rank,
+            average: r.annualAverage || 0,
+            grade: r.grade,
+          }))
+      );
       return { title: 'ប្រចាំឆ្នាំសិក្សា', items, scaleMax };
     }
     const sh = db.scoreSheets.find((s) => s.classId === activeClass.id && s.periodId === honorSource);
     const calc = calculatePeriodResults(activeClass, activeStudents, sh);
     const pLabel = SCORE_PERIODS.find((p) => p.id === honorSource)?.label || honorSource;
-    const items = [...calc.results]
-      .filter((r) => r.hasAnyScore && r.rank !== null)
-      .sort((a, b) => (a.rank || 99) - (b.rank || 99))
-      .slice(0, honorLimit)
-      .map((r) => ({
-        student: r.student,
-        rank: r.rank!,
-        average: r.average,
-        grade: r.grade,
-      }));
+    const items = buildHonorItems(
+      calc.results
+        .filter((r) => r.hasAnyScore)
+        .map((r) => ({
+          student: r.student,
+          rank: r.rank,
+          average: r.average,
+          grade: r.grade,
+        }))
+    );
     return { title: `ប្រចាំ${pLabel}`, items, scaleMax };
   }, [honorSource, honorLimit, activeClass, activeStudents, db.scoreSheets, sem1Calc, sem2Calc, annualCalc]);
 
@@ -1644,9 +1656,12 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
               {honorMode === 'poster' ? (
                 <AppSelect
                   value={String(honorLimit)}
-                  onChange={(v) => setHonorLimit(Number(v) as 5 | 10)}
+                  onChange={(v) =>
+                    setHonorLimit(v === 'all_passed' ? 'all_passed' : (Number(v) as 5 | 10))
+                  }
                   title="ចំនួនចំណាត់ថ្នាក់កិត្តិយស"
                   options={[
+                    { value: 'all_passed', label: 'សិស្សជាប់ទាំងអស់' },
                     { value: '5', label: 'Top 5' },
                     { value: '10', label: 'Top 10' },
                   ]}
@@ -1705,6 +1720,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                 </div>
                 <p className="text-sm font-bold text-white">
                   {activeClass.name} ({TRACK_LABEL_MAP[activeClass.track]}) • {honorRollData.title}
+                  {honorRollData.items.length > 0 ? ` • សិស្សជាប់ ${honorRollData.items.length} នាក់` : ''}
                 </p>
                 <p className="text-[11px] text-indigo-200">ឆ្នាំសិក្សា {activeClass.academicYear}</p>
               </div>
@@ -1712,7 +1728,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
               <div className="mt-5 space-y-2.5">
                 {honorRollData.items.length === 0 ? (
                   <p className="rounded-2xl border border-white/15 bg-white/10 p-6 text-center text-xs text-indigo-100">
-                    មិនទាន់មានទិន្នន័យពិន្ទុសម្រាប់បង្ហាញតារាងកិត្តិយសទេ។
+                    មិនទាន់មានសិស្សជាប់សម្រាប់បង្ហាញតារាងកិត្តិយសទេ។
                   </p>
                 ) : (
                 honorRollData.items.map((item) => (

@@ -228,7 +228,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
       }}
     >
       {/* Top Bar */}
-      <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-3 bg-gradient-to-b from-black/60 to-transparent">
+      <div className="shrink-0 flex items-center justify-between gap-3 px-4 pb-3 ks-safe-top-overlay bg-gradient-to-b from-black/60 to-transparent">
         <div className="min-w-0">
           <div className="flex items-center gap-2 min-w-0">
             <p className="text-sm font-extrabold truncate">{title || 'រូបភាពប្រូហ្វាល'}</p>

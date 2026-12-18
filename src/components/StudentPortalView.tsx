@@ -323,7 +323,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     <div className={embeddedProfileOnly ? 'space-y-4' : 'min-h-screen bg-gradient-to-br from-slate-50 via-emerald-50/30 to-indigo-50/40 pb-20 lg:pb-10'}>
       {/* Top Sticky Header (hidden when embedded in unified App Shell) */}
       {!embeddedProfileOnly && (
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md no-print">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md ks-safe-top-mobile no-print">
         <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button

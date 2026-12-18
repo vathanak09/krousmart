@@ -1114,7 +1114,7 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
             <button
               type="button"
               onClick={() => void toggleFullscreen()}
-              className="absolute top-4 right-4 inline-flex items-center gap-1 rounded-xl bg-white/15 px-3 py-2 text-xs font-extrabold text-white hover:bg-white/25"
+              className="absolute top-[max(1.5rem,calc(env(safe-area-inset-top)+0.75rem))] right-4 inline-flex items-center gap-1 rounded-xl bg-white/15 px-3 py-2 text-xs font-extrabold text-white hover:bg-white/25"
             >
               <Minimize2 className="h-4 w-4" /> ចាកចេញ
             </button>

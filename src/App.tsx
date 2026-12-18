@@ -2558,7 +2558,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <div className="relative z-10 flex h-full w-72 max-w-[82vw] flex-col overflow-hidden bg-white p-4 shadow-2xl">
+          <div className="relative z-10 flex h-full w-72 max-w-[82vw] flex-col overflow-hidden bg-white px-4 pb-4 ks-safe-top-overlay shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="rounded-xl bg-indigo-900 p-2 text-amber-300">
@@ -2571,7 +2571,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   </p>
                 </div>
               </div>
-              <button onClick={() => setMobileMenuOpen(false)} className="rounded-lg p-1.5 text-slate-500">
+              <button onClick={() => setMobileMenuOpen(false)} className="rounded-xl p-2 text-slate-500 hover:bg-slate-100">
                 <X className="h-5 w-5" />
               </button>
             </div>
@@ -2666,7 +2666,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       {/* ==================== MAIN AREA ==================== */}
       <div className="flex flex-1 flex-col min-w-0">
         {/* Unified Sticky Top Stack: Admin/Teacher Impersonation Banner + Mobile Top Bar */}
-        <div className="sticky top-0 z-30 no-print">
+        <div className="sticky top-0 z-30 bg-white/95 backdrop-blur-md ks-safe-top-mobile no-print">
           {(session.impersonatingFromAdmin || session.impersonatedBy) && (
             <div
               className={`flex items-center justify-between gap-2 px-3.5 py-2 text-white shadow-sm ${
@@ -2955,7 +2955,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             <div className="flex items-center gap-2 min-w-0">
               <button
                 onClick={() => setMobileMenuOpen(true)}
-                className="rounded-xl border border-slate-200 bg-slate-50 p-2 text-slate-700 shrink-0"
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-700 active:scale-95 transition shrink-0"
                 aria-label="ម៉ឺនុយ"
               >
                 <Menu className="h-5 w-5" />
@@ -3016,13 +3016,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                           : undefined,
                     };
                   })}
-                  className="max-w-[132px] rounded-xl border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-xs font-extrabold text-indigo-950"
+                  className="max-w-[132px] min-h-[40px] rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-extrabold text-indigo-950"
                 />
               ) : (
                 <button
                   type="button"
                   onClick={() => navigateToTab('settings')}
-                  className="max-w-[132px] truncate rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-extrabold text-indigo-800"
+                  className="max-w-[132px] min-h-[40px] truncate rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-extrabold text-indigo-800"
                 >
                   + បង្កើតថ្នាក់
                 </button>
@@ -3033,7 +3033,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   disabled={cloudSyncing}
                   onClick={() => void handleManualCloudPull()}
                   title="ទាញទិន្នន័យចុងក្រោយពី Cloud"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
                   <span>ទាញថ្មី</span>
@@ -3043,7 +3043,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 <button
                   type="button"
                   onClick={() => void performSignOut()}
-                  className="rounded-xl border border-rose-200 bg-rose-50 p-2 text-rose-700 shrink-0"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 text-rose-700 shrink-0"
                   title="ចាកចេញ (Sign Out)"
                   aria-label="ចាកចេញ"
                 >
@@ -3052,7 +3052,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               ) : (
                 <button
                   onClick={() => setRoleModalOpen(true)}
-                  className={`rounded-xl border p-2 shrink-0 ${roleBadgeInfo.cls}`}
+                  className={`flex h-10 w-10 items-center justify-center rounded-xl border shrink-0 ${roleBadgeInfo.cls}`}
                   title="ប្ដូរគណនី / តួនាទី"
                 >
                   {roleBadgeInfo.icon}

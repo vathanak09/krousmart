@@ -37,6 +37,8 @@ const CLASS_LEADER_READ_TABLES = new Set([
   'class_daily_logs',
   'teaching_logs',
   'class_score_sheets',
+  'homeroom_narrative_reports',
+  'student_prior_transcripts',
 ]);
 
 const CLASS_LEADER_WRITE_TABLES = new Set([
@@ -400,6 +402,7 @@ export async function GET(request: Request): Promise<Response> {
         dailyRows,
         logRows,
         sheetRows,
+        narrativeRows,
       ] = await Promise.all([
         ctx.supabase
           .from('teacher_profiles')
@@ -448,7 +451,21 @@ export async function GET(request: Request): Promise<Response> {
           yearId,
           classIds: [guestClassId],
         }),
+        queryScopedYearRows(ctx, 'homeroom_narrative_reports', {
+          yearId,
+          classIds: [guestClassId],
+        }),
       ]);
+
+      const guestStudentIds = studentRows.map((s) => String(s.id)).filter(Boolean);
+      const guestPriorTranscripts =
+        guestStudentIds.length > 0
+          ? await queryScopedYearRows(ctx, 'student_prior_transcripts', {
+              yearId,
+              studentIds: guestStudentIds,
+              idFilterCol: 'student_id',
+            })
+          : [];
 
       return Response.json(
         {
@@ -465,6 +482,8 @@ export async function GET(request: Request): Promise<Response> {
           class_daily_logs: dailyRows,
           teaching_logs: logRows,
           class_score_sheets: sheetRows,
+          homeroom_narrative_reports: narrativeRows,
+          student_prior_transcripts: guestPriorTranscripts,
           accessAccounts: [],
           loadedTables: [...CORE_TABLES, ...OPTIONAL_TABLES],
         },
@@ -488,6 +507,8 @@ export async function GET(request: Request): Promise<Response> {
         dailyRows,
         logRows,
         sheetRows,
+        narrativeRows,
+        ownPriorTranscripts,
       ] = await Promise.all([
         ctx.supabase
           .from('teacher_profiles')
@@ -535,6 +556,15 @@ export async function GET(request: Request): Promise<Response> {
         queryScopedYearRows(ctx, 'class_score_sheets', {
           yearId,
           classIds: [stuClassId],
+        }),
+        queryScopedYearRows(ctx, 'homeroom_narrative_reports', {
+          yearId,
+          classIds: [stuClassId],
+        }),
+        queryScopedYearRows(ctx, 'student_prior_transcripts', {
+          yearId,
+          studentIds: [ctx.payload.accountId],
+          idFilterCol: 'student_id',
         }),
       ]);
 
@@ -569,6 +599,8 @@ export async function GET(request: Request): Promise<Response> {
           class_daily_logs: dailyRows,
           teaching_logs: logRows,
           class_score_sheets: sheetRows,
+          homeroom_narrative_reports: narrativeRows,
+          student_prior_transcripts: ownPriorTranscripts,
           accessAccounts: [],
           studentResults,
           loadedTables: [...CORE_TABLES, ...OPTIONAL_TABLES],
@@ -743,7 +775,12 @@ export async function GET(request: Request): Promise<Response> {
       allowedOptional.has('homeroom_narrative_reports')
         ? queryScopedYearRows(ctx, 'homeroom_narrative_reports', {
             yearId,
-            classIds: ctx.homeroomClassId ? [ctx.homeroomClassId] : [],
+            classIds:
+              ctx.payload.role === 'class_leader'
+                ? allowedClassIdsList
+                : ctx.homeroomClassId
+                ? [ctx.homeroomClassId]
+                : [],
           })
         : Promise.resolve(undefined),
     ]);

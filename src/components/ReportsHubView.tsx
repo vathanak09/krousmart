@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
 import {
   Award,
@@ -13,6 +13,7 @@ import {
   FileText,
   GraduationCap,
   ImageDown,
+  Lock,
   Plus,
   Printer,
   Save,
@@ -219,6 +220,26 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
     };
   });
 
+  useEffect(() => {
+    if (existingNarrative) {
+      setNarrativeForm(existingNarrative);
+    } else {
+      setNarrativeForm({
+        id: `hr_${activeClass.id}_annual`,
+        classId: activeClass.id,
+        periodLabel: `ដំណាច់ឆ្នាំសិក្សា ${activeClass.academicYear}`,
+        generalSituation: '',
+        disciplineSummary: '',
+        parentMeetingsCount: 0,
+        parentMeetingsNote: '',
+        supportForWeakStudents: '',
+        challenges: '',
+        recommendations: '',
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  }, [existingNarrative, activeClass.id, activeClass.academicYear]);
+
   // Honor Roll list
   const honorRollData = useMemo(() => {
     const scaleMax = getScaleMaxNumber(activeClass.gradingScale);
@@ -344,97 +365,15 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
 
   const periodLabel = SCORE_PERIODS.find((p) => p.id === selectedPeriodId)?.label || '';
 
+  const isGuest = session?.role === 'guest';
+  const isReadOnlyViewer =
+    session?.role === 'class_leader' || session?.role === 'student' || isGuest;
+
   const currentTeacher =
     session?.role === 'teacher' ? db.teachers.find((t) => t.id === session.accountId) : undefined;
   const homeroomClass = currentTeacher?.homeroomClassId
     ? db.classes.find((c) => c.id === currentTeacher.homeroomClassId)
     : undefined;
-  const isReadOnlySummaryRole =
-    session?.role === 'class_leader' || session?.role === 'student' || session?.role === 'guest';
-  if (isReadOnlySummaryRole) {
-    const activeStudents = db.students.filter(
-      (s) => s.classId === activeClass.id && s.status === 'កំពុងសិក្សា'
-    );
-    const maleCnt = activeStudents.filter((s) => s.gender === 'ប្រុស').length;
-    const femaleCnt = activeStudents.length - maleCnt;
-    const attRecs = db.attendanceRecords.filter((r) => r.classId === activeClass.id);
-    const attTotals = attRecs.reduce(
-      (acc, rec) => {
-        Object.values(rec.entries || {}).forEach((e) => {
-          if (e.status === 'present') acc.p += 1;
-          else if (e.status === 'permission') acc.perm += 1;
-          else if (e.status === 'absent') acc.a += 1;
-          else if (e.status === 'late') acc.l += 1;
-        });
-        return acc;
-      },
-      { p: 0, perm: 0, a: 0, l: 0 }
-    );
-    const totalMarks = attTotals.p + attTotals.perm + attTotals.a + attTotals.l;
-    const attRate = totalMarks > 0 ? Math.round(((attTotals.p + attTotals.l) / totalMarks) * 100) : 100;
-    const classSheets = db.scoreSheets.filter((sh) => sh.classId === activeClass.id);
-
-    return (
-      <div className="space-y-4">
-        <div className="rounded-3xl bg-gradient-to-br from-indigo-900 via-blue-800 to-sky-700 p-5 text-white shadow-lg">
-          <p className="text-[11px] font-bold text-sky-200 uppercase tracking-wider">
-            របាយការណ៍សង្ខេបថ្នាក់ (មើលប៉ុណ្ណោះ)
-          </p>
-          <h2 className="mt-1 text-lg font-extrabold">
-            ថ្នាក់ {activeClass.name} — {db.settings.schoolName || 'Krou.Smart'}
-          </h2>
-          <p className="text-xs text-sky-100 mt-0.5">
-            ឆ្នាំសិក្សា {activeClass.academicYear || db.settings.academicYear} • គ្រូបន្ទុកថ្នាក់៖{' '}
-            {activeClass.homeroomTeacher || '—'}
-          </p>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs text-center">
-            <p className="text-[11px] font-bold text-slate-500">សិស្សសរុប</p>
-            <p className="text-2xl font-extrabold text-indigo-900 mt-1">{activeStudents.length}</p>
-          </div>
-          <div className="rounded-2xl border border-sky-200 bg-white p-4 shadow-xs text-center">
-            <p className="text-[11px] font-bold text-sky-700">ប្រុស / ស្រី</p>
-            <p className="text-xl font-extrabold text-sky-900 mt-1">
-              {maleCnt} / <span className="text-pink-600">{femaleCnt}</span>
-            </p>
-          </div>
-          <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-xs text-center">
-            <p className="text-[11px] font-bold text-emerald-700">អត្រាមករៀន</p>
-            <p className="text-2xl font-extrabold text-emerald-700 mt-1">{attRate}%</p>
-          </div>
-          <div className="rounded-2xl border border-amber-200 bg-white p-4 shadow-xs text-center">
-            <p className="text-[11px] font-bold text-amber-700">តារាងពិន្ទុ</p>
-            <p className="text-2xl font-extrabold text-amber-700 mt-1">{classSheets.length}</p>
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs text-xs text-slate-600 space-y-1.5">
-          <p className="font-extrabold text-slate-900">សង្ខេបវត្តមានសរុប ({attRecs.length} ដងស្រង់)</p>
-          <div className="flex flex-wrap gap-2 pt-1">
-            <span className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 font-bold text-emerald-800">
-              មករៀន៖ {attTotals.p}
-            </span>
-            <span className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1 font-bold text-amber-800">
-              ច្បាប់ (P)៖ {attTotals.perm}
-            </span>
-            <span className="rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1 font-bold text-rose-700">
-              អត់ច្បាប់ (A)៖ {attTotals.a}
-            </span>
-            <span className="rounded-lg bg-indigo-50 border border-indigo-200 px-2.5 py-1 font-bold text-indigo-700">
-              យឺត (L)៖ {attTotals.l}
-            </span>
-          </div>
-          {session?.role === 'guest' && (
-            <p className="pt-2 text-[11px] text-sky-700 font-semibold">
-              ចង់ពិនិត្យពិន្ទុសិស្ស? សូមចូលទំព័រ «ពិន្ទុ» រួចវាយឈ្មោះ ឬអត្តលេខដើម្បីស្វែងរក។
-            </p>
-          )}
-        </div>
-      </div>
-    );
-  }
 
   const isHomeroomLockedOut =
     session?.role === 'teacher' && (!homeroomClass || activeClass.id !== homeroomClass.id);
@@ -491,6 +430,19 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
 
   return (
     <div className="space-y-4">
+      {isReadOnlyViewer && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-200 bg-sky-50/80 px-3.5 py-2.5 text-xs text-sky-950 no-print">
+          <span className="font-extrabold flex items-center gap-1.5">
+            <Lock className="h-3.5 w-3.5 text-sky-600 shrink-0" />
+            {isGuest
+              ? `ភ្ញៀវ • មើល និង Print របាយការណ៍ថ្នាក់ ${activeClass.name} (Read-Only)`
+              : `មើលរួម • របាយការណ៍ថ្នាក់ ${activeClass.name} (Read-Only)`}
+          </span>
+          <span className="text-[11px] font-bold text-sky-800">
+            សិស្ស {activeStudents.length} នាក់ • អត្រាវត្តមាន {attSummary.overallAttendanceRate}%
+          </span>
+        </div>
+      )}
       {session?.role === 'teacher' && homeroomClass && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-xs text-amber-950 no-print">
           <span className="font-extrabold flex items-center gap-1.5">
@@ -786,12 +738,14 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
             />
 
             <div className="flex items-center gap-2">
-              <button
-                onClick={() => setAddingPrior((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-2 text-xs font-bold text-indigo-800"
-              >
-                <Plus className="h-3.5 w-3.5" /> បន្ថែមប្រវត្តិឆ្នាំមុន
-              </button>
+              {!isReadOnlyViewer && (
+                <button
+                  onClick={() => setAddingPrior((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-2 text-xs font-bold text-indigo-800"
+                >
+                  <Plus className="h-3.5 w-3.5" /> បន្ថែមប្រវត្តិឆ្នាំមុន
+                </button>
+              )}
               <button
                 onClick={() => window.print()}
                 className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white"
@@ -801,7 +755,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
             </div>
           </div>
 
-          {addingPrior && (
+          {addingPrior && !isReadOnlyViewer && (
             <form
               onSubmit={handleAddPriorTranscript}
               className="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3 no-print"
@@ -970,7 +924,9 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                           <th className="p-2 border border-slate-300">អវត្តមាន</th>
                           <th className="p-2 border border-slate-300">អាកប្បកិរិយា</th>
                           <th className="p-2 border border-slate-300">សេចក្ដីសម្រេច</th>
-                          <th className="p-2 border border-slate-300 no-print">លុប</th>
+                          {!isReadOnlyViewer && (
+                            <th className="p-2 border border-slate-300 no-print">លុប</th>
+                          )}
                         </tr>
                       </thead>
                       <tbody>
@@ -994,14 +950,16 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                             <td className="p-2 border border-slate-200 text-center font-bold text-emerald-700">
                               {p.outcome}
                             </td>
-                            <td className="p-2 border border-slate-200 text-center no-print">
-                              <button
-                                onClick={() => onDeletePriorTranscript(p.id)}
-                                className="text-rose-500 hover:text-rose-700"
-                              >
-                                <Trash2 className="h-3.5 w-3.5 mx-auto" />
-                              </button>
-                            </td>
+                            {!isReadOnlyViewer && (
+                              <td className="p-2 border border-slate-200 text-center no-print">
+                                <button
+                                  onClick={() => onDeletePriorTranscript(p.id)}
+                                  className="text-rose-500 hover:text-rose-700"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 mx-auto" />
+                                </button>
+                              </td>
+                            )}
                           </tr>
                         ))}
 
@@ -1039,9 +997,11 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                           <td className="p-2 border border-slate-200 text-center font-extrabold text-emerald-700">
                             {currentAnnualRow?.outcome || '—'}
                           </td>
-                          <td className="p-2 border border-slate-200 text-center text-[10px] text-slate-400 no-print">
-                            ឆ្នាំនេះ
-                          </td>
+                          {!isReadOnlyViewer && (
+                            <td className="p-2 border border-slate-200 text-center text-[10px] text-slate-400 no-print">
+                              ឆ្នាំនេះ
+                            </td>
+                          )}
                         </tr>
                       </tbody>
                     </table>
@@ -1466,8 +1426,18 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       {/* ==================== 5. របាយការណ៍ការងារគ្រូទទួលបន្ទុកថ្នាក់ ==================== */}
       {activeReport === 'homeroom_narrative' && (
         <div className="space-y-4">
-          {/* Mobile Editable Form */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3 no-print">
+          {isReadOnlyViewer ? (
+            <div className="flex justify-end no-print">
+              <button
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white"
+              >
+                <Printer className="h-3.5 w-3.5" /> Print A4
+              </button>
+            </div>
+          ) : (
+            /* Mobile Editable Form */
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3 no-print">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold text-slate-900">
                 កែសម្រួលខ្លឹមសាររបាយការណ៍ការងារគ្រូបន្ទុកថ្នាក់
@@ -1576,6 +1546,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
               </div>
             </div>
           </div>
+          )}
 
           {/* Official Printable A4 Document */}
           <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs print-area space-y-4 text-sm leading-relaxed">
@@ -1861,6 +1832,11 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       {/* ==================== 7. ស្ថិតិសិស្សតាមអាយុ និងស្ថានភាពសង្គម ==================== */}
       {activeReport === 'age_social' && (
         <div className="space-y-3">
+          {isGuest && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-[11px] font-semibold text-amber-900 no-print">
+              កំណត់ចំណាំ៖ ទិន្នន័យថ្ងៃខែឆ្នាំកំណើត និងស្ថានភាពសង្គមសិស្សត្រូវបានលាក់ជាសម្ងាត់សម្រាប់គណនីភ្ញៀវ។
+            </div>
+          )}
           <div className="flex justify-end gap-2 no-print">
             <button
               onClick={() => exportAgeAndSocialStatsToExcel(activeClass, ageDistribution, allClassStudents)}

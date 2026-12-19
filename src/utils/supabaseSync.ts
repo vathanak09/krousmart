@@ -3,6 +3,10 @@ import { normalizeAcademicYearId, toKhmerYearDigits } from './academicYear';
 import { sanitizeStoredPhotoUrl } from './constants';
 import { normalizeAppTypography } from './khmerFonts';
 import {
+  extractNavMenuFromProfileJson,
+  serializeProfileTypographyJson,
+} from './navMenuConfig';
+import {
   normalizeStudentGender,
   normalizeStudentStatus,
   normalizeTeacherAccount,
@@ -737,7 +741,10 @@ function buildProfileCore(db: AppDatabase, yearId: string) {
     academic_year: db.settings.academicYear,
     province_or_city: db.settings.provinceOrCity,
     active_academic_year_id: yearId,
-    typography_settings: db.settings.typography || null,
+    typography_settings: serializeProfileTypographyJson(
+      db.settings.typography,
+      db.settings.navMenu
+    ),
   };
 }
 
@@ -1303,6 +1310,7 @@ async function fetchSingleTableSlice(
           typography: normalizeAppTypography(
             data.typography_settings as AppDatabase['settings']['typography']
           ),
+          navMenu: extractNavMenuFromProfileJson(data.typography_settings) ?? nextDb.settings.navMenu,
         },
       };
     }
@@ -1545,6 +1553,7 @@ export async function applyCloudRealtimeEvents(
         typography: normalizeAppTypography(
           newRow.typography_settings as AppDatabase['settings']['typography']
         ),
+        navMenu: extractNavMenuFromProfileJson(newRow.typography_settings) ?? nextDb.settings.navMenu,
       };
       const candidateProfileSig = stableStringify(
         buildProfileCore({ ...nextDb, settings: nextSettings }, yearId)
@@ -1975,6 +1984,7 @@ export async function fetchCloudDatabase(
       typography: normalizeAppTypography(
         prof?.typography_settings as AppDatabase['settings']['typography']
       ),
+      navMenu: extractNavMenuFromProfileJson(prof?.typography_settings),
     },
     activeClassId: candidateActiveClass,
     teachers,

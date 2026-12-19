@@ -18,6 +18,7 @@ import {
 } from '../types';
 import { normalizeAcademicYearId, toKhmerYearDigits } from './academicYear';
 import { normalizeAppTypography } from './khmerFonts';
+import { extractNavMenuFromProfileJson } from './navMenuConfig';
 import {
   accessAccountCoreRow,
   attendanceCoreRow,
@@ -437,6 +438,7 @@ export async function fetchStaffDatabase(
       typography: normalizeAppTypography(
         prof?.typography_settings as AppDatabase['settings']['typography']
       ),
+      navMenu: extractNavMenuFromProfileJson(prof?.typography_settings),
     },
     activeClassId: preferredClass,
     teachers,

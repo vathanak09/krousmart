@@ -49,6 +49,7 @@ import {
   DEFAULT_APP_TYPOGRAPHY,
   normalizeAppTypography,
 } from './khmerFonts';
+import { normalizeNavMenuConfig } from './navMenuConfig';
 export function createEmptyDatabase(
   yearId = '2026-2027',
   yearLabel = toKhmerYearDigits(yearId)
@@ -316,6 +317,7 @@ export function normalizeDatabase(raw: Partial<AppDatabase> | null | undefined):
       academicYear: activeYearPack.label || raw.settings?.academicYear || toKhmerYearDigits(activeAcademicYearId),
       provinceOrCity: raw.settings?.provinceOrCity || '',
       typography: normalizeAppTypography(raw.settings?.typography),
+      ...(raw.settings?.navMenu ? { navMenu: normalizeNavMenuConfig(raw.settings.navMenu) } : {}),
     },
     activeClassId,
     teachers,

@@ -34,6 +34,13 @@ export interface AppTypographySettings {
   mobile: DeviceTypographyConfig;
 }
 
+export interface NavMenuConfig {
+  /** Global ordered list of ActiveTab IDs managed by Admin. */
+  order: ActiveTab[];
+  /** ActiveTab IDs hidden from primary nav bars (Admin can still reach/unhide them in the App Grid). */
+  hidden: ActiveTab[];
+}
+
 export interface SchoolSettings {
   schoolName: string;
   departmentName: string;
@@ -43,6 +50,7 @@ export interface SchoolSettings {
   academicYear: string;
   provinceOrCity: string;
   typography?: AppTypographySettings;
+  navMenu?: NavMenuConfig;
 }
 
 export interface SubjectConfig {

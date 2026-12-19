@@ -14,9 +14,9 @@ import {
   GraduationCap,
   Grid,
   Home,
+  LayoutGrid,
   Loader2,
   LogOut,
-  Menu,
   PanelLeft,
   PanelTop,
   RefreshCw,
@@ -38,6 +38,7 @@ import {
   ClassScoreSheet,
   HomeroomNarrativeReport,
   LeaderPosition,
+  NavMenuConfig,
   PeriodGradingConfig,
   PriorYearTranscript,
   SchoolSettings,
@@ -104,7 +105,9 @@ import { SettingsSubTabRequest, SettingsView } from './components/SettingsView';
 import { SupabaseCloudModal } from './components/SupabaseCloudModal';
 import { RoleLoginPortal } from './components/RoleLoginPortal';
 import { AcademicYearModal } from './components/AcademicYearModal';
+import { FullScreenNavMenu, NavMenuItemDef } from './components/FullScreenNavMenu';
 import { AppSelect } from './components/ui/SystemControls';
+import { applyNavMenuOrderAndVisibility } from './utils/navMenuConfig';
 import { Calendar, Lock, Unlock } from 'lucide-react';
 import {
   buildNewAcademicYearDatabase,
@@ -1159,52 +1162,44 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const isManager = session.role === 'admin' || session.role === 'teacher';
 
-  // Role-specific Mobile Bottom Navigation & Desktop Sidebar (Unified Shell across Teacher, Class Leader, Student & Guest)
-  const { mobileNavItems, desktopNavItems } = useMemo(() => {
-    if (session.role === 'class_leader' || session.role === 'student' || session.role === 'guest') {
-      const mobileItems: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
-        { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-4 w-4 shrink-0" /> },
-        { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
-        { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4 shrink-0" /> },
-        { id: 'teaching', label: 'កាលវិភាគ', shortLabel: 'កាលវិភាគ', icon: <BookOpen className="h-4 w-4 shrink-0" /> },
-        { id: 'gradebook', label: 'ពិន្ទុ', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4 shrink-0" /> },
-        { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4 shrink-0" /> },
-      ];
-      const desktopItems: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
-        { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-4 w-4 shrink-0" /> },
-        { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
-        { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4 shrink-0" /> },
-        { id: 'seating', label: 'ប្លង់តុ', shortLabel: 'ប្លង់តុ', icon: <Grid className="h-4 w-4 shrink-0" /> },
-        { id: 'teaching', label: 'កាលវិភាគ', shortLabel: 'កាលវិភាគ', icon: <BookOpen className="h-4 w-4 shrink-0" /> },
-        { id: 'gradebook', label: 'ពិន្ទុ', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4 shrink-0" /> },
-        { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4 shrink-0" /> },
-      ];
-      return { mobileNavItems: mobileItems, desktopNavItems: desktopItems };
-    }
+  const isPureAdmin = session.role === 'admin' && !session.impersonatingFromAdmin;
 
-    // Both Admin and Teacher (Homeroom & Multi-class Teacher)
-    const mobile: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
-      { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-5 w-5" /> },
-      { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-5 w-5" /> },
-      { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-5 w-5" /> },
-      { id: 'gradebook', label: 'ពិន្ទុ', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-5 w-5" /> },
-      { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-5 w-5" /> },
-      { id: 'settings', label: 'ការកំណត់', shortLabel: 'កំណត់', icon: <Settings className="h-5 w-5" /> },
-    ];
+  // Role-specific Mobile Bottom Navigation (5 visible + Menu = 6 total) & Desktop Sidebar/Topbar
+  // Order & visibility are globally controlled by Admin and synced via `db.settings.navMenu`
+  const { mobileNavItems, desktopNavItems, hiddenNavItems, orderedAllNavItems } = useMemo(() => {
+    const roleItems: NavMenuItemDef[] =
+      session.role === 'class_leader' || session.role === 'student' || session.role === 'guest'
+        ? [
+            { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-4 w-4 shrink-0" /> },
+            { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
+            { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4 shrink-0" /> },
+            { id: 'seating', label: 'ប្លង់តុ', shortLabel: 'ប្លង់តុ', icon: <Grid className="h-4 w-4 shrink-0" /> },
+            { id: 'teaching', label: 'កាលវិភាគ', shortLabel: 'កាលវិភាគ', icon: <BookOpen className="h-4 w-4 shrink-0" /> },
+            { id: 'gradebook', label: 'ពិន្ទុ', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4 shrink-0" /> },
+            { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4 shrink-0" /> },
+          ]
+        : [
+            { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-4 w-4 shrink-0" /> },
+            { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
+            { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4 shrink-0" /> },
+            { id: 'gradebook', label: 'ពិន្ទុ', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4 shrink-0" /> },
+            { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4 shrink-0" /> },
+            { id: 'seating', label: 'ប្លង់តុ', shortLabel: 'ប្លង់តុ', icon: <Grid className="h-4 w-4 shrink-0" /> },
+            { id: 'picker', label: 'ហៅឈ្មោះ', shortLabel: 'ហៅឈ្មោះ', icon: <Dices className="h-4 w-4 shrink-0" /> },
+            { id: 'teaching', label: 'កាលវិភាគ', shortLabel: 'កាលវិភាគ', icon: <BookOpen className="h-4 w-4 shrink-0" /> },
+            { id: 'settings', label: 'ការកំណត់', shortLabel: 'កំណត់', icon: <Settings className="h-4 w-4 shrink-0" /> },
+          ];
 
-    const desktop: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
-      { id: 'dashboard', label: 'ទំព័រដើម', shortLabel: 'ដើម', icon: <Home className="h-4 w-4 shrink-0" /> },
-      { id: 'attendance', label: 'វត្តមាន', shortLabel: 'វត្តមាន', icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
-      { id: 'students', label: 'សិស្ស', shortLabel: 'សិស្ស', icon: <Users className="h-4 w-4 shrink-0" /> },
-      { id: 'seating', label: 'ប្លង់តុ', shortLabel: 'ប្លង់តុ', icon: <Grid className="h-4 w-4 shrink-0" /> },
-      { id: 'picker', label: 'ហៅឈ្មោះ', shortLabel: 'ហៅឈ្មោះ', icon: <Dices className="h-4 w-4 shrink-0" /> },
-      { id: 'teaching', label: 'កាលវិភាគ', shortLabel: 'កាលវិភាគ', icon: <BookOpen className="h-4 w-4 shrink-0" /> },
-      { id: 'gradebook', label: 'ពិន្ទុ', shortLabel: 'ពិន្ទុ', icon: <FileSpreadsheet className="h-4 w-4 shrink-0" /> },
-      { id: 'reports', label: 'របាយការណ៍', shortLabel: 'របាយការណ៍', icon: <FileBarChart2 className="h-4 w-4 shrink-0" /> },
-      { id: 'settings', label: 'ការកំណត់', shortLabel: 'កំណត់', icon: <Settings className="h-4 w-4 shrink-0" /> },
-    ];
-    return { mobileNavItems: mobile, desktopNavItems: desktop };
-  }, [session.role]);
+    const { orderedAll, visibleItems, hiddenItems, bottomBarItems } =
+      applyNavMenuOrderAndVisibility(roleItems, db?.settings.navMenu);
+
+    return {
+      mobileNavItems: bottomBarItems,
+      desktopNavItems: visibleItems,
+      hiddenNavItems: hiddenItems,
+      orderedAllNavItems: orderedAll,
+    };
+  }, [session.role, db?.settings.navMenu]);
 
   const activeYearPack = useMemo(
     () =>
@@ -1539,12 +1534,30 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       prev
         ? {
             ...prev,
-            settings,
+            settings: {
+              ...settings,
+              navMenu: settings.navMenu ?? prev.settings.navMenu,
+            },
             academicYears: (prev.academicYears || []).map((y) =>
               y.id === prev.activeAcademicYearId && settings.academicYear?.trim()
                 ? { ...y, label: settings.academicYear.trim() }
                 : y
             ),
+          }
+        : prev
+    );
+  };
+
+  const handleUpdateNavMenu = (nextNavMenu: NavMenuConfig) => {
+    if (!isPureAdmin) return;
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              navMenu: nextNavMenu,
+            },
           }
         : prev
     );
@@ -2585,15 +2598,26 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setNavLayout('topbar')}
-              title="ប្តូរទៅរបារផ្តេក (ដូច Chrome Bookmark Bar)"
-              aria-label="ប្តូរទៅរបារផ្តេក"
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-indigo-50 hover:text-indigo-700 transition shrink-0"
-            >
-              <PanelTop className="h-4 w-4" />
-            </button>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                title="បើកម៉ឺនុយ App Grid ពេញអេក្រង់"
+                aria-label="បើកម៉ឺនុយ App Grid"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-indigo-50 hover:text-indigo-700 transition shrink-0"
+              >
+                <LayoutGrid className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setNavLayout('topbar')}
+                title="ប្តូរទៅរបារផ្តេក (ដូច Chrome Bookmark Bar)"
+                aria-label="ប្តូរទៅរបារផ្តេក"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-indigo-50 hover:text-indigo-700 transition shrink-0"
+              >
+                <PanelTop className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           {/* Compact Class Selector (Locked to selected class for Class Leader, Student & Guest) */}
@@ -2726,117 +2750,34 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         </aside>
       )}
 
-      {/* ==================== MOBILE SLIDE-OVER DRAWER ==================== */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-[60] flex lg:hidden no-print">
-          <div
-            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <div className="relative z-10 flex h-full w-72 max-w-[82vw] flex-col overflow-hidden bg-white px-4 pb-4 ks-safe-top-overlay shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="rounded-xl bg-indigo-900 p-2 text-amber-300">
-                  <GraduationCap className="h-5 w-5" />
-                </div>
-                <div>
-                  <span className="text-sm font-extrabold text-indigo-950">Krou.Smart</span>
-                  <p className="text-[10px] text-slate-500 truncate">
-                    {db.settings.schoolName || 'ប្រព័ន្ធគ្រប់គ្រងបន្ទុកថ្នាក់'}
-                  </p>
-                </div>
-              </div>
-              <button onClick={() => setMobileMenuOpen(false)} className="rounded-xl p-2 text-slate-500 hover:bg-slate-100">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              disabled={isStaffMode}
-              onClick={() => {
-                if (isStaffMode) return;
-                setMobileMenuOpen(false);
-                setYearModalOpen(true);
-              }}
-              className={`mt-3 flex items-center justify-between rounded-xl border px-3 py-2 text-xs font-extrabold ${
-                isYearLocked
-                  ? 'border-amber-200 bg-amber-50 text-amber-900'
-                  : 'border-indigo-200 bg-indigo-50 text-indigo-900'
-              }`}
-            >
-              <span className="flex items-center gap-1.5 truncate">
-                {isYearLocked ? (
-                  <Lock className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-                ) : (
-                  <Calendar className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-                )}
-                <span className="truncate">ឆ្នាំសិក្សា {activeYearPack?.label || db.settings.academicYear}</span>
-              </span>
-              {!isStaffMode && <span className="text-[10px] underline shrink-0">ប្ដូរ / ថ្មី</span>}
-            </button>
-
-            {isStaffMode ? (
-              <div
-                className={`mt-2 mb-3 flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-bold ${roleBadgeInfo.cls}`}
-              >
-                <span className="flex items-center gap-1.5 truncate">
-                  {roleBadgeInfo.icon}
-                  <span className="truncate">{session.displayName}</span>
-                </span>
-                <span className="text-[10px] opacity-80 shrink-0">{roleBadgeInfo.label}</span>
-              </div>
-            ) : (
-              <button
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  setRoleModalOpen(true);
-                }}
-                className={`mt-2 mb-3 flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-bold ${roleBadgeInfo.cls}`}
-              >
-                <span className="flex items-center gap-1.5 truncate">
-                  {roleBadgeInfo.icon}
-                  <span className="truncate">{session.displayName}</span>
-                </span>
-                <span className="text-[10px] underline shrink-0">ប្ដូរគណនី</span>
-              </button>
-            )}
-
-            <nav className="flex-1 space-y-1 overflow-y-auto">
-              {desktopNavItems.map((item) => (
-                <button
-                  key={item.id}
-                  onClick={() => {
-                    navigateToTab(item.id);
-                    setMobileMenuOpen(false);
-                  }}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-xs font-bold ${
-                    activeTab === item.id
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </button>
-              ))}
-            </nav>
-
-            <div className="border-t border-slate-100 pt-3 mt-3 space-y-2">
-              {hasCloudSession && (
-                <button
-                  type="button"
-                  onClick={() => void performSignOut()}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-bold text-rose-700"
-                >
-                  <LogOut className="h-4 w-4 shrink-0" />
-                  <span className="truncate">ចាកចេញ ({accountLabel})</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* ==================== FULL-SCREEN APP GRID NAVIGATION MENU ==================== */}
+      <FullScreenNavMenu
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        schoolName={db.settings.schoolName || 'ប្រព័ន្ធគ្រប់គ្រងបន្ទុកថ្នាក់'}
+        academicYearLabel={activeYearPack?.label || db.settings.academicYear}
+        isYearLocked={isYearLocked}
+        isStaffMode={isStaffMode}
+        roleDisplayName={session.displayName}
+        roleLabel={roleBadgeInfo.label}
+        roleBadgeClass={roleBadgeInfo.cls}
+        roleIcon={roleBadgeInfo.icon}
+        activeTab={activeTab}
+        visibleItems={desktopNavItems}
+        hiddenItems={hiddenNavItems}
+        orderedAllItems={orderedAllNavItems}
+        isPureAdmin={isPureAdmin}
+        navMenuConfig={db.settings.navMenu}
+        pendingAttendanceCount={pendingAttendanceCount}
+        isManager={isManager}
+        hasCloudSession={hasCloudSession}
+        accountLabel={accountLabel}
+        onSelectTab={navigateToTab}
+        onUpdateNavMenu={handleUpdateNavMenu}
+        onOpenYearModal={() => setYearModalOpen(true)}
+        onOpenRoleModal={() => setRoleModalOpen(true)}
+        onSignOut={() => void performSignOut()}
+      />
 
       {/* ==================== MAIN AREA ==================== */}
       <div className="flex flex-1 flex-col min-w-0">
@@ -3113,6 +3054,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
                 <button
                   type="button"
+                  onClick={() => setMobileMenuOpen(true)}
+                  title="បើកម៉ឺនុយ App Grid ពេញអេក្រង់"
+                  aria-label="បើកម៉ឺនុយ App Grid"
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold text-slate-500 hover:bg-white hover:text-indigo-700 hover:shadow-2xs transition shrink-0"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  <span>ម៉ឺនុយ</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setNavLayout('sidebar')}
                   title="ប្តូរទៅ Sidebar បញ្ឈរ"
                   aria-label="ប្តូរទៅ Sidebar បញ្ឈរ"
@@ -3125,16 +3076,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             )}
           </div>
 
-          {/* Mobile Top App Bar */}
+          {/* Mobile Top App Bar (clean, no top-left hamburger near phone notification zone) */}
           <header className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur-md lg:hidden">
             <div className="flex items-center gap-2 min-w-0">
-              <button
-                onClick={() => setMobileMenuOpen(true)}
-                className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-700 active:scale-95 transition shrink-0"
-                aria-label="ម៉ឺនុយ"
-              >
-                <Menu className="h-5 w-5" />
-              </button>
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-900 to-blue-700 text-amber-300 shadow-2xs shrink-0">
+                <GraduationCap className="h-4 w-4" />
+              </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="text-sm font-extrabold text-indigo-950 tracking-tight truncate">Krou.Smart</span>
@@ -3567,11 +3514,11 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           )}
         </main>
 
-        {/* ==================== MOBILE FIXED BOTTOM NAVIGATION BAR ==================== */}
+        {/* ==================== MOBILE FIXED BOTTOM NAVIGATION BAR (5 TABS + MENU = 6 TOTAL) ==================== */}
         <nav className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-md lg:hidden no-print safe-bottom shadow-[0_-4px_20px_rgba(15,23,42,0.06)]">
           <div
             className="grid mx-auto max-w-lg"
-            style={{ gridTemplateColumns: `repeat(${mobileNavItems.length}, minmax(0, 1fr))` }}
+            style={{ gridTemplateColumns: `repeat(${mobileNavItems.length + 1}, minmax(0, 1fr))` }}
           >
             {mobileNavItems.map((item) => {
               const active = activeTab === item.id;
@@ -3580,15 +3527,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               return (
                 <button
                   key={item.id}
+                  type="button"
                   onClick={() => navigateToTab(item.id)}
-                  className={`relative flex flex-col items-center justify-center gap-0.5 py-2 px-1 transition active:scale-95 ${
+                  className={`relative flex flex-col items-center justify-center gap-0.5 py-2 px-0.5 transition active:scale-95 min-w-0 ${
                     active ? 'text-indigo-700' : 'text-slate-400 hover:text-slate-600'
                   }`}
                 >
                   {active && (
                     <span className="absolute top-0 h-0.5 w-8 rounded-full bg-indigo-600" />
                   )}
-                  <div className="relative">
+                  <div className="relative [&>svg]:h-5 [&>svg]:w-5">
                     {item.icon}
                     {showBadge && (
                       <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-extrabold text-white">
@@ -3602,6 +3550,33 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="បើកម៉ឺនុយពេញអេក្រង់"
+              className={`relative flex flex-col items-center justify-center gap-0.5 py-2 px-0.5 transition active:scale-95 min-w-0 ${
+                mobileMenuOpen || !mobileNavItems.some((i) => i.id === activeTab)
+                  ? 'text-indigo-700'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              {!mobileNavItems.some((i) => i.id === activeTab) && (
+                <span className="absolute top-0 h-0.5 w-8 rounded-full bg-indigo-600" />
+              )}
+              <div className="relative">
+                <LayoutGrid className="h-5 w-5" />
+                {isManager &&
+                  pendingAttendanceCount > 0 &&
+                  !mobileNavItems.some((i) => i.id === 'attendance') && (
+                    <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-extrabold text-white">
+                      {pendingAttendanceCount}
+                    </span>
+                  )}
+              </div>
+              <span className="text-[9.5px] sm:text-[10px] leading-tight whitespace-nowrap truncate max-w-full px-0.5 font-bold">
+                ម៉ឺនុយ
+              </span>
+            </button>
           </div>
         </nav>
       </div>

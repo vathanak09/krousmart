@@ -211,6 +211,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
 
   const [abbrDrafts, setAbbrDrafts] = useState<Record<string, string>>({});
+  const [clearYearModalOpen, setClearYearModalOpen] = useState(false);
+  const [clearYearConfirmText, setClearYearConfirmText] = useState('');
   const [nonExamName, setNonExamName] = useState('');
   const [nonExamShort, setNonExamShort] = useState('');
 
@@ -2845,16 +2847,80 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (window.confirm('តើអ្នកពិតជាចង់លុបទិន្នន័យទាំងអស់ក្នុងឆ្នាំសិក្សានេះ ដើម្បីចាប់ផ្ដើមថ្មីមែនទេ?')) {
-                  onClearAllData();
-                  triggerToast('បានសម្អាតទិន្នន័យរួចរាល់!');
-                }
+                setClearYearConfirmText('');
+                setClearYearModalOpen(true);
               }}
               className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-bold text-rose-700"
             >
               <RotateCcw className="h-3.5 w-3.5" /> លុបទិន្នន័យឆ្នាំនេះ (ចាប់ផ្ដើមថ្មី)
             </button>
           </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: CONFIRM CLEAR ACADEMIC YEAR DATA ==================== */}
+      {clearYearModalOpen && (
+        <div
+          className="ks-modal-backdrop no-print"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setClearYearModalOpen(false);
+          }}
+        >
+          <div className="ks-modal-sheet max-w-md rounded-t-3xl sm:rounded-3xl bg-white p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2 border-b border-rose-100 pb-3">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-extrabold text-rose-700">
+                  បញ្ជាក់ការលុបទិន្នន័យឆ្នាំសិក្សា
+                </h3>
+                <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                  សកម្មភាពនេះនឹងលុបថ្នាក់ សិស្ស ពិន្ទុ និងវត្តមានទាំងអស់ក្នុងឆ្នាំ{' '}
+                  <strong>{db.activeAcademicYearId}</strong> ចេញពីប្រព័ន្ធ (មិនអាចយកមកវិញបានទេ បើគ្មាន Backup)។
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setClearYearModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-700">
+                សូមវាយអក្សរ <code className="rounded bg-rose-50 px-1.5 py-0.5 text-rose-700 font-mono">{db.activeAcademicYearId}</code> ដើម្បីបញ្ជាក់៖
+              </label>
+              <input
+                type="text"
+                value={clearYearConfirmText}
+                onChange={(e) => setClearYearConfirmText(e.target.value)}
+                placeholder={db.activeAcademicYearId}
+                className="w-full rounded-xl border border-rose-300 bg-rose-50/30 px-3 py-2.5 text-xs font-mono font-bold text-slate-900 focus:border-rose-500 focus:outline-none"
+              />
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setClearYearModalOpen(false)}
+                className="w-full sm:flex-1 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700"
+              >
+                បោះបង់
+              </button>
+              <button
+                type="button"
+                disabled={clearYearConfirmText.trim() !== db.activeAcademicYearId}
+                onClick={() => {
+                  if (clearYearConfirmText.trim() !== db.activeAcademicYearId) return;
+                  setClearYearModalOpen(false);
+                  setClearYearConfirmText('');
+                  onClearAllData();
+                  triggerToast('បានសម្អាតទិន្នន័យរួចរាល់!');
+                }}
+                className="w-full sm:flex-1 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-extrabold text-white disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                បញ្ជាក់លុបទិន្នន័យ
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -58,11 +58,13 @@ import { ProtectedRoute, RoleRoute } from './components/auth/ProtectedRoute';
 import {
   clearCloudSyncMemory,
   CloudRealtimeStatus,
+  enqueueCloudDeletes,
   fetchCloudDatabase,
   fetchCloudSyncHeader,
   fetchMissingCloudTables,
   fetchScopedClassUpdate,
   getCloudSessionMeta,
+  hasQueuedCloudDeletes,
   seedCloudSyncBaseline,
   switchActiveCloudAcademicYear,
   syncDatabaseToCloud,
@@ -654,7 +656,19 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       try {
         const neededTablesForCurrentTab = TAB_REQUIRED_TABLES[activeTabRef.current] || [];
 
-        if (hasPendingLocalSync && localParsed && (!isStaffMode || staffSession?.role === 'student')) {
+        const localHasData = Boolean(
+          localParsed &&
+            (localParsed.classes.length > 0 ||
+              localParsed.students.length > 0 ||
+              localParsed.teachers.length > 0 ||
+              hasQueuedCloudDeletes(cloudKey, localParsed.activeAcademicYearId))
+        );
+        if (
+          hasPendingLocalSync &&
+          localParsed &&
+          localHasData &&
+          (!isStaffMode || staffSession?.role === 'student')
+        ) {
           await pushDbToCloudNow(cloudKey, localParsed, { forceFull: true });
           return;
         }
@@ -1315,8 +1329,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             tables: TAB_REQUIRED_TABLES[activeTabRef.current],
             fallbackBaseDb: localTargetParsed,
           });
-        } catch {
-          cloudTarget = null;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setCloudSyncError(msg);
+          setYearGuardToast(`មិនអាចទាញទិន្នន័យឆ្នាំសិក្សា ${targetMeta.label} បានទេ៖ ${msg}`);
+          window.setTimeout(() => setYearGuardToast(null), 5000);
+          return;
         }
       }
 
@@ -1697,6 +1715,65 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleDeleteClassroom = (classId: string) => {
     if (!guardEditableYear()) return;
+    const cur = dbRef.current;
+    if (cloudKey && cur) {
+      const removedStudents = cur.students.filter((s) => s.classId === classId).map((s) => s.id);
+      const removedStudentSet = new Set(removedStudents);
+      const removedAssignments = cur.assignments
+        .filter((a) => a.classId === classId)
+        .map((a) => a.id);
+      const removedAssignmentSet = new Set(removedAssignments);
+      enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
+        {
+          table: 'assignment_submissions',
+          ids: cur.submissions
+            .filter(
+              (sub) =>
+                removedAssignmentSet.has(sub.assignmentId) || removedStudentSet.has(sub.studentId)
+            )
+            .map((sub) => sub.id),
+        },
+        {
+          table: 'behavior_logs',
+          ids: cur.behaviorLogs
+            .filter((b) => b.classId === classId || removedStudentSet.has(b.studentId))
+            .map((b) => b.id),
+        },
+        {
+          table: 'student_prior_transcripts',
+          ids: cur.priorTranscripts
+            .filter((p) => removedStudentSet.has(p.studentId))
+            .map((p) => p.id),
+        },
+        {
+          table: 'class_daily_logs',
+          ids: cur.classDailyLogs.filter((d) => d.classId === classId).map((d) => d.id),
+        },
+        {
+          table: 'attendance_records',
+          ids: cur.attendanceRecords.filter((r) => r.classId === classId).map((r) => r.id),
+        },
+        {
+          table: 'teaching_logs',
+          ids: cur.teachingLogs.filter((l) => l.classId === classId).map((l) => l.id),
+        },
+        { table: 'assignments', ids: removedAssignments },
+        {
+          table: 'class_score_sheets',
+          ids: cur.scoreSheets.filter((s) => s.classId === classId).map((s) => s.id),
+        },
+        {
+          table: 'class_access_accounts',
+          ids: cur.accessAccounts.filter((a) => a.classId === classId).map((a) => a.id),
+        },
+        {
+          table: 'homeroom_narrative_reports',
+          ids: cur.homeroomReports.filter((h) => h.classId === classId).map((h) => h.id),
+        },
+        { table: 'students', ids: removedStudents },
+        { table: 'classrooms', ids: [classId] },
+      ]);
+    }
     setDb((prev) => {
       if (!prev) return prev;
       const remaining = prev.classes.filter((c) => c.id !== classId);
@@ -1714,6 +1791,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           true
         )
       );
+      const removedStudentSet = new Set(
+        prev.students.filter((s) => s.classId === classId).map((s) => s.id)
+      );
+      const removedAssignmentSet = new Set(
+        prev.assignments.filter((a) => a.classId === classId).map((a) => a.id)
+      );
       return {
         ...prev,
         classes: remaining,
@@ -1723,9 +1806,17 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         students: prev.students.filter((s) => s.classId !== classId),
         teachingLogs: prev.teachingLogs.filter((l) => l.classId !== classId),
         attendanceRecords: prev.attendanceRecords.filter((r) => r.classId !== classId),
+        assignments: prev.assignments.filter((a) => a.classId !== classId),
+        submissions: prev.submissions.filter(
+          (sub) =>
+            !removedAssignmentSet.has(sub.assignmentId) && !removedStudentSet.has(sub.studentId)
+        ),
         scoreSheets: prev.scoreSheets.filter((s) => s.classId !== classId),
         accessAccounts: prev.accessAccounts.filter((a) => a.classId !== classId),
-        behaviorLogs: prev.behaviorLogs.filter((b) => b.classId !== classId),
+        behaviorLogs: prev.behaviorLogs.filter(
+          (b) => b.classId !== classId && !removedStudentSet.has(b.studentId)
+        ),
+        priorTranscripts: prev.priorTranscripts.filter((p) => !removedStudentSet.has(p.studentId)),
         classDailyLogs: prev.classDailyLogs.filter((d) => d.classId !== classId),
         homeroomReports: prev.homeroomReports.filter((h) => h.classId !== classId),
       };
@@ -1741,6 +1832,19 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     student: Student | null
   ) => {
     if (!guardEditableYear()) return;
+    const cur = dbRef.current;
+    if (!student && cloudKey && cur) {
+      const removedAccIds = cur.accessAccounts
+        .filter(
+          (a) => a.classId === classId && a.role === 'class_leader' && a.leaderPosition === position
+        )
+        .map((a) => a.id);
+      if (removedAccIds.length > 0) {
+        enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
+          { table: 'class_access_accounts', ids: removedAccIds },
+        ]);
+      }
+    }
     setDb((prev) => {
       if (!prev) return prev;
       const cls = prev.classes.find((c) => c.id === classId);
@@ -1795,6 +1899,22 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleSaveAccessAccount = (account: ClassAccessAccount) => {
     if (!guardEditableYear()) return;
+    const cur = dbRef.current;
+    if (cloudKey && cur) {
+      const conflictIds = cur.accessAccounts
+        .filter(
+          (a) =>
+            a.id !== account.id &&
+            a.classId === account.classId &&
+            a.leaderPosition === account.leaderPosition
+        )
+        .map((a) => a.id);
+      if (conflictIds.length > 0) {
+        enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
+          { table: 'class_access_accounts', ids: conflictIds },
+        ]);
+      }
+    }
     setDb((prev) => {
       if (!prev) return prev;
       const withoutConflictingSlot = prev.accessAccounts.filter(
@@ -1856,6 +1976,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleDeleteTeacherAccount = (teacherId: string) => {
+    const cur = dbRef.current;
+    if (cloudKey && cur) {
+      enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
+        { table: 'school_teacher_accounts', ids: [teacherId] },
+      ]);
+    }
     const prevPhoto = db?.teachers.find((t) => t.id === teacherId)?.photoUrl?.trim() || '';
     if (session.role === 'admin' && prevPhoto) {
       void deleteUploadedMediaUrls([prevPhoto]);
@@ -1948,6 +2074,24 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleDeleteStudent = (studentId: string) => {
     if (!guardEditableYear()) return;
+    const cur = dbRef.current;
+    if (cloudKey && cur) {
+      enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
+        {
+          table: 'assignment_submissions',
+          ids: cur.submissions.filter((sub) => sub.studentId === studentId).map((sub) => sub.id),
+        },
+        {
+          table: 'behavior_logs',
+          ids: cur.behaviorLogs.filter((b) => b.studentId === studentId).map((b) => b.id),
+        },
+        {
+          table: 'student_prior_transcripts',
+          ids: cur.priorTranscripts.filter((p) => p.studentId === studentId).map((p) => p.id),
+        },
+        { table: 'students', ids: [studentId] },
+      ]);
+    }
     const prevPhoto = db?.students.find((s) => s.id === studentId)?.photoUrl?.trim() || '';
     if (session.role === 'admin' && prevPhoto) {
       void deleteUploadedMediaUrls([prevPhoto]);
@@ -1957,6 +2101,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         ? {
             ...prev,
             students: prev.students.filter((s) => s.id !== studentId),
+            submissions: prev.submissions.filter((sub) => sub.studentId !== studentId),
             behaviorLogs: prev.behaviorLogs.filter((b) => b.studentId !== studentId),
             priorTranscripts: prev.priorTranscripts.filter((p) => p.studentId !== studentId),
           }
@@ -1980,6 +2125,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleDeleteTeachingLog = (logId: string) => {
     if (!guardEditableYear()) return;
+    const cur = dbRef.current;
+    if (cloudKey && cur) {
+      enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
+        { table: 'teaching_logs', ids: [logId] },
+      ]);
+    }
     setDb((prev) =>
       prev ? { ...prev, teachingLogs: prev.teachingLogs.filter((l) => l.id !== logId) } : prev
     );
@@ -2001,6 +2152,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleDeleteAttendanceRecord = (recordId: string) => {
     if (!guardEditableYear()) return;
+    const cur = dbRef.current;
+    if (cloudKey && cur) {
+      enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
+        { table: 'attendance_records', ids: [recordId] },
+      ]);
+    }
     setDb((prev) =>
       prev
         ? { ...prev, attendanceRecords: prev.attendanceRecords.filter((r) => r.id !== recordId) }
@@ -2015,6 +2172,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleDeleteClassDailyLog = (logId: string) => {
     if (!guardEditableYear()) return;
+    const cur = dbRef.current;
+    if (cloudKey && cur) {
+      enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
+        { table: 'class_daily_logs', ids: [logId] },
+      ]);
+    }
     setDb((prev) =>
       prev ? { ...prev, classDailyLogs: prev.classDailyLogs.filter((l) => l.id !== logId) } : prev
     );
@@ -2027,6 +2190,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleDeleteBehaviorLog = (logId: string) => {
     if (!guardEditableYear()) return;
+    const cur = dbRef.current;
+    if (cloudKey && cur) {
+      enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
+        { table: 'behavior_logs', ids: [logId] },
+      ]);
+    }
     setDb((prev) =>
       prev ? { ...prev, behaviorLogs: prev.behaviorLogs.filter((b) => b.id !== logId) } : prev
     );
@@ -2041,6 +2210,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleDeletePriorTranscript = (id: string) => {
     if (!guardEditableYear()) return;
+    const cur = dbRef.current;
+    if (cloudKey && cur) {
+      enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
+        { table: 'student_prior_transcripts', ids: [id] },
+      ]);
+    }
     setDb((prev) =>
       prev ? { ...prev, priorTranscripts: prev.priorTranscripts.filter((p) => p.id !== id) } : prev
     );
@@ -3327,6 +3502,35 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     initialSubTabRequest={settingsSubTabRequest}
                     onImportFullBackup={(backup) => setDb(normalizeDatabase(backup))}
                     onClearAllData={() => {
+                      const cur = dbRef.current || db;
+                      if (cloudKey && cur) {
+                        enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
+                          { table: 'assignment_submissions', ids: cur.submissions.map((x) => x.id) },
+                          { table: 'behavior_logs', ids: cur.behaviorLogs.map((x) => x.id) },
+                          {
+                            table: 'student_prior_transcripts',
+                            ids: cur.priorTranscripts.map((x) => x.id),
+                          },
+                          { table: 'class_daily_logs', ids: cur.classDailyLogs.map((x) => x.id) },
+                          {
+                            table: 'attendance_records',
+                            ids: cur.attendanceRecords.map((x) => x.id),
+                          },
+                          { table: 'teaching_logs', ids: cur.teachingLogs.map((x) => x.id) },
+                          { table: 'assignments', ids: cur.assignments.map((x) => x.id) },
+                          { table: 'class_score_sheets', ids: cur.scoreSheets.map((x) => x.id) },
+                          {
+                            table: 'class_access_accounts',
+                            ids: cur.accessAccounts.map((x) => x.id),
+                          },
+                          {
+                            table: 'homeroom_narrative_reports',
+                            ids: cur.homeroomReports.map((x) => x.id),
+                          },
+                          { table: 'students', ids: cur.students.map((x) => x.id) },
+                          { table: 'classrooms', ids: cur.classes.map((x) => x.id) },
+                        ]);
+                      }
                       const emptyDb = normalizeDatabase({
                         ...createEmptyDatabase(
                           db.activeAcademicYearId,

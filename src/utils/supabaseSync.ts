@@ -105,6 +105,175 @@ const YEAR_SCOPED_TABLES = new Set([
   'homeroom_narrative_reports',
 ]);
 
+/** Child-before-parent delete sequence to prevent FK cascade deadlocks & HTTP 500 errors. */
+export const SAFE_DELETE_ORDER = [
+  'assignment_submissions',
+  'behavior_logs',
+  'student_prior_transcripts',
+  'class_daily_logs',
+  'attendance_records',
+  'teaching_logs',
+  'assignments',
+  'class_score_sheets',
+  'class_access_accounts',
+  'homeroom_narrative_reports',
+  'students',
+  'classrooms',
+  'school_teacher_accounts',
+  'school_academic_years',
+] as const;
+
+const DELETE_CHUNK_SIZE = 50;
+
+export function getDeleteQueueStorageKey(userId: string, yearId: string): string {
+  return `krou_smart_delete_queue_${userId}_y_${normalizeAcademicYearId(yearId)}`;
+}
+
+function readDeleteQueue(userId: string, yearId: string): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(getDeleteQueueStorageKey(userId, yearId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const clean: Record<string, string[]> = {};
+    for (const [table, ids] of Object.entries(parsed)) {
+      if (Array.isArray(ids)) {
+        const list = Array.from(new Set(ids.map(String).filter(Boolean)));
+        if (list.length > 0) clean[table] = list;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeDeleteQueue(userId: string, yearId: string, queue: Record<string, string[]>): void {
+  const key = getDeleteQueueStorageKey(userId, yearId);
+  try {
+    const hasAny = Object.values(queue).some((arr) => arr.length > 0);
+    if (!hasAny) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(queue));
+    }
+  } catch {
+    // ignore quota issues
+  }
+}
+
+/**
+ * Records explicit user-initiated row deletions so background diff sync NEVER
+ * deletes cloud rows merely because a tab/cache has missing or stale data.
+ */
+export function enqueueCloudDeletes(
+  userId: string,
+  yearId: string,
+  entries: Array<{ table: string; ids: string[] }>
+): void {
+  if (!userId) return;
+  const cleanYear = normalizeAcademicYearId(yearId);
+  const queue = readDeleteQueue(userId, cleanYear);
+  let changed = false;
+  for (const { table, ids } of entries) {
+    const valid = ids.map(String).filter(Boolean);
+    if (!table || valid.length === 0) continue;
+    const merged = Array.from(new Set([...(queue[table] || []), ...valid]));
+    if (merged.length !== (queue[table]?.length || 0)) {
+      queue[table] = merged;
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeDeleteQueue(userId, cleanYear, queue);
+  }
+}
+
+export function getQueuedCloudDeletes(userId: string, yearId: string): Record<string, string[]> {
+  if (!userId) return {};
+  return readDeleteQueue(userId, normalizeAcademicYearId(yearId));
+}
+
+export function hasQueuedCloudDeletes(userId: string, yearId: string): boolean {
+  const queue = getQueuedCloudDeletes(userId, yearId);
+  return Object.values(queue).some((arr) => arr.length > 0);
+}
+
+export function removeQueuedCloudDeletes(
+  userId: string,
+  yearId: string,
+  table: string,
+  deletedIds: string[]
+): void {
+  if (!userId || deletedIds.length === 0) return;
+  const cleanYear = normalizeAcademicYearId(yearId);
+  const queue = readDeleteQueue(userId, cleanYear);
+  const current = queue[table];
+  if (!current || current.length === 0) return;
+  const removeSet = new Set(deletedIds.map(String));
+  const next = current.filter((id) => !removeSet.has(id));
+  if (next.length > 0) {
+    queue[table] = next;
+  } else {
+    delete queue[table];
+  }
+  writeDeleteQueue(userId, cleanYear, queue);
+}
+
+export function clearQueuedCloudDeletesForUser(userId?: string): void {
+  if (!userId) return;
+  try {
+    const prefix = `krou_smart_delete_queue_${userId}_`;
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(prefix)) toRemove.push(k);
+    }
+    toRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // ignore
+  }
+}
+
+function isTransientSupabaseError(error: { code?: string; message?: string; status?: number } | null | undefined): boolean {
+  if (!error) return false;
+  const msg = String(error.message || '').toLowerCase();
+  const code = String(error.code || '');
+  return (
+    (typeof error.status === 'number' && (error.status >= 500 || error.status === 429)) ||
+    code === '57014' ||
+    code === '40P01' ||
+    code === '40001' ||
+    msg.includes('fetch') ||
+    msg.includes('network') ||
+    msg.includes('timeout') ||
+    msg.includes('gateway') ||
+    msg.includes('502') ||
+    msg.includes('503') ||
+    msg.includes('504')
+  );
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function runWithTransientRetry<T extends { error: { message: string; code?: string } | null }>(
+  fn: () => PromiseLike<T>,
+  attempts = 3
+): Promise<T> {
+  let lastRes: T | null = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const res = await fn();
+    if (!res.error || !isTransientSupabaseError(res.error) || attempt === attempts - 1) {
+      return res;
+    }
+    lastRes = res;
+    await sleepMs(attempt === 0 ? 300 : 800);
+  }
+  return lastRes!;
+}
+
 export interface SyncSignatureState {
   profileSig: string;
   tables: Record<string, Map<string, string>>;
@@ -180,14 +349,17 @@ async function fetchYearRows(
     for (let page = 0; page < 50; page++) {
       const from = page * pageSize;
       const to = from + pageSize - 1;
-      let q = supabase!.from(table).select('*').eq('teacher_id', userId);
-      if (filterByYear) q = q.eq('academic_year_id', yearId);
-      if (orderCol) q = q.order(orderCol, { ascending });
-      // Ensure deterministic pagination when ordering column has ties
-      if (orderCol !== 'id') q = q.order('id', { ascending: true });
-      const res = await q.range(from, to);
+      const res = await runWithTransientRetry(() => {
+        let q = supabase!.from(table).select('*').eq('teacher_id', userId);
+        if (filterByYear) q = q.eq('academic_year_id', yearId);
+        if (orderCol) q = q.order(orderCol, { ascending });
+        // Ensure deterministic pagination when ordering column has ties
+        if (orderCol !== 'id') q = q.order('id', { ascending: true });
+        return q.range(from, to);
+      });
       if (res.error) {
-        return { data: allRows, error: res.error };
+        // Never return partial rows as if fetch succeeded
+        return { data: [], error: res.error };
       }
       const batch = (res.data || []) as Record<string, unknown>[];
       allRows.push(...batch);
@@ -1011,53 +1183,68 @@ export function filterChangedItems<T extends { id: string }>(
 }
 
 /**
- * Deletes only rows that were previously fetched/synced for this user and explicitly removed locally.
- * Skips any deferred lazy-load table not yet hydrated so unloaded server rows are never wiped.
+ * Executes ONLY explicitly user-initiated deletions from the persistent delete queue,
+ * sequentially in child-before-parent order and chunked at 50 IDs per request.
+ * Never infers deletions by diffing snapshots, so stale tabs/partial caches can never wipe cloud data.
  */
-async function deleteRemovedCloudRows(
+async function flushExplicitCloudDeletes(
   userId: string,
-  yearId: string,
-  currentSnapshots: Record<string, Set<string>>,
-  allowedTables?: Set<string>
+  yearId: string
 ): Promise<boolean> {
   if (!supabase) return false;
-  const prevSnapshots = lastCloudIdsByUser.get(getSnapshotKey(userId, yearId));
-  if (!prevSnapshots) return false;
+  const queue = readDeleteQueue(userId, yearId);
+  const queuedTables = Object.keys(queue).filter((tbl) => (queue[tbl] || []).length > 0);
+  if (queuedTables.length === 0) return false;
+
+  const orderedTables = [
+    ...SAFE_DELETE_ORDER.filter((t) => queuedTables.includes(t)),
+    ...queuedTables.filter((t) => !(SAFE_DELETE_ORDER as readonly string[]).includes(t)),
+  ];
 
   let deletedAny = false;
-  const deleteTasks = Object.entries(prevSnapshots).map(async ([table, prevIds]) => {
-    if (allowedTables && !allowedTables.has(table)) return;
-    const nextIds = currentSnapshots[table] || new Set<string>();
-    const removed = Array.from(prevIds).filter((id) => !nextIds.has(id));
-    if (removed.length === 0) return;
-
-    deletedAny = true;
-    if (YEAR_SCOPED_TABLES.has(table)) {
-      const { error } = await supabase!
-        .from(table)
-        .delete()
-        .eq('teacher_id', userId)
-        .eq('academic_year_id', yearId)
-        .in('id', removed);
-      if (isMissingYearColumnError(error)) {
-        const fb = await supabase!.from(table).delete().eq('teacher_id', userId).in('id', removed);
-        assertNoSupabaseError(fb.error, `${table} delete`);
-        return;
+  for (const table of orderedTables) {
+    const ids = Array.from(new Set((queue[table] || []).map(String).filter(Boolean)));
+    for (let i = 0; i < ids.length; i += DELETE_CHUNK_SIZE) {
+      const chunk = ids.slice(i, i + DELETE_CHUNK_SIZE);
+      if (YEAR_SCOPED_TABLES.has(table)) {
+        const res = await runWithTransientRetry(() =>
+          supabase!
+            .from(table)
+            .delete()
+            .eq('teacher_id', userId)
+            .eq('academic_year_id', yearId)
+            .in('id', chunk)
+        );
+        if (isMissingYearColumnError(res.error)) {
+          const fb = await runWithTransientRetry(() =>
+            supabase!.from(table).delete().eq('teacher_id', userId).in('id', chunk)
+          );
+          if (isMissingTableError(fb.error)) {
+            removeQueuedCloudDeletes(userId, yearId, table, chunk);
+            continue;
+          }
+          assertNoSupabaseError(fb.error, `${table} delete`);
+        } else if (isMissingTableError(res.error)) {
+          removeQueuedCloudDeletes(userId, yearId, table, chunk);
+          continue;
+        } else {
+          assertNoSupabaseError(res.error, `${table} delete`);
+        }
+      } else {
+        const res = await runWithTransientRetry(() =>
+          supabase!.from(table).delete().eq('teacher_id', userId).in('id', chunk)
+        );
+        if (table === 'school_academic_years' && isMissingTableError(res.error)) {
+          removeQueuedCloudDeletes(userId, yearId, table, chunk);
+          continue;
+        }
+        assertNoSupabaseError(res.error, `${table} delete`);
       }
-      assertNoSupabaseError(error, `${table} delete`);
-      return;
+      deletedAny = true;
+      removeQueuedCloudDeletes(userId, yearId, table, chunk);
     }
-
-    const { error } = await supabase!.from(table).delete().eq('teacher_id', userId).in('id', removed);
-    if (table === 'school_academic_years' && isMissingTableError(error)) return;
-    assertNoSupabaseError(error, `${table} delete`);
-  });
-
-  const results = await Promise.allSettled(deleteTasks);
-  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-  if (failed) {
-    throw failed.reason instanceof Error ? failed.reason : new Error(String(failed.reason));
   }
+
   return deletedAny;
 }
 
@@ -1123,25 +1310,30 @@ async function fetchSingleTableSlice(
   }
 
   if (table === 'school_academic_years') {
-    const { data, error } = await supabase
-      .from('school_academic_years')
-      .select('*')
-      .eq('teacher_id', userId)
-      .order('created_at');
-    if (!error && Array.isArray(data)) {
-      return { ...nextDb, academicYears: data.map((r) => mapAcademicYearRow(r)) };
+    const res = await runWithTransientRetry(() =>
+      supabase!.from('school_academic_years').select('*').eq('teacher_id', userId).order('created_at')
+    );
+    if (res.error) {
+      if (isMissingTableError(res.error)) return nextDb;
+      assertNoSupabaseError(res.error, 'school_academic_years');
+    }
+    if (Array.isArray(res.data)) {
+      return { ...nextDb, academicYears: res.data.map((r) => mapAcademicYearRow(r)) };
     }
     return nextDb;
   }
 
   if (table === 'school_teacher_accounts') {
-    const { data, error } = await supabase
-      .from('school_teacher_accounts')
-      .select('*')
-      .eq('teacher_id', userId);
-    if (!error && Array.isArray(data)) {
+    const res = await runWithTransientRetry(() =>
+      supabase!.from('school_teacher_accounts').select('*').eq('teacher_id', userId)
+    );
+    if (res.error) {
+      if (isMissingTableError(res.error)) return nextDb;
+      assertNoSupabaseError(res.error, 'school_teacher_accounts');
+    }
+    if (Array.isArray(res.data)) {
       const validIds = new Set(nextDb.classes.map((c) => c.id));
-      return { ...nextDb, teachers: data.map((r) => mapTeacherRow(r, validIds, yearId)) };
+      return { ...nextDb, teachers: res.data.map((r) => mapTeacherRow(r, validIds, yearId)) };
     }
     return nextDb;
   }
@@ -1157,7 +1349,10 @@ async function fetchSingleTableSlice(
   };
   const [orderCol, asc] = orderMap[table] || [undefined, true];
   const res = await fetchYearRows(table, userId, yearId, orderCol, asc);
-  if (res.error) return nextDb;
+  if (res.error) {
+    if (isMissingTableError(res.error)) return nextDb;
+    assertNoSupabaseError(res.error, table);
+  }
   const rows = res.data || [];
 
   switch (table) {
@@ -1587,13 +1782,25 @@ export async function fetchCloudDatabase(
   }
 
   const [profileRes, yearsRes, teachersRes] = await Promise.all([
-    supabase.from('teacher_profiles').select('*').eq('teacher_id', userId).maybeSingle(),
-    supabase.from('school_academic_years').select('*').eq('teacher_id', userId).order('created_at'),
-    supabase.from('school_teacher_accounts').select('*').eq('teacher_id', userId),
+    runWithTransientRetry(() =>
+      supabase!.from('teacher_profiles').select('*').eq('teacher_id', userId).maybeSingle()
+    ),
+    runWithTransientRetry(() =>
+      supabase!.from('school_academic_years').select('*').eq('teacher_id', userId).order('created_at')
+    ),
+    runWithTransientRetry(() =>
+      supabase!.from('school_teacher_accounts').select('*').eq('teacher_id', userId)
+    ),
   ]);
 
   if (profileRes.error && profileRes.error.code !== 'PGRST116') {
     assertNoSupabaseError(profileRes.error, 'teacher_profiles');
+  }
+  if (yearsRes.error && !isMissingTableError(yearsRes.error)) {
+    assertNoSupabaseError(yearsRes.error, 'school_academic_years');
+  }
+  if (teachersRes.error && !isMissingTableError(teachersRes.error)) {
+    assertNoSupabaseError(teachersRes.error, 'school_teacher_accounts');
   }
 
   const prof = profileRes.data;
@@ -1666,6 +1873,26 @@ export async function fetchCloudDatabase(
   ]);
 
   assertNoSupabaseError(classesRes.error, 'classrooms');
+  assertNoSupabaseError(studentsRes.error, 'students');
+  if (accRes.error && !isMissingTableError(accRes.error)) {
+    assertNoSupabaseError(accRes.error, 'class_access_accounts');
+  }
+  const optionalChecks: Array<[string, { error: { message: string; code?: string } | null }]> = [
+    ['teaching_logs', logsRes],
+    ['attendance_records', attRes],
+    ['assignments', asgRes],
+    ['assignment_submissions', subRes],
+    ['class_score_sheets', sheetsRes],
+    ['behavior_logs', behRes],
+    ['class_daily_logs', dailyRes],
+    ['student_prior_transcripts', priorRes],
+    ['homeroom_narrative_reports', hrRes],
+  ];
+  for (const [tbl, res] of optionalChecks) {
+    if (shouldLoad(tbl) && res.error && !isMissingTableError(res.error)) {
+      assertNoSupabaseError(res.error, tbl);
+    }
+  }
   const classRows = classesRes.data ?? [];
   const hasAnyCloudData =
     Boolean(prof) ||
@@ -1920,7 +2147,11 @@ export async function fetchScopedClassUpdate(
     scoreSheets: nextScoreSheets,
   };
 
-  recordSyncedState(userId, yearId, nextDb);
+  const existingLoaded = loadedTablesByUser.get(getSnapshotKey(userId, yearId));
+  const nextLoaded = existingLoaded
+    ? new Set([...existingLoaded, 'class_score_sheets'])
+    : new Set<string>([...CORE_LOADED_TABLES, 'class_score_sheets']);
+  recordSyncedState(userId, yearId, nextDb, { loadedTables: nextLoaded });
   return { db: nextDb, sheetsCount: classSheets.length };
 }
 
@@ -1955,7 +2186,6 @@ export async function syncDatabaseToCloud(
       );
   const nextState = buildSyncSignatureState(userId, yearId, db);
   const slices = getDedupedValidSlices(db, yearId, nowIso);
-  const currentSnapshots = snapshotDatabaseCloudIds(db, yearId);
 
   let wroteProfile = false;
   let wroteOtherTables = false;
@@ -2300,12 +2530,7 @@ export async function syncDatabaseToCloud(
     throw new Error(failures[0]);
   }
 
-  const deletedAny = await deleteRemovedCloudRows(
-    userId,
-    yearId,
-    currentSnapshots,
-    forceFull ? undefined : loadedSet
-  );
+  const deletedAny = await flushExplicitCloudDeletes(userId, yearId);
 
   if (
     changedYears.length > 0 ||

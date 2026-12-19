@@ -225,6 +225,28 @@ function sanitizeAccessAccountForStaff(
   };
 }
 
+const DELETE_CHUNK_SIZE = 50;
+
+async function deleteScopedIdsInChunks(
+  supabase: VerifiedStaffContext['supabase'],
+  table: string,
+  ownerId: string,
+  ids: string[],
+  scope: { col: 'class_id' | 'student_id'; values: string[] }
+): Promise<void> {
+  if (ids.length === 0 || scope.values.length === 0) return;
+  for (let i = 0; i < ids.length; i += DELETE_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + DELETE_CHUNK_SIZE);
+    const { error } = await supabase
+      .from(table)
+      .delete()
+      .eq('teacher_id', ownerId)
+      .in(scope.col, scope.values)
+      .in('id', chunk);
+    if (error && !isMissingTableErr(error)) throw new Error(`${table} delete: ${error.message}`);
+  }
+}
+
 async function queryScopedYearRows(
   ctx: VerifiedStaffContext,
   table: string,
@@ -241,31 +263,47 @@ async function queryScopedYearRows(
   const targetIds = idCol === 'student_id' ? options.studentIds || [] : options.classIds || [];
   if (targetIds.length === 0) return [];
 
-  const run = async (withYearFilter: boolean) => {
-    let q = ctx.supabase
-      .from(table)
-      .select('*')
-      .eq('teacher_id', ctx.payload.ownerTeacherId)
-      .in(idCol, targetIds);
-    if (withYearFilter) {
-      q = q.eq('academic_year_id', options.yearId);
+  const pageSize = 1000;
+  const runAllPages = async (withYearFilter: boolean) => {
+    const allRows: Record<string, unknown>[] = [];
+    for (let page = 0; page < 50; page++) {
+      const from = page * pageSize;
+      const to = from + pageSize - 1;
+      let q = ctx.supabase
+        .from(table)
+        .select('*')
+        .eq('teacher_id', ctx.payload.ownerTeacherId)
+        .in(idCol, targetIds);
+      if (withYearFilter) {
+        q = q.eq('academic_year_id', options.yearId);
+      }
+      if (options.orderCol) {
+        q = q.order(options.orderCol, { ascending: options.ascending ?? true });
+      }
+      if (options.orderCol !== 'id') {
+        q = q.order('id', { ascending: true });
+      }
+      const res = await q.range(from, to);
+      if (res.error) {
+        return { data: null as Record<string, unknown>[] | null, error: res.error };
+      }
+      const batch = (res.data || []) as Record<string, unknown>[];
+      allRows.push(...batch);
+      if (batch.length < pageSize) break;
     }
-    if (options.orderCol) {
-      q = q.order(options.orderCol, { ascending: options.ascending ?? true });
-    }
-    return q;
+    return { data: allRows, error: null };
   };
 
-  let res = await run(true);
+  let res = await runAllPages(true);
   if (res.error && isMissingYearColErr(res.error)) {
-    res = await run(false);
+    res = await runAllPages(false);
     if (!res.error && Array.isArray(res.data)) {
-      return filterByYear(res.data as Record<string, unknown>[], options.yearId);
+      return filterByYear(res.data, options.yearId);
     }
   }
   if (res.error && isMissingTableErr(res.error)) return [];
   if (res.error) throw new Error(`${table}: ${res.error.message}`);
-  return filterByYear((res.data || []) as Record<string, unknown>[], options.yearId);
+  return filterByYear(res.data || [], options.yearId);
 }
 
 async function queryHomeroomStudentIds(ctx: VerifiedStaffContext): Promise<Set<string>> {
@@ -674,6 +712,12 @@ export async function GET(request: Request): Promise<Response> {
 
       if (profRes.error && profRes.error.code !== 'PGRST116') {
         throw new Error(`teacher_profiles: ${profRes.error.message}`);
+      }
+      if (yearsRes.error && !isMissingTableErr(yearsRes.error)) {
+        throw new Error(`school_academic_years: ${yearsRes.error.message}`);
+      }
+      if (teachersRes.error && !isMissingTableErr(teachersRes.error)) {
+        throw new Error(`school_teacher_accounts: ${teachersRes.error.message}`);
       }
       profile = (profRes.data as Record<string, unknown> | null) || null;
       academicYears =
@@ -1396,13 +1440,10 @@ export async function POST(request: Request): Promise<Response> {
         }
         const onlyClassId = Array.from(ctx.allowedClassIds)[0];
         if (!onlyClassId) continue;
-        const { error } = await ctx.supabase
-          .from(table)
-          .delete()
-          .eq('teacher_id', ownerId)
-          .eq('class_id', onlyClassId)
-          .in('id', ids);
-        if (error && !isMissingTableErr(error)) throw new Error(`${table} delete: ${error.message}`);
+        await deleteScopedIdsInChunks(ctx.supabase, table, ownerId, ids, {
+          col: 'class_id',
+          values: [onlyClassId],
+        });
         wroteCount += ids.length;
         continue;
       }
@@ -1410,13 +1451,10 @@ export async function POST(request: Request): Promise<Response> {
       if (TEACHER_SHARED_WRITE_TABLES.has(table)) {
         const allowedList = Array.from(ctx.allowedClassIds);
         if (allowedList.length === 0) continue;
-        const { error } = await ctx.supabase
-          .from(table)
-          .delete()
-          .eq('teacher_id', ownerId)
-          .in('class_id', allowedList)
-          .in('id', ids);
-        if (error && !isMissingTableErr(error)) throw new Error(`${table} delete: ${error.message}`);
+        await deleteScopedIdsInChunks(ctx.supabase, table, ownerId, ids, {
+          col: 'class_id',
+          values: allowedList,
+        });
         wroteCount += ids.length;
         continue;
       }
@@ -1432,36 +1470,35 @@ export async function POST(request: Request): Promise<Response> {
         const studentIdSet = await ensureHomeroomStudentIds();
         const studentIds = Array.from(studentIdSet);
         if (studentIds.length === 0) continue;
-        const { error } = await ctx.supabase
-          .from(table)
-          .delete()
-          .eq('teacher_id', ownerId)
-          .in('student_id', studentIds)
-          .in('id', ids);
-        if (error && !isMissingTableErr(error)) throw new Error(`${table} delete: ${error.message}`);
+        await deleteScopedIdsInChunks(ctx.supabase, table, ownerId, ids, {
+          col: 'student_id',
+          values: studentIds,
+        });
         wroteCount += ids.length;
         continue;
       }
 
       let deletedStudentPhotoUrls: string[] = [];
       if (table === 'students') {
-        const { data: delPhotoRows } = await ctx.supabase
-          .from('students')
-          .select('photo_url')
-          .eq('teacher_id', ownerId)
-          .eq('class_id', ctx.homeroomClassId)
-          .in('id', ids);
-        deletedStudentPhotoUrls = ((delPhotoRows || []) as Record<string, unknown>[])
-          .map((r) => String(r.photo_url || '').trim())
-          .filter(Boolean);
+        for (let i = 0; i < ids.length; i += DELETE_CHUNK_SIZE) {
+          const chunk = ids.slice(i, i + DELETE_CHUNK_SIZE);
+          const { data: delPhotoRows } = await ctx.supabase
+            .from('students')
+            .select('photo_url')
+            .eq('teacher_id', ownerId)
+            .eq('class_id', ctx.homeroomClassId)
+            .in('id', chunk);
+          deletedStudentPhotoUrls.push(
+            ...((delPhotoRows || []) as Record<string, unknown>[])
+              .map((r) => String(r.photo_url || '').trim())
+              .filter(Boolean)
+          );
+        }
       }
-      const { error } = await ctx.supabase
-        .from(table)
-        .delete()
-        .eq('teacher_id', ownerId)
-        .eq('class_id', ctx.homeroomClassId)
-        .in('id', ids);
-      if (error && !isMissingTableErr(error)) throw new Error(`${table} delete: ${error.message}`);
+      await deleteScopedIdsInChunks(ctx.supabase, table, ownerId, ids, {
+        col: 'class_id',
+        values: [ctx.homeroomClassId],
+      });
       wroteCount += ids.length;
       if (deletedStudentPhotoUrls.length > 0) {
         stalePhotoUrls.push(...deletedStudentPhotoUrls);

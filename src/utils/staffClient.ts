@@ -31,6 +31,7 @@ import {
   CORE_LOADED_TABLES,
   filterChangedItems,
   getDedupedValidSlices,
+  getQueuedCloudDeletes,
   homeroomReportCoreRow,
   mapAcademicYearRow,
   mapAccessAccountRow,
@@ -48,6 +49,8 @@ import {
   mapTeachingLogRow,
   OPTIONAL_YEAR_TABLES,
   priorTranscriptCoreRow,
+  removeQueuedCloudDeletes,
+  SAFE_DELETE_ORDER,
   scoreSheetCoreRow,
   snapshotDatabaseCloudIds,
   studentCoreRow,
@@ -594,7 +597,15 @@ export async function fetchStaffScopedClass(
     scoreSheets: nextSheets,
   };
 
-  recordStaffSyncedState(session, currentDb.activeAcademicYearId, nextDb);
+  const existingLoaded = staffLoadedTablesByKey.get(
+    getSnapshotKey(getStaffCloudKey(session), currentDb.activeAcademicYearId)
+  );
+  const nextLoaded = existingLoaded
+    ? new Set([...existingLoaded, 'class_score_sheets'])
+    : new Set<string>([...CORE_LOADED_TABLES, 'class_score_sheets']);
+  recordStaffSyncedState(session, currentDb.activeAcademicYearId, nextDb, {
+    loadedTables: nextLoaded,
+  });
   return { db: nextDb, sheetsCount: incomingSheets.length };
 }
 
@@ -608,7 +619,6 @@ export async function syncStaffDatabaseToCloud(
   const yearId = normalizeAcademicYearId(db.activeAcademicYearId || db.settings.academicYear);
   const snapshotKey = getSnapshotKey(cloudKey, yearId);
   const prevState = options?.forceFull ? undefined : staffSignaturesByKey.get(snapshotKey);
-  const prevIds = staffCloudIdsByKey.get(snapshotKey) || {};
   const loadedSet =
     staffLoadedTablesByKey.get(snapshotKey) || new Set<string>(CORE_LOADED_TABLES);
   const forceFull = Boolean(options?.forceFull || !prevState);
@@ -616,7 +626,7 @@ export async function syncStaffDatabaseToCloud(
 
   const nextState = buildSyncSignatureState(ownerId, yearId, db);
   const slices = getDedupedValidSlices(db, yearId, nowIso);
-  const currentSnapshots = snapshotDatabaseCloudIds(db, yearId);
+  const queuedDeletes = getQueuedCloudDeletes(cloudKey, yearId);
 
   const allowedSet = new Set(session.assignedClassIds);
   const homeroomId = session.role === 'teacher' ? session.homeroomClassId || '' : '';
@@ -724,7 +734,6 @@ export async function syncStaffDatabaseToCloud(
     toRow: (item: T) => Record<string, unknown>,
     skipDeletes = false
   ) => {
-    const canDelete = !skipDeletes && (forceFull || loadedSet.has(table));
     const changed = filterChangedItems(
       items,
       nextState.tables[table],
@@ -734,11 +743,9 @@ export async function syncStaffDatabaseToCloud(
     if (changed.length > 0) {
       changes[table] = changed.map(toRow);
     }
-    if (canDelete && prevIds[table]) {
-      const removed = Array.from(prevIds[table]).filter((id) => !currentSnapshots[table]?.has(id));
-      if (removed.length > 0) {
-        deletes[table] = removed;
-      }
+    // Only delete IDs explicitly queued by user Delete actions (never infer deletes by diffing)
+    if (!skipDeletes && queuedDeletes[table] && queuedDeletes[table].length > 0) {
+      deletes[table] = queuedDeletes[table];
     }
   };
 
@@ -887,6 +894,13 @@ export async function syncStaffDatabaseToCloud(
   const wroteAnything = Boolean(payload.wroteAnything);
   const prevMeta = staffMetaByKey.get(snapshotKey);
   const cloudUpdatedAt = String(payload.cloudUpdatedAt || prevMeta?.cloudUpdatedAt || '');
+
+  // Clear explicitly deleted IDs only after server confirmed success
+  for (const tbl of SAFE_DELETE_ORDER) {
+    if (deletes[tbl] && deletes[tbl].length > 0) {
+      removeQueuedCloudDeletes(cloudKey, yearId, tbl, deletes[tbl]);
+    }
+  }
 
   recordStaffSyncedState(session, yearId, db, {
     loadedTables: loadedSet,

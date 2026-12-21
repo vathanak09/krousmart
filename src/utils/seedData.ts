@@ -103,7 +103,8 @@ export function normalizeTeacherAccount(
   t: TeacherAccount,
   validClassIds?: Set<string>,
   activeYearId?: string,
-  preferTopLevelFields = false
+  preferTopLevelFields = false,
+  preserveYearAssignments = false
 ): TeacherAccount {
   const filterValid = (id: string) => !validClassIds || validClassIds.has(id);
   const existingMap = t.yearClassAssignments && typeof t.yearClassAssignments === 'object'
@@ -151,7 +152,10 @@ export function normalizeTeacherAccount(
   const nextYearAssignments: Record<string, TeacherYearAssignment> = {
     ...(existingMap || {}),
   };
-  if (activeYearId) {
+  if (
+    activeYearId &&
+    (!preserveYearAssignments || !Object.prototype.hasOwnProperty.call(nextYearAssignments, activeYearId))
+  ) {
     nextYearAssignments[activeYearId] = {
       homeroomClassId,
       teachingClassIds: finalTeaching,

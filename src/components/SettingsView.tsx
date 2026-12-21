@@ -890,6 +890,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!file) return;
     try {
       const parsed = normalizeDatabase(JSON.parse(await file.text()));
+      const looksSanitized =
+        parsed.teachers.length > 0 &&
+        parsed.teachers.every(
+          (t) => !(t.photoUrl || '').trim() && !(t.homeroomClassId || '').trim()
+        ) &&
+        parsed.teachers.reduce((sum, t) => sum + (t.assignedClassIds?.length || 0), 0) <= 1;
+      if (
+        looksSanitized &&
+        !window.confirm(
+          'ឯកសារបម្រុងទុកនេះមានរូបភាព និងបន្ទុកថ្នាក់គ្រូទទេទាំងអស់ (អាចត្រូវបាន Export ពីគណនីកម្រិតមើល)។ តើបងពិតជាចង់ស្ដារទិន្នន័យនេះមែនទេ?'
+        )
+      ) {
+        return;
+      }
       onImportFullBackup(parsed);
       triggerToast('បានស្ដារទិន្នន័យបម្រុងទុកដោយជោគជ័យ!');
     } catch {

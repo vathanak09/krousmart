@@ -485,6 +485,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const lastHydratedRef = useRef<AppDatabase | null>(null);
   const lastCloudBasisRef = useRef<AppDatabase | null>(null);
   const pendingCloudSnapshotRef = useRef<AppDatabase | null>(null);
+  const pendingCloudOwnerRef = useRef<string | null>(null);
   const isPushingCloudRef = useRef(false);
   const hydratedUserIdRef = useRef<string | null>(null);
   const initialCloudHydratedRef = useRef(false);
@@ -492,6 +493,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const activeTabRef = useRef<ActiveTab>(activeTab);
   const dbRef = useRef<AppDatabase | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const [dbOwnerKey, setDbOwnerKey] = useState<string | null>(null);
 
   useEffect(() => {
     activeTabRef.current = activeTab;
@@ -514,11 +516,27 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const [yearSwitching, setYearSwitching] = useState(false);
   const [yearGuardToast, setYearGuardToast] = useState<string | null>(null);
 
+  const resetAccountDbMemory = useCallback(() => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingCloudSnapshotRef.current = null;
+    pendingCloudOwnerRef.current = null;
+    lastHydratedRef.current = null;
+    lastCloudBasisRef.current = null;
+    dbRef.current = null;
+    setDb(null);
+    setDbOwnerKey(null);
+  }, []);
+
   const applyHydratedDb = useCallback((nextDb: AppDatabase, userId?: string | null) => {
     const normalized = normalizeDatabase(nextDb);
     lastHydratedRef.current = normalized;
     lastCloudBasisRef.current = normalized;
+    dbRef.current = normalized;
     setDb(normalized);
+    setDbOwnerKey(userId || null);
     applyTypographyCssVariables(normalized.settings.typography);
     setSavedActiveYearId(userId, normalized.activeAcademicYearId);
     try {
@@ -541,19 +559,21 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleStaffAuthExpired = useCallback(async () => {
     clearCloudCacheMetaForUser(cloudKey);
+    resetAccountDbMemory();
     await signOut();
     setCloudSyncError(null);
     onNavigatePath('/login');
-  }, [cloudKey, signOut, onNavigatePath]);
+  }, [cloudKey, resetAccountDbMemory, signOut, onNavigatePath]);
 
   const performSignOut = useCallback(async () => {
     clearCloudCacheMetaForUser(cloudKey);
+    resetAccountDbMemory();
     await signOut();
     setCloudRealtimeStatus('disconnected');
     setCloudModalOpen(false);
     setMobileMenuOpen(false);
     onNavigatePath('/login');
-  }, [cloudKey, signOut, onNavigatePath]);
+  }, [cloudKey, resetAccountDbMemory, signOut, onNavigatePath]);
 
   const pushDbToCloudNow = useCallback(
     async (
@@ -574,6 +594,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             ? await syncStaffDatabaseToCloud(staffSession, snapshot, options)
             : await syncDatabaseToCloud(syncKey, snapshot, options);
         pendingCloudSnapshotRef.current = null;
+        pendingCloudOwnerRef.current = null;
         if (res.cloudUpdatedAt) {
           writeCloudCacheMeta(syncKey, snapshot.activeAcademicYearId, {
             cloudUpdatedAt: res.cloudUpdatedAt,
@@ -616,12 +637,18 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     if (!cloudKey) {
       hydratedUserIdRef.current = null;
       initialCloudHydratedRef.current = false;
+      resetAccountDbMemory();
       clearCloudSyncMemory();
       clearStaffSyncMemory();
       setCloudRealtimeStatus('disconnected');
       return;
     }
     if (hydratedUserIdRef.current === cloudKey && dbRef.current) return;
+    if (hydratedUserIdRef.current && hydratedUserIdRef.current !== cloudKey) {
+      resetAccountDbMemory();
+      clearCloudSyncMemory();
+      clearStaffSyncMemory();
+    }
     hydratedUserIdRef.current = cloudKey;
     initialCloudHydratedRef.current = false;
 
@@ -632,11 +659,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
     let localParsed: AppDatabase | null = null;
     try {
-      const rawScoped = isStaffMode
-        ? localStorage.getItem(scopedYearDbKey) || localStorage.getItem(legacyDbKey)
-        : localStorage.getItem(scopedYearDbKey) ||
-          localStorage.getItem(legacyDbKey) ||
-          localStorage.getItem(LOCAL_STORAGE_KEY);
+      const rawScoped = localStorage.getItem(scopedYearDbKey) || localStorage.getItem(legacyDbKey);
       if (rawScoped) {
         localParsed = normalizeDatabase(JSON.parse(rawScoped));
       }
@@ -669,14 +692,32 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               localParsed.teachers.length > 0 ||
               hasQueuedCloudDeletes(cloudKey, localParsed.activeAcademicYearId))
         );
+        const suspectSanitizedTeachers = Boolean(
+          !isStaffMode &&
+            localParsed &&
+            localParsed.teachers.length > 0 &&
+            localParsed.teachers.every(
+              (t) => !(t.photoUrl || '').trim() && !(t.homeroomClassId || '').trim()
+            ) &&
+            localParsed.teachers.reduce(
+              (sum, t) => sum + (t.assignedClassIds?.length || 0),
+              0
+            ) <= 1
+        );
         if (
           hasPendingLocalSync &&
           localParsed &&
           localHasData &&
+          !suspectSanitizedTeachers &&
           (!isStaffMode || staffSession?.role === 'student')
         ) {
           await pushDbToCloudNow(cloudKey, localParsed, { forceFull: true });
           return;
+        }
+        if (hasPendingLocalSync && suspectSanitizedTeachers) {
+          console.warn(
+            '[App] Skipped blind startup forceFull push because cached teacher rows look stripped; pulling Cloud instead.'
+          );
         }
 
         // Fast ~150-byte cloud version gate before pulling full tables
@@ -819,7 +860,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     return () => {
       active = false;
     };
-  }, [cloudKey, isStaffMode, staffSession, applyHydratedDb, pushDbToCloudNow, handleStaffAuthExpired]);
+  }, [cloudKey, isStaffMode, staffSession, applyHydratedDb, resetAccountDbMemory, pushDbToCloudNow, handleStaffAuthExpired]);
 
   // 2a. Lazy-load missing tables on tab change or when opening the Academic Year transition modal
   const ensureCloudTablesLoaded = useCallback(
@@ -969,7 +1010,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   // 3. Auto-persist locally immediately & diff-sync real data changes to Supabase Database
   useEffect(() => {
-    if (!db || !cloudKey) return;
+    // CRITICAL: Never write or push if `db` belongs to a different account (prevents cross-session Guest/Student -> Admin overwrite)
+    if (!db || !cloudKey || dbOwnerKey !== cloudKey || !initialCloudHydratedRef.current) return;
 
     setSavedActiveYearId(cloudKey, db.activeAcademicYearId);
     try {
@@ -1023,19 +1065,31 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
 
     pendingCloudSnapshotRef.current = db;
+    pendingCloudOwnerRef.current = cloudKey;
     setSaveStatus('saving');
 
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
+      if (
+        hydratedUserIdRef.current !== cloudKey ||
+        pendingCloudOwnerRef.current !== cloudKey
+      ) {
+        return;
+      }
       void pushDbToCloudNow(cloudKey, db);
     }, 1500);
-  }, [db, cloudKey, pushDbToCloudNow]);
+  }, [db, dbOwnerKey, cloudKey, isStaffMode, staffSession, pushDbToCloudNow]);
 
   // Flush queued cloud save if user refreshes or closes tab right after clicking Save
   useEffect(() => {
     if (!cloudKey) return;
     const flushPending = () => {
-      if (pendingCloudSnapshotRef.current && !isPushingCloudRef.current) {
+      if (
+        pendingCloudSnapshotRef.current &&
+        pendingCloudOwnerRef.current === cloudKey &&
+        hydratedUserIdRef.current === cloudKey &&
+        !isPushingCloudRef.current
+      ) {
         if (saveTimerRef.current) {
           window.clearTimeout(saveTimerRef.current);
           saveTimerRef.current = null;
@@ -1079,6 +1133,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           // ignore
         }
         pendingCloudSnapshotRef.current = null;
+        pendingCloudOwnerRef.current = null;
         applyHydratedDb(remoteDb, cloudKey);
         const sessionMeta =
           isStaffMode && staffSession

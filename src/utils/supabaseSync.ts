@@ -508,7 +508,8 @@ export function mapClassroomRow(row: Record<string, unknown>, idx: number): Clas
 export function mapTeacherRow(
   row: Record<string, unknown>,
   validClassIdSet: Set<string>,
-  yearId: string
+  yearId: string,
+  preserveYearAssignments = false
 ): TeacherAccount {
   const accessCode = String(row.access_code || '');
   const pin = String(row.pin_code || '');
@@ -538,7 +539,13 @@ export function mapTeacherRow(
     active: row.active !== false,
     createdAt: String(row.created_at || ''),
   };
-  return normalizeTeacherAccount(rawTeacher, validClassIdSet, yearId);
+  return normalizeTeacherAccount(
+    rawTeacher,
+    validClassIdSet,
+    yearId,
+    false,
+    preserveYearAssignments
+  );
 }
 
 export function mapStudentRow(row: Record<string, unknown>): Student {

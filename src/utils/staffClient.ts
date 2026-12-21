@@ -368,7 +368,7 @@ export async function fetchStaffDatabase(
     ? (payload.teachers as Record<string, unknown>[])
     : [];
   const teachers: TeacherAccount[] = teacherRows.map((row) =>
-    mapTeacherRow(row, validClassIdSet, resolvedActiveYearId)
+    mapTeacherRow(row, validClassIdSet, resolvedActiveYearId, true)
   );
 
   const students: Student[] = Array.isArray(payload.students)

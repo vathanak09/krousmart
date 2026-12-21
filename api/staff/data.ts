@@ -907,6 +907,7 @@ interface ParsedEditLocks {
   teachersLocked: boolean;
   studentsLocked: boolean;
   classLeadersLockedByClass: Record<string, boolean>;
+  hourlyAttendanceEnabled: boolean;
 }
 
 function parseProfileEditLocks(rawTypo: unknown): ParsedEditLocks {
@@ -914,6 +915,7 @@ function parseProfileEditLocks(rawTypo: unknown): ParsedEditLocks {
     teachersLocked: false,
     studentsLocked: false,
     classLeadersLockedByClass: {},
+    hourlyAttendanceEnabled: false,
   };
   if (!rawTypo || typeof rawTypo !== 'object') return empty;
   const rawLocks = (rawTypo as Record<string, unknown>).editLocks;
@@ -929,6 +931,7 @@ function parseProfileEditLocks(rawTypo: unknown): ParsedEditLocks {
     teachersLocked: Boolean(obj.teachersLocked),
     studentsLocked: Boolean(obj.studentsLocked),
     classLeadersLockedByClass: map,
+    hourlyAttendanceEnabled: Boolean(obj.hourlyAttendanceEnabled),
   };
 }
 
@@ -1090,6 +1093,7 @@ export async function POST(request: Request): Promise<Response> {
         teachersLocked: editLocks.teachersLocked,
         studentsLocked: editLocks.studentsLocked,
         classLeadersLockedByClass: nextMap,
+        hourlyAttendanceEnabled: editLocks.hourlyAttendanceEnabled,
       };
       const nextTypo = {
         ...rawTypo,

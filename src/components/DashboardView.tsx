@@ -105,7 +105,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const counts = { present: 0, permission: 0, absent: 0, late: 0 };
     classStudents.forEach((s) => {
       const st = latestAttendance.entries[s.id]?.status || 'present';
-      counts[st] += 1;
+      if (st === 'late') counts.present += 1;
+      else counts[st] += 1;
     });
     return counts;
   }, [latestAttendance, classStudents]);

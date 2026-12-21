@@ -5,6 +5,7 @@ export function getDefaultEditLocksConfig(): EditLocksConfig {
     teachersLocked: false,
     studentsLocked: false,
     classLeadersLockedByClass: {},
+    hourlyAttendanceEnabled: false,
   };
 }
 
@@ -26,6 +27,7 @@ export function normalizeEditLocksConfig(raw?: unknown): EditLocksConfig {
     teachersLocked: Boolean(obj.teachersLocked),
     studentsLocked: Boolean(obj.studentsLocked),
     classLeadersLockedByClass,
+    hourlyAttendanceEnabled: Boolean(obj.hourlyAttendanceEnabled),
   };
 }
 

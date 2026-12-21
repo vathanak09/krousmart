@@ -48,6 +48,8 @@ export interface EditLocksConfig {
   studentsLocked: boolean;
   /** Per-class lock preventing class leaders/vice-leaders from editing (managed by Admin or Homeroom Teacher). */
   classLeadersLockedByClass: Record<string, boolean>;
+  /** Admin-only toggle: when false (default), attendance is recorded as Full Day (១ ថ្ងៃ) only. */
+  hourlyAttendanceEnabled?: boolean;
 }
 
 export interface SchoolSettings {

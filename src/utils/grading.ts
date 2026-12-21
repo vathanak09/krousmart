@@ -847,18 +847,17 @@ export function calculateAttendanceSummaries(
 
     for (const rec of filtered) {
       const st = rec.entries?.[stu.id]?.status || 'present';
-      if (st === 'present') present += 1;
-      else if (st === 'permission') permission += 1;
+      if (st === 'permission') permission += 1;
       else if (st === 'absent') absent += 1;
-      else if (st === 'late') late += 1;
+      else present += 1; // legacy 'late' counts as 'present'
     }
 
-    const totalSessions = present + permission + absent + late;
-    totalPresentAndLate += present + late;
+    const totalSessions = present + permission + absent;
+    totalPresentAndLate += present;
     totalAllSlots += totalSessions;
 
     const attendanceRate =
-      totalSessions > 0 ? round2(((present + late) / totalSessions) * 100) : 100;
+      totalSessions > 0 ? round2((present / totalSessions) * 100) : 100;
 
     return {
       student: stu,

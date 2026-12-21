@@ -2948,6 +2948,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
+            {/* Admin-only Attendance Mode Toggle: Full Day vs Hourly/Period */}
+            <div
+              className={`rounded-2xl border p-4 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+                curLocks.hourlyAttendanceEnabled
+                  ? 'border-indigo-200 bg-indigo-50/70'
+                  : 'border-slate-200 bg-white'
+              }`}
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className={`rounded-xl p-2.5 shrink-0 ${
+                    curLocks.hourlyAttendanceEnabled
+                      ? 'bg-indigo-100 text-indigo-700'
+                      : 'bg-emerald-100 text-emerald-700'
+                  }`}
+                >
+                  <CalendarDays className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    របៀបស្រង់វត្តមាន៖ គិតតាមម៉ោង / វេន (Admin កំណត់)
+                  </h3>
+                  <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                    {curLocks.hourlyAttendanceEnabled
+                      ? 'កំពុងបើក — គ្រូ និងប្រធានថ្នាក់អាចជ្រើសស្រង់វត្តមានតាមវេន (ព្រឹក/រសៀល) ឬតាមម៉ោងទី ១–៨ បាន។'
+                      : 'លំនាំដើម (គិត ១ ថ្ងៃ) — គ្រូ និងប្រធានថ្នាក់ស្រង់វត្តមានតែ ១ ដងក្នុង ១ ថ្ងៃ (ពេញមួយថ្ងៃ)។'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  updateLocks({
+                    ...curLocks,
+                    hourlyAttendanceEnabled: !curLocks.hourlyAttendanceEnabled,
+                  })
+                }
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold whitespace-nowrap shrink-0 transition ${
+                  curLocks.hourlyAttendanceEnabled
+                    ? 'bg-slate-900 text-white hover:bg-slate-800'
+                    : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                }`}
+              >
+                {curLocks.hourlyAttendanceEnabled ? 'បិទ (ប្រើតែ ១ ថ្ងៃ)' : 'បើកគិតតាមម៉ោង'}
+              </button>
+            </div>
+
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-100 pb-3">
                 <div className="min-w-0">

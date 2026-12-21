@@ -8,6 +8,7 @@ import {
   ClipboardList,
   Clock,
   Copy,
+  FileBarChart2,
   MessageSquare,
   Phone,
   Plus,
@@ -36,6 +37,7 @@ import {
   resolveTimetableRowForSlot,
 } from '../utils/constants';
 import { calculateAttendanceSummaries } from '../utils/grading';
+import { AttendanceReportPanel } from './AttendanceReportPanel';
 
 export interface AttendanceSlotTarget {
   classId?: string;
@@ -79,24 +81,36 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 }) => {
   const isManager = session.role === 'admin' || session.role === 'teacher';
   const canRecord = isManager || session.role === 'class_leader';
+  const hourlyEnabled = Boolean(db.settings.editLocks?.hourlyAttendanceEnabled);
 
-  const [subTab, setSubTab] = useState<'take' | 'history' | 'journal'>(canRecord ? 'take' : 'history');
+  const [subTab, setSubTab] = useState<'take' | 'report' | 'history' | 'journal'>(
+    canRecord ? 'take' : 'report'
+  );
   const todayIso = getLocalTodayIso();
   const [attDate, setAttDate] = useState<string>(initialTarget?.date || todayIso);
   const [attSession, setAttSession] = useState<'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ'>(
-    initialTarget?.session || 'ព្រឹក'
+    hourlyEnabled && initialTarget?.session ? initialTarget.session : 'ពេញមួយថ្ងៃ'
   );
-  const [periodSlot, setPeriodSlot] = useState<string>(initialTarget?.periodSlot || 'session');
+  const [periodSlot, setPeriodSlot] = useState<string>(
+    hourlyEnabled && initialTarget?.periodSlot ? initialTarget.periodSlot : 'session'
+  );
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>(
     initialTarget?.subjectId || activeClass.subjects[0]?.id || ''
   );
 
   useEffect(() => {
+    if (!hourlyEnabled) {
+      setAttSession('ពេញមួយថ្ងៃ');
+      setPeriodSlot('session');
+    }
+  }, [hourlyEnabled]);
+
+  useEffect(() => {
     if (!initialTarget) return;
     setSubTab('take');
     setAttDate(initialTarget.date);
-    setAttSession(initialTarget.session);
-    setPeriodSlot(initialTarget.periodSlot);
+    setAttSession(hourlyEnabled ? initialTarget.session : 'ពេញមួយថ្ងៃ');
+    setPeriodSlot(hourlyEnabled ? initialTarget.periodSlot : 'session');
     if (initialTarget.subjectId) {
       setSelectedSubjectId(initialTarget.subjectId);
     }
@@ -106,6 +120,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     initialTarget?.session,
     initialTarget?.periodSlot,
     initialTarget?.subjectId,
+    hourlyEnabled,
   ]);
   const [classNote, setClassNote] = useState<string>('');
   const [expandedNoteStudentId, setExpandedNoteStudentId] = useState<string | null>(null);
@@ -179,17 +194,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const resolvedEntries = useMemo(() => {
     const map: Record<string, AttendanceEntry> = {};
     classStudents.forEach((stu) => {
-      map[stu.id] =
+      const raw =
         draftEntries[stu.id] ||
         existingRecord?.entries?.[stu.id] || { status: 'present', note: '' };
+      map[stu.id] =
+        raw.status === 'late' ? { ...raw, status: 'present' } : raw;
     });
     return map;
   }, [classStudents, draftEntries, existingRecord]);
 
   const liveCounts = useMemo(() => {
-    const c = { present: 0, permission: 0, absent: 0, late: 0 };
+    const c = { present: 0, permission: 0, absent: 0 };
     classStudents.forEach((s) => {
-      c[resolvedEntries[s.id]?.status || 'present'] += 1;
+      const st = resolvedEntries[s.id]?.status || 'present';
+      if (st === 'permission') c.permission += 1;
+      else if (st === 'absent') c.absent += 1;
+      else c.present += 1;
     });
     return c;
   }, [classStudents, resolvedEntries]);
@@ -367,7 +387,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     [activeClass.subjects]
   );
 
-  const markedCount = liveCounts.permission + liveCounts.absent + liveCounts.late;
+  const markedCount = liveCounts.permission + liveCounts.absent;
 
   return (
     <div className="space-y-4">
@@ -393,6 +413,18 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           ចុះវត្តមាន ({classStudents.length})
         </button>
         )}
+
+        <button
+          onClick={() => setSubTab('report')}
+          className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold whitespace-nowrap transition ${
+            subTab === 'report'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'bg-white border border-slate-200 text-slate-600'
+          }`}
+        >
+          <FileBarChart2 className="h-4 w-4" />
+          របាយការណ៍ (ថ្ងៃ/សប្តាហ៍/ខែ)
+        </button>
 
         <button
           onClick={() => setSubTab('history')}
@@ -429,7 +461,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         <div className="space-y-3 pb-36 lg:pb-24">
           {/* Date / Session / Hourly Controls */}
           <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs space-y-3">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className={`grid gap-2 ${hourlyEnabled ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-1 sm:grid-cols-2'}`}>
               <div>
                 <label className="block text-[10px] font-bold text-slate-500 mb-1">កាលបរិច្ឆេទ</label>
                 <AppDatePicker
@@ -440,61 +472,73 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-1">វេនសិក្សា</label>
-                <AppSelect
-                  value={attSession}
-                  onChange={(v) => setAttSession(v as 'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ')}
-                  title="វេនសិក្សា"
-                  options={[
-                    { value: 'ព្រឹក', label: 'ព្រឹក' },
-                    { value: 'រសៀល', label: 'រសៀល' },
-                    { value: 'ពេញមួយថ្ងៃ', label: 'ពេញមួយថ្ងៃ' },
-                  ]}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-1">ពេល / ម៉ោងទី</label>
-                <AppSelect
-                  value={periodSlot}
-                  onChange={(val) => {
-                    setPeriodSlot(val);
-                    const matched = scheduledSlotsForDate.find((item) => item.row.slotId === val);
-                    if (matched) {
-                      setAttSession(matched.row.session);
-                      setSelectedSubjectId(matched.slot.subjectId);
-                    }
-                  }}
-                  title="ពេល / ម៉ោងទី"
-                  options={PERIOD_SLOTS.map((p) => ({
-                    value: p.id,
-                    label: p.short,
-                  }))}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
-                />
-              </div>
-
-              {periodSlot !== 'session' && (
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 mb-1">មុខវិជ្ជា</label>
-                  <AppSelect
-                    value={selectedSubjectId}
-                    onChange={setSelectedSubjectId}
-                    title="មុខវិជ្ជា"
-                    searchable={activeClass.subjects.length > 6}
-                    options={activeClass.subjects.map((sub) => ({
-                      value: sub.id,
-                      label: sub.name,
-                    }))}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
-                  />
+              {!hourlyEnabled ? (
+                <div className="flex flex-col justify-end">
+                  <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-800">
+                    <CalendarCheck className="h-4 w-4 shrink-0 text-emerald-600" />
+                    <span>ស្រង់វត្តមានគិត ១ ថ្ងៃ (ពេញមួយថ្ងៃ)</span>
+                  </div>
                 </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">វេនសិក្សា</label>
+                    <AppSelect
+                      value={attSession}
+                      onChange={(v) => setAttSession(v as 'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ')}
+                      title="វេនសិក្សា"
+                      options={[
+                        { value: 'ពេញមួយថ្ងៃ', label: 'ពេញមួយថ្ងៃ (១ ថ្ងៃ)' },
+                        { value: 'ព្រឹក', label: 'ព្រឹក' },
+                        { value: 'រសៀល', label: 'រសៀល' },
+                      ]}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">ពេល / ម៉ោងទី</label>
+                    <AppSelect
+                      value={periodSlot}
+                      onChange={(val) => {
+                        setPeriodSlot(val);
+                        const matched = scheduledSlotsForDate.find((item) => item.row.slotId === val);
+                        if (matched) {
+                          setAttSession(matched.row.session);
+                          setSelectedSubjectId(matched.slot.subjectId);
+                        }
+                      }}
+                      title="ពេល / ម៉ោងទី"
+                      options={PERIOD_SLOTS.map((p) => ({
+                        value: p.id,
+                        label: p.short,
+                      }))}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
+                    />
+                  </div>
+
+                  {periodSlot !== 'session' && (
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-500 mb-1">មុខវិជ្ជា</label>
+                      <AppSelect
+                        value={selectedSubjectId}
+                        onChange={setSelectedSubjectId}
+                        title="មុខវិជ្ជា"
+                        searchable={activeClass.subjects.length > 6}
+                        options={activeClass.subjects.map((sub) => ({
+                          value: sub.id,
+                          label: sub.name,
+                        }))}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
+                      />
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
-            {/* Scheduled Timetable Quick-Pick Strip Connected to Timetable */}
+            {/* Scheduled Timetable Quick-Pick Strip (only when Admin enables hourly attendance) */}
+            {hourlyEnabled && (
             <div className="pt-2 border-t border-slate-100 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-indigo-950">
@@ -599,6 +643,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 </p>
               )}
             </div>
+            )}
 
             {/* Fast Search + Quick Filter Chips for 45-60 Students */}
             <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-100">
@@ -630,7 +675,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     statusViewFilter === 'marked' ? 'bg-rose-600 text-white' : 'bg-rose-50 text-rose-700'
                   }`}
                 >
-                  អវត្តមាន/យឺត ({markedCount})
+                  អវត្តមាន ({markedCount})
                 </button>
                 <button
                   type="button"
@@ -661,8 +706,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       ? 'border-rose-300 bg-rose-50/40'
                       : entry.status === 'permission'
                       ? 'border-amber-300 bg-amber-50/40'
-                      : entry.status === 'late'
-                      ? 'border-indigo-300 bg-indigo-50/40'
                       : 'border-slate-200'
                   }`}
                 >
@@ -681,9 +724,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       </div>
                     </div>
 
-                    {/* 4 Large Thumb Toggle Buttons */}
-                    <div className="flex items-center gap-1 shrink-0">
-                      {(['present', 'permission', 'absent', 'late'] as AttendanceStatus[]).map(
+                    {/* 3 Large Thumb Toggle Buttons (Present / Permission / Absent) */}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {(['present', 'permission', 'absent'] as AttendanceStatus[]).map(
                         (st) => {
                           const active = entry.status === st;
                           const cfg = ATTENDANCE_STATUS_MAP[st];
@@ -693,7 +736,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                               type="button"
                               onClick={() => setStudentStatus(stu.id, st)}
                               title={cfg.label}
-                              className={`flex h-9 w-9 items-center justify-center rounded-xl text-xs font-extrabold transition active:scale-90 ${
+                              className={`flex h-9 w-10 items-center justify-center rounded-xl text-xs font-extrabold transition active:scale-90 ${
                                 active
                                   ? `${cfg.color} shadow-sm`
                                   : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
@@ -772,9 +815,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               <span className="rounded-lg bg-rose-50 px-1.5 sm:px-2 py-1 text-rose-700">
                 A {liveCounts.absent}
               </span>
-              <span className="rounded-lg bg-indigo-50 px-1.5 sm:px-2 py-1 text-indigo-700">
-                L {liveCounts.late}
-              </span>
             </div>
 
             {isManager ? (
@@ -798,6 +838,16 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </div>
       )}
 
+      {/* ==================== TAB: DAILY / WEEKLY / MONTHLY ATTENDANCE REPORT ==================== */}
+      {subTab === 'report' && (
+        <AttendanceReportPanel
+          db={db}
+          activeClass={activeClass}
+          records={classRecords}
+          isReadOnlyViewer={!isManager}
+        />
+      )}
+
       {/* ==================== TAB 2: HISTORY & APPROVAL ==================== */}
       {subTab === 'history' && (
         <div className="space-y-4">
@@ -811,7 +861,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 {pendingRecords.map((rec) => {
                   const absentCnt = Object.values(rec.entries).filter((e) => e.status === 'absent').length;
                   const permCnt = Object.values(rec.entries).filter((e) => e.status === 'permission').length;
-                  const lateCnt = Object.values(rec.entries).filter((e) => e.status === 'late').length;
                   return (
                     <div
                       key={rec.id}
@@ -836,7 +885,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       <div className="flex items-center gap-2 text-[11px] font-bold">
                         <span className="text-amber-700">ច្បាប់៖ {permCnt}</span>
                         <span className="text-rose-700">អត់ច្បាប់៖ {absentCnt}</span>
-                        <span className="text-indigo-700">យឺត៖ {lateCnt}</span>
                       </div>
                       {rec.classNote && (
                         <p className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600">
@@ -890,7 +938,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     <th className="py-2 px-1.5 text-center">មក</th>
                     <th className="py-2 px-1.5 text-center">P</th>
                     <th className="py-2 px-1.5 text-center">A</th>
-                    <th className="py-2 px-1.5 text-center">L</th>
                     <th className="py-2 px-2 text-right">អត្រា</th>
                   </tr>
                 </thead>
@@ -908,7 +955,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       <td className="py-1.5 px-1.5 text-center text-emerald-700 font-bold">{r.present}</td>
                       <td className="py-1.5 px-1.5 text-center text-amber-700 font-bold">{r.permission}</td>
                       <td className="py-1.5 px-1.5 text-center text-rose-700 font-bold">{r.absent}</td>
-                      <td className="py-1.5 px-1.5 text-center text-indigo-700 font-bold">{r.late}</td>
                       <td className="py-1.5 px-2 text-right font-extrabold">{r.attendanceRate}%</td>
                     </tr>
                   ))}

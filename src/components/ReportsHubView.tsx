@@ -62,8 +62,10 @@ import {
   OfficialSchoolHeader,
   OfficialSignatureFooter,
 } from './OfficialSchoolHeader';
+import { AttendanceReportPanel } from './AttendanceReportPanel';
 
 export type ReportSectionKey =
+  | 'attendance_report'
   | 'tracking_book'
   | 'sikkha_karik'
   | 'enrollment'
@@ -366,6 +368,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   };
 
   const reportItems: Array<{ key: ReportSectionKey; label: string; icon: React.ReactNode }> = [
+    { key: 'attendance_report', label: 'របាយការណ៍វត្តមាន', icon: <CalendarCheck className="h-4 w-4" /> },
     { key: 'tracking_book', label: 'សៀវភៅតាមដាន', icon: <BookOpen className="h-4 w-4" /> },
     { key: 'sikkha_karik', label: 'សិក្ខាគារិក', icon: <GraduationCap className="h-4 w-4" /> },
     { key: 'enrollment', label: 'ស្ថានភាពចូលរៀន', icon: <CalendarCheck className="h-4 w-4" /> },
@@ -487,6 +490,16 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           </button>
         ))}
       </div>
+
+      {/* ==================== 0. របាយការណ៍វត្តមាន (DAILY / WEEKLY / MONTHLY) ==================== */}
+      {activeReport === 'attendance_report' && (
+        <AttendanceReportPanel
+          db={db}
+          activeClass={activeClass}
+          records={classAttendance}
+          isReadOnlyViewer={isReadOnlyViewer}
+        />
+      )}
 
       {/* ==================== 1. សៀវភៅតាមដានការសិក្សា (STUDENT TRACKING BOOK) ==================== */}
       {activeReport === 'tracking_book' && (
@@ -1213,7 +1226,6 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                       <th className="p-1.5 border border-slate-300">មករៀន</th>
                       <th className="p-1.5 border border-slate-300">ច្បាប់ (P)</th>
                       <th className="p-1.5 border border-slate-300">អត់ច្បាប់ (A)</th>
-                      <th className="p-1.5 border border-slate-300">យឺត (L)</th>
                       <th className="p-1.5 border border-slate-300">អត្រា (%)</th>
                     </tr>
                   </thead>
@@ -1228,7 +1240,6 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                         <td className="p-1.5 border border-slate-200 text-center font-bold text-rose-700">
                           {r.absent}
                         </td>
-                        <td className="p-1.5 border border-slate-200 text-center">{r.late}</td>
                         <td className="p-1.5 border border-slate-200 text-center font-bold">
                           {r.attendanceRate}%
                         </td>

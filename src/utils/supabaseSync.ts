@@ -380,6 +380,20 @@ async function fetchYearRows(
   return await fetchAllPages(false);
 }
 
+function isSchemaColumnMismatchError(
+  error: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '').toLowerCase();
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('could not find the') ||
+    msg.includes('column') && msg.includes('does not exist')
+  );
+}
+
 async function upsertChunks(
   table: string,
   rows: Record<string, unknown>[],
@@ -390,22 +404,26 @@ async function upsertChunks(
   for (let i = 0; i < rows.length; i += chunkSize) {
     const chunk = rows.slice(i, i + chunkSize);
     const payload = yearId ? chunk.map((r) => ({ ...r, academic_year_id: yearId })) : chunk;
-    const { error } = await supabase
-      .from(table)
-      .upsert(payload, { onConflict: 'teacher_id,id' });
-    if (!error) continue;
-    if (yearId && isMissingYearColumnError(error)) {
-      const fallback = await supabase.from(table).upsert(chunk, { onConflict: 'teacher_id,id' });
+    const res = await runWithTransientRetry(() =>
+      supabase!.from(table).upsert(payload, { onConflict: 'teacher_id,id' })
+    );
+    if (!res.error) continue;
+    if (yearId && isMissingYearColumnError(res.error)) {
+      const fallback = await runWithTransientRetry(() =>
+        supabase!.from(table).upsert(chunk, { onConflict: 'teacher_id,id' })
+      );
       if (fallback.error) return fallback.error;
       continue;
     }
-    return error;
+    return res.error;
   }
   return null;
 }
 
 /**
- * Upserts rows with optional legacy schema fallbacks (tried in order only when a schema mismatch occurs).
+ * Upserts rows with optional legacy schema fallbacks.
+ * STRICTLY falls back ONLY on missing-column schema mismatch errors (42703 / PGRST204)
+ * so transient 5xx/network/RLS errors never silently strip photo_url or assignment columns.
  */
 async function upsertItemsWithFallbacks<T>(
   table: string,
@@ -415,10 +433,21 @@ async function upsertItemsWithFallbacks<T>(
 ): Promise<void> {
   if (!supabase || items.length === 0) return;
   let lastError: { message: string; code?: string } | null = null;
-  for (const mapper of mappers) {
+  for (let idx = 0; idx < mappers.length; idx++) {
+    const mapper = mappers[idx];
     const error = await upsertChunks(table, items.map(mapper), yearId);
     if (!error) return;
     lastError = error;
+    if (!isSchemaColumnMismatchError(error)) {
+      break;
+    }
+    if (idx < mappers.length - 1) {
+      console.warn(
+        `[supabaseSync] Schema mismatch on ${table} (attempt ${idx + 1}), trying legacy fallback:`,
+        error.code,
+        error.message
+      );
+    }
   }
   assertNoSupabaseError(lastError, table);
 }

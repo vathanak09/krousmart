@@ -16,6 +16,7 @@ import {
   FolderPlus,
   KeyRound,
   Link2,
+  Lock,
   Monitor,
   Plus,
   RefreshCw,
@@ -27,6 +28,7 @@ import {
   Star,
   Trash2,
   Type,
+  Unlock,
   Upload,
   UserCheck,
   UserCog,
@@ -40,6 +42,7 @@ import {
   AppTypographySettings,
   ClassAccessAccount,
   Classroom,
+  EditLocksConfig,
   FontTargetRole,
   GradingScaleType,
   HighSchoolTrack,
@@ -71,7 +74,7 @@ import {
   analyzeSchoolStudentExcelImport,
   downloadStudentExcelTemplate,
 } from '../utils/excelHelper';
-import { Calendar, Lock } from 'lucide-react';
+import { Calendar } from 'lucide-react';
 import { normalizeLoginPin } from '../utils/authMatch';
 import { StudentImportConflictModal } from './StudentImportConflictModal';
 import { AvatarCropModal } from './ui/AvatarCropModal';
@@ -116,6 +119,10 @@ interface SettingsViewProps {
   onOpenCloudModal?: () => void;
   onOpenYearModal?: () => void;
   isYearLocked?: boolean;
+  editLocks?: EditLocksConfig;
+  isTeacherEditLocked?: boolean;
+  onUpdateEditLocks?: (next: EditLocksConfig) => void;
+  onToggleClassLeaderEditLock?: (classId: string, locked: boolean) => Promise<void> | void;
   onOpenReports?: () => void;
   onOpenTimetable?: (classId?: string, teacherId?: string) => void;
   initialSubTabRequest?: SettingsSubTabRequest | null;
@@ -131,6 +138,7 @@ export type SettingSubTab =
   | 'classes'
   | 'subjects'
   | 'fonts'
+  | 'permissions'
   | 'school';
 
 export interface SettingsSubTabRequest {
@@ -164,6 +172,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenCloudModal,
   onOpenYearModal,
   isYearLocked = false,
+  editLocks,
+  isTeacherEditLocked = false,
+  onUpdateEditLocks,
+  onToggleClassLeaderEditLock,
   onOpenReports,
   onOpenTimetable,
   initialSubTabRequest,
@@ -191,7 +203,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   useEffect(() => {
     if (isAdmin && (subTab === 'my_classes' || subTab === 'account')) {
       setSubTab('teachers');
-    } else if (!isAdmin && (subTab === 'teachers' || subTab === 'classes' || subTab === 'school')) {
+    } else if (
+      !isAdmin &&
+      (subTab === 'teachers' || subTab === 'classes' || subTab === 'school' || subTab === 'permissions')
+    ) {
       setSubTab('my_classes');
     }
   }, [isAdmin, subTab]);
@@ -1114,18 +1129,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </button>
 
         {isAdmin && (
-          <button
-            type="button"
-            onClick={() => setSubTab('school')}
-            className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold whitespace-nowrap transition shrink-0 ${
-              subTab === 'school'
-                ? 'bg-slate-900 text-white shadow-sm'
-                : 'bg-white border border-slate-200 text-slate-600'
-            }`}
-          >
-            <Building2 className="h-4 w-4" />
-            សាលា & បម្រុងទុក
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => setSubTab('permissions')}
+              className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold whitespace-nowrap transition shrink-0 ${
+                subTab === 'permissions'
+                  ? 'bg-rose-700 text-white shadow-sm'
+                  : 'bg-white border border-slate-200 text-slate-600'
+              }`}
+            >
+              <Lock className="h-4 w-4" />
+              សិទ្ធិកែប្រែ
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('school')}
+              className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold whitespace-nowrap transition shrink-0 ${
+                subTab === 'school'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'bg-white border border-slate-200 text-slate-600'
+              }`}
+            >
+              <Building2 className="h-4 w-4" />
+              សាលា & បម្រុងទុក
+            </button>
+          </>
         )}
       </div>
 
@@ -1688,6 +1717,79 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* Per-class Leader Edit Lock Toggle (Admin or Homeroom Teacher when teachers are unlocked) */}
+          {(() => {
+            const isClassLocked = Boolean(editLocks?.classLeadersLockedByClass?.[activeClass.id]);
+            const canTeacherToggle =
+              !isAdmin &&
+              !isTeacherEditLocked &&
+              !isYearLocked &&
+              currentTeacher?.homeroomClassId === activeClass.id;
+            const canToggle = Boolean(onToggleClassLeaderEditLock && (isAdmin || canTeacherToggle));
+            return (
+              <div
+                className={`rounded-2xl border p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+                  isClassLocked
+                    ? 'border-rose-200 bg-rose-50/80'
+                    : 'border-emerald-200 bg-emerald-50/60'
+                }`}
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div
+                    className={`mt-0.5 rounded-xl p-2 shrink-0 ${
+                      isClassLocked ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'
+                    }`}
+                  >
+                    {isClassLocked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs sm:text-sm font-extrabold text-slate-900">
+                      សិទ្ធិកែប្រែរបស់ប្រធាន/អនុប្រធានថ្នាក់ ({activeClass.name})
+                    </p>
+                    <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      {isClassLocked
+                        ? 'បានបិទបណ្ដោះអាសន្ន — ប្រធានថ្នាក់អាចមើល និង Print បាន ប៉ុន្តែមិនអាចកែវត្តមាន ឬប្លង់តុ/កាលវិភាគបានទេ។'
+                        : 'កំពុងបើក — ប្រធាន/អនុប្រធានថ្នាក់អាចចុះវត្តមាន កត់ត្រាប្រចាំថ្ងៃ និងកែប្លង់តុ/កាលវិភាគបាន។'}
+                      {!isAdmin && isTeacherEditLocked && (
+                        <span className="block font-bold text-rose-700 mt-0.5">
+                          (Admin បានបិទការកែប្រែរបស់គ្រូបង្រៀន — មិនអាចប្ដូរកុងតាក់នេះបានទេ)
+                        </span>
+                      )}
+                      {!isAdmin && !isTeacherEditLocked && currentTeacher?.homeroomClassId !== activeClass.id && (
+                        <span className="block font-semibold text-amber-800 mt-0.5">
+                          (មានតែគ្រូបន្ទុកថ្នាក់ {activeClass.name} ឬ Admin ប៉ុណ្ណោះដែលអាចបិទ/បើកបាន)
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={!canToggle}
+                  onClick={() => {
+                    if (!canToggle || !onToggleClassLeaderEditLock) return;
+                    void onToggleClassLeaderEditLock(activeClass.id, !isClassLocked);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold whitespace-nowrap transition shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
+                    isClassLocked
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
+                      : 'bg-rose-600 text-white hover:bg-rose-700 shadow-xs'
+                  }`}
+                >
+                  {isClassLocked ? (
+                    <>
+                      <Unlock className="h-3.5 w-3.5" /> បើកការកែប្រែ
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-3.5 w-3.5" /> បិទការកែប្រែ
+                    </>
+                  )}
+                </button>
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
             {LEADER_POSITIONS.map((pos, idx) => {
@@ -2693,6 +2795,251 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* ==================== ADMIN TAB: SCHOOL SETTINGS & BACKUP ==================== */}
+      {/* ==================== TAB: EDIT LOCK PERMISSIONS (ADMIN ONLY) ==================== */}
+      {subTab === 'permissions' && isAdmin && (() => {
+        const curLocks: EditLocksConfig = editLocks || {
+          teachersLocked: false,
+          studentsLocked: false,
+          classLeadersLockedByClass: {},
+        };
+        const lockedLeadersCount = db.classes.filter((c) =>
+          Boolean(curLocks.classLeadersLockedByClass?.[c.id])
+        ).length;
+
+        const updateLocks = (next: EditLocksConfig) => {
+          onUpdateEditLocks?.(next);
+          triggerToast('បានរក្សាទុកការកំណត់សិទ្ធិកែប្រែ!');
+        };
+
+        const setAllLeadersLocked = (locked: boolean) => {
+          const nextMap: Record<string, boolean> = {};
+          if (locked) {
+            db.classes.forEach((c) => {
+              nextMap[c.id] = true;
+            });
+          }
+          updateLocks({ ...curLocks, classLeadersLockedByClass: nextMap });
+        };
+
+        return (
+          <div className="space-y-4">
+            <div className="rounded-2xl bg-gradient-to-br from-rose-700 via-rose-800 to-slate-900 p-4 sm:p-5 text-white shadow-md space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-200">
+                <Lock className="h-3 w-3" /> Admin • Sync ឆ្លងគ្រប់ឧបករណ៍
+              </div>
+              <h2 className="text-sm sm:text-base font-extrabold">
+                គ្រប់គ្រងសិទ្ធិបិទ/បើកការកែប្រែ (Read-Only Controls)
+              </h2>
+              <p className="text-xs text-rose-100 leading-relaxed">
+                ពេលបិទការកែប្រែ អ្នកប្រើនៅតែអាច <strong>មើល និង Print</strong> បានធម្មតា ប៉ុន្តែ{' '}
+                <strong>មិនអាច Save/Edit/Delete</strong> បានទាំងនៅលើ App និងនៅលើ Server API។
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <div
+                className={`rounded-2xl border p-4 shadow-xs flex flex-col justify-between gap-3 ${
+                  curLocks.teachersLocked
+                    ? 'border-rose-200 bg-rose-50/70'
+                    : 'border-slate-200 bg-white'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`rounded-xl p-2.5 shrink-0 ${
+                      curLocks.teachersLocked
+                        ? 'bg-rose-100 text-rose-700'
+                        : 'bg-indigo-100 text-indigo-700'
+                    }`}
+                  >
+                    {curLocks.teachersLocked ? (
+                      <Lock className="h-5 w-5" />
+                    ) : (
+                      <Unlock className="h-5 w-5" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      គ្រូបង្រៀនទាំងអស់ ({db.teachers.length})
+                    </h3>
+                    <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      {curLocks.teachersLocked
+                        ? 'បានបិទការកែប្រែ — គ្រូអាចមើល/Print ប៉ុណ្ណោះ (រួមទាំងមិនអាចបិទ/បើកសិទ្ធិប្រធានថ្នាក់បានទេ)'
+                        : 'កំពុងបើក — គ្រូបង្រៀនអាចកែវត្តមាន មេរៀន សិស្ស និងគ្រូបន្ទុកអាចបិទ/បើកប្រធានថ្នាក់ខ្លួនបាន'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateLocks({ ...curLocks, teachersLocked: !curLocks.teachersLocked })
+                  }
+                  className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold transition ${
+                    curLocks.teachersLocked
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'bg-rose-600 text-white hover:bg-rose-700'
+                  }`}
+                >
+                  {curLocks.teachersLocked ? (
+                    <>
+                      <Unlock className="h-4 w-4" /> បើកការកែប្រែគ្រូបង្រៀន
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-4 w-4" /> បិទការកែប្រែគ្រូបង្រៀន
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div
+                className={`rounded-2xl border p-4 shadow-xs flex flex-col justify-between gap-3 ${
+                  curLocks.studentsLocked
+                    ? 'border-rose-200 bg-rose-50/70'
+                    : 'border-slate-200 bg-white'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`rounded-xl p-2.5 shrink-0 ${
+                      curLocks.studentsLocked
+                        ? 'bg-rose-100 text-rose-700'
+                        : 'bg-emerald-100 text-emerald-700'
+                    }`}
+                  >
+                    {curLocks.studentsLocked ? (
+                      <Lock className="h-5 w-5" />
+                    ) : (
+                      <Unlock className="h-5 w-5" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      សិស្សទាំងអស់ (រួម)
+                    </h3>
+                    <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      {curLocks.studentsLocked
+                        ? 'បានបិទការកែប្រែ — សិស្សអាចមើលព័ត៌មានផ្ទាល់ខ្លួន និងលទ្ធផល ប៉ុន្តែមិនអាចកែប្រែបានទេ'
+                        : 'កំពុងបើក — សិស្សអាចចូលបំពេញ/កែព័ត៌មានផ្ទាល់ខ្លួន និងរូបថតបាន'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateLocks({ ...curLocks, studentsLocked: !curLocks.studentsLocked })
+                  }
+                  className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold transition ${
+                    curLocks.studentsLocked
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'bg-rose-600 text-white hover:bg-rose-700'
+                  }`}
+                >
+                  {curLocks.studentsLocked ? (
+                    <>
+                      <Unlock className="h-4 w-4" /> បើកការកែប្រែសិស្ស
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-4 w-4" /> បិទការកែប្រែសិស្ស (រួម)
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    ប្រធាន / អនុប្រធានថ្នាក់ (តាមថ្នាក់)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    បានបិទ {lockedLeadersCount} / {db.classes.length} ថ្នាក់ • គ្រូបន្ទុកថ្នាក់ក៏អាចបិទ/បើកថ្នាក់ខ្លួនបាននៅផ្ទាំង «ប្រធាន/អនុ»
+                  </p>
+                </div>
+                {db.classes.length > 0 && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setAllLeadersLocked(true)}
+                      className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-extrabold text-rose-700 hover:bg-rose-100 whitespace-nowrap"
+                    >
+                      បិទទាំងអស់
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAllLeadersLocked(false)}
+                      className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-extrabold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap"
+                    >
+                      បើកទាំងអស់
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {db.classes.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-6">
+                  មិនទាន់មានថ្នាក់រៀនទេ។
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {db.classes.map((cls) => {
+                    const clsLocked = Boolean(curLocks.classLeadersLockedByClass?.[cls.id]);
+                    return (
+                      <div
+                        key={cls.id}
+                        className={`flex items-center justify-between gap-2 rounded-xl border p-3 transition min-w-0 ${
+                          clsLocked
+                            ? 'border-rose-200 bg-rose-50/70'
+                            : 'border-slate-200 bg-slate-50/50'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold text-slate-900 truncate">
+                            {cls.name}
+                          </p>
+                          <p className="text-[10px] text-slate-500 truncate">
+                            {cls.homeroomTeacher || 'មិនទាន់មានគ្រូបន្ទុក'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextMap = { ...curLocks.classLeadersLockedByClass };
+                            if (clsLocked) {
+                              delete nextMap[cls.id];
+                            } else {
+                              nextMap[cls.id] = true;
+                            }
+                            updateLocks({ ...curLocks, classLeadersLockedByClass: nextMap });
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[10.5px] font-extrabold whitespace-nowrap shrink-0 transition ${
+                            clsLocked
+                              ? 'bg-rose-600 text-white hover:bg-rose-700'
+                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                          }`}
+                        >
+                          {clsLocked ? (
+                            <>
+                              <Lock className="h-3 w-3" /> បានបិទ
+                            </>
+                          ) : (
+                            <>
+                              <Unlock className="h-3 w-3" /> បើក
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {subTab === 'school' && isAdmin && (
         <div className="space-y-4">
           {onOpenYearModal && (

@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase';
 import { normalizeAcademicYearId, toKhmerYearDigits } from './academicYear';
 import { sanitizeStoredPhotoUrl } from './constants';
+import { extractEditLocksFromProfileJson } from './editLocks';
 import { normalizeAppTypography } from './khmerFonts';
 import {
   extractNavMenuFromProfileJson,
@@ -743,7 +744,8 @@ function buildProfileCore(db: AppDatabase, yearId: string) {
     active_academic_year_id: yearId,
     typography_settings: serializeProfileTypographyJson(
       db.settings.typography,
-      db.settings.navMenu
+      db.settings.navMenu,
+      db.settings.editLocks
     ),
   };
 }
@@ -1311,6 +1313,7 @@ async function fetchSingleTableSlice(
             data.typography_settings as AppDatabase['settings']['typography']
           ),
           navMenu: extractNavMenuFromProfileJson(data.typography_settings) ?? nextDb.settings.navMenu,
+          editLocks: extractEditLocksFromProfileJson(data.typography_settings) ?? nextDb.settings.editLocks,
         },
       };
     }
@@ -1554,6 +1557,7 @@ export async function applyCloudRealtimeEvents(
           newRow.typography_settings as AppDatabase['settings']['typography']
         ),
         navMenu: extractNavMenuFromProfileJson(newRow.typography_settings) ?? nextDb.settings.navMenu,
+        editLocks: extractEditLocksFromProfileJson(newRow.typography_settings) ?? nextDb.settings.editLocks,
       };
       const candidateProfileSig = stableStringify(
         buildProfileCore({ ...nextDb, settings: nextSettings }, yearId)
@@ -1985,6 +1989,7 @@ export async function fetchCloudDatabase(
         prof?.typography_settings as AppDatabase['settings']['typography']
       ),
       navMenu: extractNavMenuFromProfileJson(prof?.typography_settings),
+      editLocks: extractEditLocksFromProfileJson(prof?.typography_settings),
     },
     activeClassId: candidateActiveClass,
     teachers,

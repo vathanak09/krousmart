@@ -36,6 +36,7 @@ import {
   ClassDailyLog,
   Classroom,
   ClassScoreSheet,
+  EditLocksConfig,
   HomeroomNarrativeReport,
   LeaderPosition,
   NavMenuConfig,
@@ -81,7 +82,9 @@ import {
   seedStaffSyncBaseline,
   StaffApiError,
   syncStaffDatabaseToCloud,
+  toggleStaffClassLeaderEditLock,
 } from './utils/staffClient';
+import { getRoleEditLockStatus, normalizeEditLocksConfig } from './utils/editLocks';
 import {
   createEmptyDatabase,
   normalizeDatabase,
@@ -983,9 +986,25 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       return;
     }
 
-    // Guests are strictly read-only — never push writes or queue pending sync
+    // Guests and role-locked accounts are strictly read-only — never push writes or queue pending sync
     if (isStaffMode && staffSession?.role === 'guest') {
       return;
+    }
+    if (isStaffMode && staffSession) {
+      const lockCheck = getRoleEditLockStatus(
+        {
+          role: staffSession.role,
+          accountId: staffSession.accountId,
+          displayName: staffSession.displayName,
+          assignedClassIds: staffSession.assignedClassIds,
+          impersonatingFromAdmin: false,
+        },
+        db.settings.editLocks,
+        db.activeClassId
+      );
+      if (lockCheck.locked) {
+        return;
+      }
     }
 
     if (!hasNonUiDatabaseChange(lastCloudBasisRef.current, db)) {
@@ -1208,8 +1227,21 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     [db?.academicYears, db?.activeAcademicYearId]
   );
   const isYearLocked = Boolean(activeYearPack?.locked);
+  const roleEditLockStatus = useMemo(
+    () => getRoleEditLockStatus(session, db?.settings.editLocks, db?.activeClassId),
+    [session, db?.settings.editLocks, db?.activeClassId]
+  );
+  const isRoleEditLocked = roleEditLockStatus.locked;
 
   const guardEditableYear = useCallback(() => {
+    if (roleEditLockStatus.locked) {
+      const msg = roleEditLockStatus.reason;
+      setYearGuardToast(msg);
+      window.setTimeout(() => {
+        setYearGuardToast((prev) => (prev === msg ? null : prev));
+      }, 4000);
+      return false;
+    }
     if (!activeYearPack?.locked) return true;
     const msg = `ឆ្នាំសិក្សា ${activeYearPack.label} ត្រូវបានចាក់សោ Read-Only (មើល និង Print តែប៉ុណ្ណោះ) — Admin អាចដោះសោដើម្បីកែ!`;
     setYearGuardToast(msg);
@@ -1217,7 +1249,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       setYearGuardToast((prev) => (prev === msg ? null : prev));
     }, 4000);
     return false;
-  }, [activeYearPack]);
+  }, [activeYearPack, roleEditLockStatus]);
 
   const syncSessionAfterYearChange = useCallback((nextDb: AppDatabase) => {
     setSession((prev) => {
@@ -1537,6 +1569,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             settings: {
               ...settings,
               navMenu: settings.navMenu ?? prev.settings.navMenu,
+              editLocks: settings.editLocks ?? prev.settings.editLocks,
             },
             academicYears: (prev.academicYears || []).map((y) =>
               y.id === prev.activeAcademicYearId && settings.academicYear?.trim()
@@ -1561,6 +1594,110 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           }
         : prev
     );
+  };
+
+  const handleUpdateEditLocks = (nextEditLocks: EditLocksConfig) => {
+    if (!isPureAdmin) return;
+    const normalized = normalizeEditLocksConfig(nextEditLocks);
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              editLocks: normalized,
+            },
+          }
+        : prev
+    );
+  };
+
+  const handleToggleClassLeaderEditLock = async (classId: string, locked: boolean) => {
+    if (!classId || !db) return;
+    const curLocks = normalizeEditLocksConfig(db.settings.editLocks);
+
+    if (isPureAdmin) {
+      const nextMap = { ...curLocks.classLeadersLockedByClass };
+      if (locked) {
+        nextMap[classId] = true;
+      } else {
+        delete nextMap[classId];
+      }
+      handleUpdateEditLocks({ ...curLocks, classLeadersLockedByClass: nextMap });
+      return;
+    }
+
+    if (session.role === 'teacher' && !curLocks.teachersLocked && !isYearLocked) {
+      const teacher = db.teachers.find((t) => t.id === session.accountId);
+      if (teacher?.homeroomClassId !== classId) {
+        setYearGuardToast('គ្រូបង្រៀនអាចបិទ/បើកសិទ្ធិប្រធានថ្នាក់បានតែថ្នាក់ខ្លួនទទួលបន្ទុកប៉ុណ្ណោះ។');
+        window.setTimeout(() => setYearGuardToast(null), 4000);
+        return;
+      }
+
+      if (isStaffMode && staffSession) {
+        try {
+          setCloudSyncing(true);
+          const res = await toggleStaffClassLeaderEditLock(classId, locked);
+          const nextLocks = res.editLocks
+            ? normalizeEditLocksConfig(res.editLocks)
+            : (() => {
+                const nextMap = { ...curLocks.classLeadersLockedByClass };
+                if (locked) nextMap[classId] = true;
+                else delete nextMap[classId];
+                return { ...curLocks, classLeadersLockedByClass: nextMap };
+              })();
+          setDb((prev) => {
+            if (!prev) return prev;
+            const updated: AppDatabase = {
+              ...prev,
+              settings: { ...prev.settings, editLocks: nextLocks },
+            };
+            // Mark as already synced so teacher auto-push doesn't resend unchanged tables
+            lastHydratedRef.current = updated;
+            lastCloudBasisRef.current = updated;
+            return updated;
+          });
+          if (res.cloudUpdatedAt && cloudKey) {
+            const existingMeta = readCloudCacheMeta(cloudKey, db.activeAcademicYearId);
+            writeCloudCacheMeta(cloudKey, db.activeAcademicYearId, {
+              cloudUpdatedAt: res.cloudUpdatedAt,
+              loadedTables: existingMeta?.loadedTables || [],
+              verifiedAt: Date.now(),
+            });
+          }
+          setYearGuardToast(
+            locked
+              ? 'បានបិទការកែប្រែរបស់ប្រធានថ្នាក់រួចរាល់!'
+              : 'បានបើកការកែប្រែរបស់ប្រធានថ្នាក់វិញរួចរាល់!'
+          );
+          window.setTimeout(() => setYearGuardToast(null), 3200);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setYearGuardToast(msg);
+          window.setTimeout(() => setYearGuardToast(null), 4000);
+        } finally {
+          setCloudSyncing(false);
+        }
+        return;
+      }
+
+      // Admin impersonating a teacher inside owner session
+      const nextMap = { ...curLocks.classLeadersLockedByClass };
+      if (locked) nextMap[classId] = true;
+      else delete nextMap[classId];
+      setDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              settings: {
+                ...prev.settings,
+                editLocks: { ...curLocks, classLeadersLockedByClass: nextMap },
+              },
+            }
+          : prev
+      );
+    }
   };
 
   const applyTeacherClassRole = (
@@ -1949,6 +2086,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleSaveTeacherAccount = (teacher: TeacherAccount) => {
+    if (isRoleEditLocked) {
+      guardEditableYear();
+      return;
+    }
     const prevPhoto = db?.teachers.find((t) => t.id === teacher.id)?.photoUrl?.trim() || '';
     const nextPhoto = (teacher.photoUrl || '').trim();
     if (session.role === 'admin' && prevPhoto && prevPhoto !== nextPhoto) {
@@ -1989,6 +2130,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleDeleteTeacherAccount = (teacherId: string) => {
+    if (isRoleEditLocked) {
+      guardEditableYear();
+      return;
+    }
     const cur = dbRef.current;
     if (cloudKey && cur) {
       enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
@@ -2533,6 +2678,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       : { label: 'គ្រូបង្រៀន', cls: 'bg-indigo-100 text-indigo-900 border-indigo-300', icon: <ShieldCheck className="h-3.5 w-3.5" /> };
 
   const handleUpdateOwnStudent = async (updated: Student): Promise<boolean> => {
+    if (!guardEditableYear()) return false;
     const curDb = dbRef.current || db;
     if (!curDb) return false;
     const nextDb: AppDatabase = {
@@ -2809,6 +2955,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 <ArrowLeft className="h-3.5 w-3.5" />{' '}
                 {session.impersonatedBy?.role === 'teacher' ? 'ត្រឡប់គ្រូ' : 'ត្រឡប់ Admin'}
               </button>
+            </div>
+          )}
+
+          {isRoleEditLocked && (
+            <div className="flex items-center gap-2 border-b border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-900 shadow-xs">
+              <Lock className="h-4 w-4 text-rose-600 shrink-0" />
+              <span className="truncate font-bold">{roleEditLockStatus.reason}</span>
             </div>
           )}
 
@@ -3321,6 +3474,14 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   saveStatus={saveStatus}
                   cloudSyncError={cloudSyncError}
                   onUpdateOwnStudent={session.role === 'student' ? handleUpdateOwnStudent : undefined}
+                  editLocked={isYearLocked || isRoleEditLocked}
+                  editLockedReason={
+                    isRoleEditLocked
+                      ? roleEditLockStatus.reason
+                      : isYearLocked && activeYearPack
+                      ? `ឆ្នាំសិក្សា ${activeYearPack.label} ត្រូវបានចាក់សោ Read-Only`
+                      : ''
+                  }
                   onOpenSeatingChart={() => navigateToTab('seating')}
                   onSaveStudent={handleSaveStudent}
                   onBulkAddStudents={handleBulkAddStudents}
@@ -3444,6 +3605,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                       if (!isStaffMode) setYearModalOpen(true);
                     }}
                     isYearLocked={isYearLocked}
+                    editLocks={normalizeEditLocksConfig(db.settings.editLocks)}
+                    isTeacherEditLocked={Boolean(db.settings.editLocks?.teachersLocked)}
+                    onUpdateEditLocks={handleUpdateEditLocks}
+                    onToggleClassLeaderEditLock={handleToggleClassLeaderEditLock}
                     onOpenReports={() => navigateToTab('reports')}
                     onOpenTimetable={handleOpenTimetable}
                     initialSubTabRequest={settingsSubTabRequest}

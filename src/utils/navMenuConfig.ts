@@ -1,4 +1,5 @@
-import { ActiveTab, AppTypographySettings, NavMenuConfig } from '../types';
+import { ActiveTab, AppTypographySettings, EditLocksConfig, NavMenuConfig } from '../types';
+import { normalizeEditLocksConfig } from './editLocks';
 import { normalizeAppTypography } from './khmerFonts';
 
 export const DEFAULT_NAV_ORDER: ActiveTab[] = [
@@ -71,22 +72,24 @@ export function getDefaultNavMenuConfig(): NavMenuConfig {
 }
 
 /**
- * Embeds `navMenu` inside the existing `teacher_profiles.typography_settings` JSONB column
- * so Admin menu order/visibility syncs across all devices & roles with zero SQL migration
+ * Embeds `navMenu` and `editLocks` inside the existing `teacher_profiles.typography_settings` JSONB column
+ * so Admin/Teacher settings sync across all devices & roles with zero SQL migration
  * and zero extra Supabase egress.
  */
 export function serializeProfileTypographyJson(
   typography?: AppTypographySettings | null,
-  navMenu?: NavMenuConfig | null
+  navMenu?: NavMenuConfig | null,
+  editLocks?: EditLocksConfig | null
 ): Record<string, unknown> {
   const baseTypo = normalizeAppTypography(typography);
-  if (!navMenu) {
-    return { ...baseTypo };
+  const payload: Record<string, unknown> = { ...baseTypo };
+  if (navMenu) {
+    payload.navMenu = normalizeNavMenuConfig(navMenu);
   }
-  return {
-    ...baseTypo,
-    navMenu: normalizeNavMenuConfig(navMenu),
-  };
+  if (editLocks) {
+    payload.editLocks = normalizeEditLocksConfig(editLocks);
+  }
+  return payload;
 }
 
 export function extractNavMenuFromProfileJson(raw: unknown): NavMenuConfig | undefined {

@@ -93,6 +93,8 @@ interface StudentsViewProps {
   saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
   cloudSyncError?: string | null;
   onUpdateOwnStudent?: (updated: Student) => Promise<boolean> | void;
+  editLocked?: boolean;
+  editLockedReason?: string;
   onOpenSeatingChart?: () => void;
   onSaveStudent: (student: Student) => void;
   onBulkAddStudents: (students: Student[]) => void;
@@ -124,6 +126,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   saveStatus = 'saved',
   cloudSyncError = null,
   onUpdateOwnStudent,
+  editLocked = false,
+  editLockedReason = '',
   onOpenSeatingChart,
   onSaveStudent,
   onBulkAddStudents,
@@ -980,6 +984,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           onUpdateOwnStudent={onUpdateOwnStudent}
           onSignOut={async () => {}}
           embeddedProfileOnly
+          editLocked={editLocked}
+          editLockedReason={editLockedReason}
         />
       )}
 

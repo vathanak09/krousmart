@@ -900,6 +900,36 @@ interface StaffWriteBody {
   deletes?: Record<string, string[]>;
   selfTeacher?: Record<string, unknown>;
   selfStudent?: Record<string, unknown>;
+  classLeaderEditLock?: { classId: string; locked: boolean };
+}
+
+interface ParsedEditLocks {
+  teachersLocked: boolean;
+  studentsLocked: boolean;
+  classLeadersLockedByClass: Record<string, boolean>;
+}
+
+function parseProfileEditLocks(rawTypo: unknown): ParsedEditLocks {
+  const empty: ParsedEditLocks = {
+    teachersLocked: false,
+    studentsLocked: false,
+    classLeadersLockedByClass: {},
+  };
+  if (!rawTypo || typeof rawTypo !== 'object') return empty;
+  const rawLocks = (rawTypo as Record<string, unknown>).editLocks;
+  if (!rawLocks || typeof rawLocks !== 'object') return empty;
+  const obj = rawLocks as Record<string, unknown>;
+  const map: Record<string, boolean> = {};
+  if (obj.classLeadersLockedByClass && typeof obj.classLeadersLockedByClass === 'object' && !Array.isArray(obj.classLeadersLockedByClass)) {
+    for (const [k, v] of Object.entries(obj.classLeadersLockedByClass as Record<string, unknown>)) {
+      if (k && Boolean(v)) map[k] = true;
+    }
+  }
+  return {
+    teachersLocked: Boolean(obj.teachersLocked),
+    studentsLocked: Boolean(obj.studentsLocked),
+    classLeadersLockedByClass: map,
+  };
 }
 
 const ALLOWED_SELF_TEACHER_FIELDS = [
@@ -1004,6 +1034,87 @@ export async function POST(request: Request): Promise<Response> {
     // 0. Block ALL writes for guest (strictly read-only)
     if (ctx.payload.role === 'guest') {
       return jsonError('គណនីភ្ញៀវអាចចូលមើលបានតែប៉ុណ្ណោះ (Read-Only)។', 403);
+    }
+
+    // 0a. Enforce Admin/Teacher Edit Locks server-side (read from teacher_profiles.typography_settings)
+    const { data: lockProf } = await ctx.supabase
+      .from('teacher_profiles')
+      .select('typography_settings')
+      .eq('teacher_id', ownerId)
+      .maybeSingle();
+    const rawTypo =
+      lockProf && typeof (lockProf as Record<string, unknown>).typography_settings === 'object' && (lockProf as Record<string, unknown>).typography_settings !== null
+        ? ((lockProf as Record<string, unknown>).typography_settings as Record<string, unknown>)
+        : {};
+    const editLocks = parseProfileEditLocks(rawTypo);
+
+    if (ctx.payload.role === 'teacher' && editLocks.teachersLocked) {
+      return jsonError(
+        'Admin បានបិទការកែប្រែសម្រាប់គ្រូបង្រៀនបណ្ដោះអាសន្ន (មើល និង Print បានប៉ុណ្ណោះ)។',
+        403
+      );
+    }
+    if (ctx.payload.role === 'student' && editLocks.studentsLocked) {
+      return jsonError(
+        'Admin បានបិទការកែប្រែព័ត៌មានសិស្សបណ្ដោះអាសន្ន (មើលបានប៉ុណ្ណោះ)។',
+        403
+      );
+    }
+    if (ctx.payload.role === 'class_leader') {
+      const onlyClassId = Array.from(ctx.allowedClassIds)[0] || '';
+      if (onlyClassId && editLocks.classLeadersLockedByClass[onlyClassId]) {
+        return jsonError(
+          'ការកែប្រែសម្រាប់ប្រធាន/អនុប្រធានថ្នាក់នេះត្រូវបានបិទបណ្ដោះអាសន្ន (មើលបានប៉ុណ្ណោះ)។',
+          403
+        );
+      }
+    }
+
+    // 0a-2. Scoped action: Homeroom Teacher toggles Class Leader edit lock for their own homeroom class
+    if (body.classLeaderEditLock && typeof body.classLeaderEditLock === 'object') {
+      if (ctx.payload.role !== 'teacher') {
+        return jsonError('មានតែគ្រូបន្ទុកថ្នាក់ ឬ Admin ប៉ុណ្ណោះដែលអាចបិទ/បើកសិទ្ធិប្រធានថ្នាក់បាន។', 403);
+      }
+      const targetClassId = String(body.classLeaderEditLock.classId || '').trim();
+      const locked = Boolean(body.classLeaderEditLock.locked);
+      if (!targetClassId || !ctx.homeroomClassId || targetClassId !== ctx.homeroomClassId) {
+        return jsonError('គ្រូបង្រៀនអាចបិទ/បើកសិទ្ធិប្រធានថ្នាក់បានតែថ្នាក់ខ្លួនទទួលបន្ទុកប៉ុណ្ណោះ។', 403);
+      }
+      const nextMap = { ...editLocks.classLeadersLockedByClass };
+      if (locked) {
+        nextMap[targetClassId] = true;
+      } else {
+        delete nextMap[targetClassId];
+      }
+      const nextEditLocks: ParsedEditLocks = {
+        teachersLocked: editLocks.teachersLocked,
+        studentsLocked: editLocks.studentsLocked,
+        classLeadersLockedByClass: nextMap,
+      };
+      const nextTypo = {
+        ...rawTypo,
+        editLocks: nextEditLocks,
+      };
+      const { error: lockUpdateErr } = await ctx.supabase
+        .from('teacher_profiles')
+        .update({
+          typography_settings: nextTypo,
+          updated_at: nowIso,
+        })
+        .eq('teacher_id', ownerId);
+      if (lockUpdateErr) {
+        throw new Error(`teacher_profiles: ${lockUpdateErr.message}`);
+      }
+      return Response.json(
+        {
+          ok: true,
+          wroteAnything: true,
+          cloudUpdatedAt: nowIso,
+          activeAcademicYearId: yearId,
+          editLocks: nextEditLocks,
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      );
     }
 
     // 0b. Student self-profile update only (cannot write/delete any tables)

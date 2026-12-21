@@ -17,6 +17,7 @@ import {
   TeachingLog,
 } from '../types';
 import { normalizeAcademicYearId, toKhmerYearDigits } from './academicYear';
+import { extractEditLocksFromProfileJson } from './editLocks';
 import { normalizeAppTypography } from './khmerFonts';
 import { extractNavMenuFromProfileJson } from './navMenuConfig';
 import {
@@ -439,6 +440,7 @@ export async function fetchStaffDatabase(
         prof?.typography_settings as AppDatabase['settings']['typography']
       ),
       navMenu: extractNavMenuFromProfileJson(prof?.typography_settings),
+      editLocks: extractEditLocksFromProfileJson(prof?.typography_settings),
     },
     activeClassId: preferredClass,
     teachers,
@@ -913,5 +915,37 @@ export async function syncStaffDatabaseToCloud(
     wroteAnything,
     cloudUpdatedAt,
     loadedTables: Array.from(loadedSet),
+  };
+}
+
+/**
+ * Allows a Homeroom Teacher (when Admin has not locked teachers globally) to toggle
+ * editing access for their own homeroom class's Class Leaders.
+ */
+export async function toggleStaffClassLeaderEditLock(
+  classId: string,
+  locked: boolean
+): Promise<{ cloudUpdatedAt: string; editLocks?: unknown }> {
+  const res = await fetch('/api/staff/data', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      classLeaderEditLock: { classId, locked },
+    }),
+  });
+  const payload = await parseJsonSafe(res);
+  if (res.status === 401) {
+    throw new StaffApiError('សម័យចូលគណនីបានផុតកំណត់ ឬ PIN ត្រូវបានប្តូរ។ សូមចូលម្ដងទៀត។', 401);
+  }
+  if (!res.ok || !payload?.ok) {
+    throw new StaffApiError(
+      String(payload?.error || 'មិនអាចកែសិទ្ធិប្រធានថ្នាក់បានទេ។'),
+      res.status || 500
+    );
+  }
+  return {
+    cloudUpdatedAt: String(payload.cloudUpdatedAt || ''),
+    editLocks: payload.editLocks,
   };
 }

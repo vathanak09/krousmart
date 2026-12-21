@@ -43,6 +43,9 @@ interface StudentPortalViewProps {
   onSignOut: () => Promise<void>;
   /** Renders only the full self-service profile editor card inside StudentsView */
   embeddedProfileOnly?: boolean;
+  /** True when Admin has locked student self-edits (or academic year is locked) */
+  editLocked?: boolean;
+  editLockedReason?: string;
 }
 
 type PortalTab = 'profile' | 'results' | 'timetable';
@@ -61,6 +64,8 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   onUpdateOwnStudent,
   onSignOut,
   embeddedProfileOnly = false,
+  editLocked = false,
+  editLockedReason = '',
 }) => {
   const [tab, setTab] = useState<PortalTab>('profile');
   const student = useMemo(
@@ -240,7 +245,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingProfile) return;
+    if (editLocked || savingProfile) return;
     const pobComposed = composeKhmerLocation(
       form.pobVillage,
       form.pobCommune,
@@ -446,6 +451,12 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             onPaste={handlePaste}
             className="rounded-3xl bg-white shadow-xs border border-slate-200 overflow-hidden"
           >
+            {editLocked && (
+              <div className="flex items-center gap-2 border-b border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-800">
+                <Lock className="h-4 w-4 shrink-0 text-rose-600" />
+                <span>{editLockedReason || 'Admin បានបិទការកែប្រែព័ត៌មានសិស្សបណ្ដោះអាសន្ន (មើលបានប៉ុណ្ណោះ)។'}</span>
+              </div>
+            )}
             {/* Header matching Admin Student Modal */}
             <div className="border-b border-slate-100 px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
@@ -1048,7 +1059,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 </p>
                 <button
                   type="submit"
-                  disabled={savingProfile || uploadingPhoto}
+                  disabled={editLocked || savingProfile || uploadingPhoto}
                   className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-md hover:bg-emerald-700 disabled:opacity-60 shrink-0"
                 >
                   {savingProfile ? (

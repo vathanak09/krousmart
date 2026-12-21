@@ -41,6 +41,15 @@ export interface NavMenuConfig {
   hidden: ActiveTab[];
 }
 
+export interface EditLocksConfig {
+  /** Admin lock preventing all teachers from editing data (and toggling leader locks). */
+  teachersLocked: boolean;
+  /** Admin global lock preventing all students from editing their own profiles. */
+  studentsLocked: boolean;
+  /** Per-class lock preventing class leaders/vice-leaders from editing (managed by Admin or Homeroom Teacher). */
+  classLeadersLockedByClass: Record<string, boolean>;
+}
+
 export interface SchoolSettings {
   schoolName: string;
   departmentName: string;
@@ -51,6 +60,7 @@ export interface SchoolSettings {
   provinceOrCity: string;
   typography?: AppTypographySettings;
   navMenu?: NavMenuConfig;
+  editLocks?: EditLocksConfig;
 }
 
 export interface SubjectConfig {

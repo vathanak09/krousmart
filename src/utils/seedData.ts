@@ -49,6 +49,7 @@ import {
   DEFAULT_APP_TYPOGRAPHY,
   normalizeAppTypography,
 } from './khmerFonts';
+import { normalizeEditLocksConfig } from './editLocks';
 import { normalizeNavMenuConfig } from './navMenuConfig';
 export function createEmptyDatabase(
   yearId = '2026-2027',
@@ -318,6 +319,7 @@ export function normalizeDatabase(raw: Partial<AppDatabase> | null | undefined):
       provinceOrCity: raw.settings?.provinceOrCity || '',
       typography: normalizeAppTypography(raw.settings?.typography),
       ...(raw.settings?.navMenu ? { navMenu: normalizeNavMenuConfig(raw.settings.navMenu) } : {}),
+      ...(raw.settings?.editLocks ? { editLocks: normalizeEditLocksConfig(raw.settings.editLocks) } : {}),
     },
     activeClassId,
     teachers,

@@ -7,6 +7,7 @@ import {
   List,
   MessageSquare,
   Phone,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
@@ -21,6 +22,7 @@ import {
 } from '../utils/constants';
 import {
   clampSeatingRows,
+  DoorSidePosition,
   getDeskKey,
   getDeskSides,
   getSeatOccupantId,
@@ -57,40 +59,34 @@ function nextCycleStatus(cur: SeatingAttendanceStatus): AttendanceStatus {
   return 'present';
 }
 
-function getShortDisplayName(fullNameKh: string): string {
-  const parts = (fullNameKh || '').trim().split(/\s+/).filter(Boolean);
-  if (parts.length <= 1) return parts[0] || '';
-  return parts[parts.length - 1];
-}
-
-function getStatusClasses(status: SeatingAttendanceStatus): {
-  card: string;
+function getAttendanceCellClasses(status: SeatingAttendanceStatus): {
+  cell: string;
   badge: string;
   badgeText: string;
 } {
   if (status === 'absent') {
     return {
-      card: 'border-rose-400 bg-rose-50 text-rose-950 shadow-xs ring-1 ring-rose-300',
+      cell: 'ring-2 ring-inset ring-rose-500 bg-rose-50/80 hover:bg-rose-100/70',
       badge: 'bg-rose-600 text-white',
       badgeText: 'A',
     };
   }
   if (status === 'permission') {
     return {
-      card: 'border-amber-400 bg-amber-50 text-amber-950 shadow-xs ring-1 ring-amber-300',
+      cell: 'ring-2 ring-inset ring-amber-400 bg-amber-50/80 hover:bg-amber-100/70',
       badge: 'bg-amber-500 text-white',
       badgeText: 'P',
     };
   }
   if (status === 'none') {
     return {
-      card: 'border-slate-200 bg-slate-50 text-slate-600',
+      cell: 'bg-slate-50/80 hover:bg-slate-100/80',
       badge: 'bg-slate-200 text-slate-500',
       badgeText: '·',
     };
   }
   return {
-    card: 'border-emerald-200/90 bg-white text-slate-900 hover:border-emerald-400 hover:bg-emerald-50/40',
+    cell: 'bg-white hover:bg-indigo-50/70',
     badge: 'bg-emerald-100 text-emerald-700',
     badgeText: '✓',
   };
@@ -110,10 +106,10 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
   onOpenSeatingChart,
   onSwitchToList,
 }) => {
-  const [perspective, setPerspective] = useState<'teacher' | 'student'>('teacher');
-  const [showPhotos, setShowPhotos] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 640 : false
-  );
+  // Default to student view (board & teacher desk at top, row 1 at top)
+  const [perspective, setPerspective] = useState<'teacher' | 'student'>('student');
+  // Show student photos by default, matching SeatingChartView
+  const [showPhotos, setShowPhotos] = useState<boolean>(true);
   const [detailStudentId, setDetailStudentId] = useState<string | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
@@ -172,6 +168,14 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
       : config.deskPos === 'right'
       ? 'left'
       : 'center';
+  const visualDoorSide: DoorSidePosition =
+    perspective === 'student'
+      ? config.doorSide
+      : config.doorSide === 'left'
+      ? 'right'
+      : 'left';
+  const visualWinLeft = perspective === 'student' ? config.winLeft : config.winRight;
+  const visualWinRight = perspective === 'student' ? config.winRight : config.winLeft;
 
   const canInteract = !readOnly && !disabled;
 
@@ -205,78 +209,105 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
     onSetStudentStatus(studentId, nextCycleStatus(cur));
   };
 
-  const renderBoardAndDesk = () => (
-    <div className="space-y-1.5 px-1">
-      <div className="flex items-center justify-center rounded-xl border border-emerald-700/30 bg-gradient-to-r from-emerald-800 via-teal-800 to-emerald-800 py-1.5 px-3 text-[11px] font-extrabold text-white shadow-xs">
-        ក្តារខៀន (មុខថ្នាក់)
-      </div>
-      <div
-        className={`flex ${
-          visualDeskPos === 'left'
-            ? 'justify-start'
-            : visualDeskPos === 'right'
-            ? 'justify-end'
-            : 'justify-center'
-        }`}
-      >
-        <div className="rounded-lg border border-amber-300 bg-amber-100 px-3 py-1 text-[10px] font-extrabold text-amber-950 shadow-2xs">
-          តុគ្រូ
+  const renderTeacherDeskAndBoard = () => {
+    const deskAlignCls =
+      visualDeskPos === 'left'
+        ? 'justify-start'
+        : visualDeskPos === 'right'
+        ? 'justify-end'
+        : 'justify-center';
+
+    const teacherDeskNode = (
+      <div className={`flex ${deskAlignCls} w-full`}>
+        <div className="inline-flex items-center gap-2 rounded-xl border-2 border-amber-500/80 bg-amber-50 px-4 py-1.5 text-xs font-extrabold text-amber-950 shadow-2xs">
+          <UserCheck className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+          <span>តុគ្រូ{activeClass.homeroomTeacher ? ` • ${activeClass.homeroomTeacher}` : ''}</span>
         </div>
       </div>
-    </div>
-  );
+    );
 
-  const renderSeatButton = (stu: Student, compact = false) => {
+    const boardNode = (
+      <div className="rounded-xl bg-gradient-to-r from-emerald-900 via-teal-800 to-emerald-900 py-2 px-4 text-center text-xs font-extrabold text-white shadow-xs border-b-4 border-amber-700/70">
+        ក្ដារខៀន (មុខថ្នាក់) — {perspective === 'student' ? 'ទិដ្ឋភាពសិស្ស' : 'ទិដ្ឋភាពគ្រូ (ត្រឡប់ 180°)'}
+      </div>
+    );
+
+    return perspective === 'student' ? (
+      <div className="space-y-2">
+        {boardNode}
+        {teacherDeskNode}
+      </div>
+    ) : (
+      <div className="space-y-2">
+        {teacherDeskNode}
+        {boardNode}
+      </div>
+    );
+  };
+
+  const renderSeatButton = (
+    seatKey: string,
+    stu: Student,
+    seed: number,
+    tripleSeat = false,
+    standalone = false
+  ) => {
     const { status, note } = getEntry(stu.id);
-    const sty = getStatusClasses(status);
+    const sty = getAttendanceCellClasses(status);
     const hasNote = Boolean(note && note.trim());
-    const avatarUrl = showPhotos
-      ? resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender)
-      : '';
-    const shortName = getShortDisplayName(stu.fullNameKh);
+    const isLeaderStu =
+      stu.role === 'ប្រធានថ្នាក់' || stu.role === 'អនុប្រធានទី១' || stu.role === 'អនុប្រធានទី២';
 
     return (
       <div
-        key={stu.id}
-        className={`relative flex flex-col justify-between rounded-xl border transition select-none min-w-0 ${sty.card} ${
-          compact ? 'px-2 py-1.5' : 'p-1.5'
-        } ${canInteract ? 'active:scale-[0.96] cursor-pointer' : readOnly ? 'cursor-pointer' : 'opacity-80'}`}
+        key={seatKey}
+        style={{ WebkitTouchCallout: 'none' }}
         onPointerDown={() => handleSeatPointerDown(stu.id)}
         onPointerUp={cancelLongPress}
         onPointerLeave={cancelLongPress}
         onPointerCancel={cancelLongPress}
         onClick={() => handleSeatClick(stu.id)}
         title={`${stu.fullNameKh}${hasNote ? ` — ${note}` : ''}`}
+        className={`relative flex flex-col items-center justify-center ${
+          tripleSeat ? 'p-1' : 'p-1.5'
+        } text-center min-w-0 min-h-[68px] select-none transition ${sty.cell} ${
+          standalone ? 'rounded-xl border border-slate-200 shadow-2xs' : ''
+        } ${canInteract ? 'cursor-pointer active:scale-[0.97]' : readOnly ? 'cursor-pointer' : 'opacity-80'}`}
       >
-        <div className="flex items-start justify-between gap-1 min-w-0">
-          <div className="flex items-center gap-1 min-w-0">
-            {showPhotos && (
-              <img
-                src={avatarUrl}
-                alt={stu.fullNameKh}
-                className="h-6 w-6 rounded-md object-cover border border-white shadow-2xs shrink-0"
-              />
-            )}
-            <div className="min-w-0">
-              <p className="text-[11px] font-extrabold leading-tight truncate">
-                {compact ? stu.fullNameKh : shortName}
-              </p>
-              {!compact && (
-                <p className="text-[9px] text-slate-500 leading-tight truncate">
-                  {stu.gender === 'ស្រី' ? 'ស' : 'ប'}
-                  {hasNote ? ' • ✎' : ''}
-                </p>
-              )}
-            </div>
-          </div>
+        {/* Leader amber indicator dot (identical to SeatingChartView) */}
+        {isLeaderStu && (
           <span
-            className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-md px-1 text-[10px] font-extrabold shrink-0 ${sty.badge}`}
-          >
-            {sty.badgeText}
-          </span>
-        </div>
+            className="absolute top-1 left-1 h-2 w-2 rounded-full bg-amber-400 ring-1 ring-amber-600"
+            title={stu.role}
+          />
+        )}
 
-        {/* Dedicated small note/detail button so users don't need to rely on long-press alone */}
+        {/* Attendance status badge */}
+        <span
+          className={`absolute top-1 right-1 rounded px-1 text-[8.5px] font-extrabold leading-4 ${sty.badge}`}
+        >
+          {sty.badgeText}
+        </span>
+
+        {showPhotos && (
+          <img
+            src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, seed)}
+            alt={stu.fullNameKh}
+            draggable={false}
+            className="h-8 w-8 rounded-md object-cover mb-0.5 shrink-0 border border-slate-200 pointer-events-none"
+          />
+        )}
+
+        <p className="text-[10.5px] font-bold text-slate-900 leading-tight w-full break-words">
+          {stu.fullNameKh}
+        </p>
+
+        {isLeaderStu && (
+          <span className="text-[8.5px] font-bold text-amber-700 truncate max-w-full">
+            {stu.role}
+          </span>
+        )}
+
         {!readOnly && status !== 'present' && status !== 'none' && (
           <button
             type="button"
@@ -285,11 +316,17 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
               e.stopPropagation();
               setDetailStudentId(stu.id);
             }}
-            className="mt-1 flex items-center justify-center gap-1 rounded-md bg-white/80 hover:bg-white border border-black/10 px-1 py-0.5 text-[9.5px] font-bold text-slate-700 w-full truncate"
+            className="mt-1 inline-flex max-w-full items-center justify-center gap-0.5 rounded bg-white/90 hover:bg-white border border-black/10 px-1.5 py-0.5 text-[9px] font-bold text-slate-700 truncate"
           >
             <MessageSquare className="h-2.5 w-2.5 shrink-0" />
-            <span className="truncate">{hasNote ? note : 'សរសេរមូលហេតុ'}</span>
+            <span className="truncate">{hasNote ? note : 'មូលហេតុ'}</span>
           </button>
+        )}
+
+        {readOnly && hasNote && (
+          <span className="mt-0.5 text-[8.5px] font-semibold text-slate-600 truncate max-w-full">
+            ✎ {note}
+          </span>
         )}
       </div>
     );
@@ -361,18 +398,18 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
               ប្លង់តុវត្តមាន (Read-Only)
             </span>
           )}
-          <span className="text-slate-400 hidden sm:inline">• ចុចសង្កត់ ឬ ✎ ដើម្បីសរសេរមូលហេតុ</span>
+          <span className="text-slate-400 hidden sm:inline">• ចុចសង្កត់ ឬ «មូលហេតុ» ដើម្បីកត់ចំណាំ</span>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setPerspective((p) => (p === 'teacher' ? 'student' : 'teacher'))}
+            onClick={() => setPerspective((p) => (p === 'student' ? 'teacher' : 'student'))}
             className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
             title="ត្រឡប់ទិសមើល"
           >
             <FlipVertical2 className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-            {perspective === 'teacher' ? 'ទិសគ្រូ' : 'ទិសសិស្ស'}
+            {perspective === 'student' ? 'ទិសសិស្ស' : 'ទិសគ្រូ'}
           </button>
 
           <button
@@ -390,64 +427,156 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
         </div>
       </div>
 
-      {/* Scroll-guarded Seating Grid (never causes horizontal overflow on 360px phones) */}
-      <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-2 sm:p-3 shadow-xs">
+      {/* Scroll-guarded Seating Grid matching SeatingChartView 2D layout verbatim */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-2.5 sm:p-4 shadow-xs">
         <div className="w-full max-w-full overflow-x-auto pb-1">
-          <div className="min-w-[540px] space-y-2">
-            {perspective === 'student' && renderBoardAndDesk()}
+          <div className="min-w-[820px] space-y-3">
+            {perspective === 'student' && renderTeacherDeskAndBoard()}
 
-            <div className="space-y-1.5">
-              {displayRows.map((r) => (
-                <div key={r} className="flex items-stretch gap-1.5">
-                  <div className="flex w-5 shrink-0 items-center justify-center rounded-lg bg-slate-200/70 text-[10px] font-extrabold text-slate-600">
-                    {r + 1}
+            <div className="flex items-stretch gap-2">
+              {/* Left Side Wall (Configurable Windows + Optional Door) */}
+              <div className="w-8 rounded-xl border border-slate-200 bg-slate-50/80 py-2 px-1 flex flex-col items-center justify-between gap-2 shrink-0">
+                {visualDoorSide === 'left' && perspective === 'student' && (
+                  <div className="rounded-md border border-emerald-400 bg-emerald-100 px-0.5 py-2 text-[9px] font-extrabold text-emerald-800">
+                    <span className="[writing-mode:vertical-rl]">🚪 ទ្វារ</span>
                   </div>
-                  <div className="grid flex-1 grid-cols-4 gap-1.5">
+                )}
+                <div className="flex-1 flex flex-col items-center justify-evenly gap-2 w-full">
+                  {Array.from({ length: visualWinLeft }).map((_, wIdx) => (
+                    <div
+                      key={wIdx}
+                      title={`បង្អួចឆ្វេង ${wIdx + 1}`}
+                      className="w-3.5 h-10 rounded-sm border-2 border-sky-500 bg-gradient-to-b from-sky-200 via-sky-100 to-cyan-200 shadow-2xs flex flex-col justify-center"
+                    >
+                      <span className="h-px w-full bg-sky-500/70" />
+                    </div>
+                  ))}
+                  {visualWinLeft === 0 && (
+                    <span className="text-[8px] font-bold text-slate-300 [writing-mode:vertical-rl]">ជញ្ជាំង</span>
+                  )}
+                </div>
+                {visualDoorSide === 'left' && perspective === 'teacher' && (
+                  <div className="rounded-md border border-emerald-400 bg-emerald-100 px-0.5 py-2 text-[9px] font-extrabold text-emerald-800">
+                    <span className="[writing-mode:vertical-rl] rotate-180">🚪 ទ្វារ</span>
+                  </div>
+                )}
+              </div>
+
+              {/* 4 Columns × seatingRows Paired/Triple Desks */}
+              <div className="flex-1 space-y-2 min-w-0">
+                <div className="grid grid-cols-4 gap-3 text-center">
+                  {displayCols.map((colIdx) => (
+                    <div
+                      key={colIdx}
+                      className="rounded-lg bg-slate-100 border border-slate-200 py-1 text-[11px] font-extrabold text-slate-700"
+                    >
+                      ជួរទី {colIdx + 1}
+                    </div>
+                  ))}
+                </div>
+
+                {displayRows.map((r) => (
+                  <div key={r} className="grid grid-cols-4 gap-3">
                     {displayCols.map((c) => {
-                      const deskKey = getDeskKey(r, c);
-                      if (hiddenDeskSet.has(deskKey)) {
+                      const dk = getDeskKey(r, c);
+                      const isHidden = hiddenDeskSet.has(dk);
+                      const isTriple = tripleDeskSet.has(dk);
+                      if (isHidden) {
                         return (
                           <div
-                            key={deskKey}
-                            className="rounded-xl border border-dashed border-slate-200/70 bg-transparent min-h-[48px]"
-                          />
+                            key={dk}
+                            className="rounded-xl border border-dashed border-slate-200 bg-slate-50/40 min-h-[76px] flex flex-col items-center justify-center gap-1 p-2 text-center"
+                          >
+                            <span className="text-[9.5px] font-bold text-slate-300">
+                              គ្មានតុ ({r + 1}-{c + 1})
+                            </span>
+                          </div>
                         );
                       }
+
                       const sides = getDeskSides(tripleDeskSet, r, c, perspective);
                       return (
                         <div
-                          key={deskKey}
-                          className={`grid gap-1 rounded-xl border border-slate-300/70 bg-white/60 p-1 ${
-                            sides.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
+                          key={dk}
+                          className={`rounded-xl border bg-white overflow-hidden shadow-2xs ${
+                            isTriple ? 'border-purple-300 ring-1 ring-purple-200/70' : 'border-slate-300'
                           }`}
                         >
-                          {sides.map((side) => {
-                            const occId = getSeatOccupantId(rawMap, r, c, side);
-                            const stu = occId ? studentById.get(occId) : undefined;
-                            if (!stu) {
-                              return (
-                                <div
-                                  key={`${deskKey}-${side}`}
-                                  className="flex min-h-[42px] items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/70 text-[9px] text-slate-300"
-                                >
-                                  ទទេ
-                                </div>
-                              );
-                            }
-                            return renderSeatButton(stu);
-                          })}
+                          <div
+                            className={`border-b px-1.5 py-0.5 flex items-center justify-between gap-1 text-[9.5px] font-bold ${
+                              isTriple
+                                ? 'border-purple-200 bg-purple-50/80 text-purple-900'
+                                : 'border-slate-200 bg-slate-50 text-slate-500'
+                            }`}
+                          >
+                            <span className="truncate">
+                              តុ {r + 1}{isTriple ? ' (៣)' : ''}
+                            </span>
+                          </div>
+                          <div
+                            className={`grid ${
+                              isTriple ? 'grid-cols-3' : 'grid-cols-2'
+                            } divide-x divide-slate-200`}
+                          >
+                            {sides.map((side) => {
+                              const seatKey = `${r}-${c}-${side}`;
+                              const occId = getSeatOccupantId(rawMap, r, c, side);
+                              const stu = occId ? studentById.get(occId) : null;
+                              const label =
+                                side === 'L' ? 'ឆ្វេង' : side === 'M' ? 'កណ្ដាល' : 'ស្ដាំ';
+                              if (!stu) {
+                                return (
+                                  <div
+                                    key={seatKey}
+                                    className="flex min-h-[68px] items-center justify-center bg-slate-50/70 p-1.5 text-[9.5px] font-semibold text-slate-400"
+                                  >
+                                    {label}
+                                  </div>
+                                );
+                              }
+                              return renderSeatButton(seatKey, stu, r * 10 + c, isTriple, false);
+                            })}
+                          </div>
                         </div>
                       );
                     })}
                   </div>
+                ))}
+              </div>
+
+              {/* Right Side Wall (Configurable Windows + Optional Door) */}
+              <div className="w-8 rounded-xl border border-slate-200 bg-slate-50/80 py-2 px-1 flex flex-col items-center justify-between gap-2 shrink-0">
+                {visualDoorSide === 'right' && perspective === 'student' && (
+                  <div className="rounded-md border border-emerald-400 bg-emerald-100 px-0.5 py-2 text-[9px] font-extrabold text-emerald-800">
+                    <span className="[writing-mode:vertical-rl]">🚪 ទ្វារ</span>
+                  </div>
+                )}
+                <div className="flex-1 flex flex-col items-center justify-evenly gap-2 w-full">
+                  {Array.from({ length: visualWinRight }).map((_, wIdx) => (
+                    <div
+                      key={wIdx}
+                      title={`បង្អួចស្ដាំ ${wIdx + 1}`}
+                      className="w-3.5 h-10 rounded-sm border-2 border-sky-500 bg-gradient-to-b from-sky-200 via-sky-100 to-cyan-200 shadow-2xs flex flex-col justify-center"
+                    >
+                      <span className="h-px w-full bg-sky-500/70" />
+                    </div>
+                  ))}
+                  {visualWinRight === 0 && (
+                    <span className="text-[8px] font-bold text-slate-300 [writing-mode:vertical-rl]">ជញ្ជាំង</span>
+                  )}
                 </div>
-              ))}
+                {visualDoorSide === 'right' && perspective === 'teacher' && (
+                  <div className="rounded-md border border-emerald-400 bg-emerald-100 px-0.5 py-2 text-[9px] font-extrabold text-emerald-800">
+                    <span className="[writing-mode:vertical-rl] rotate-180">🚪 ទ្វារ</span>
+                  </div>
+                )}
+              </div>
             </div>
 
-            {perspective === 'teacher' && renderBoardAndDesk()}
+            {perspective === 'teacher' && renderTeacherDeskAndBoard()}
           </div>
         </div>
-        <p className="mt-1.5 text-center text-[10px] text-slate-400 sm:hidden">
+        <p className="mt-1.5 text-center text-[10px] text-slate-400 lg:hidden">
           ← អូសឆ្វេង/ស្ដាំ ដើម្បីមើលតុទាំង ៤ ជួរ →
         </p>
       </div>
@@ -469,8 +598,10 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
               </button>
             )}
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5">
-            {unassignedStudents.map((stu) => renderSeatButton(stu, true))}
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2">
+            {unassignedStudents.map((stu, idx) =>
+              renderSeatButton(`unassigned-${stu.id}`, stu, idx, false, true)
+            )}
           </div>
         </div>
       )}

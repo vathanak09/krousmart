@@ -43,8 +43,6 @@ interface FullScreenNavMenuProps {
   orderedAllItems: NavMenuItemDef[];
   isPureAdmin: boolean;
   navMenuConfig?: NavMenuConfig;
-  pendingAttendanceCount: number;
-  isManager: boolean;
   hasCloudSession: boolean;
   accountLabel: string;
   onSelectTab: (tab: ActiveTab) => void;
@@ -119,8 +117,6 @@ export const FullScreenNavMenu: React.FC<FullScreenNavMenuProps> = ({
   orderedAllItems,
   isPureAdmin,
   navMenuConfig,
-  pendingAttendanceCount,
-  isManager,
   hasCloudSession,
   accountLabel,
   onSelectTab,
@@ -170,7 +166,6 @@ export const FullScreenNavMenu: React.FC<FullScreenNavMenuProps> = ({
   const renderTile = (item: NavMenuItemDef, dimmed = false) => {
     const active = activeTab === item.id;
     const accent = TILE_ACCENTS[item.id];
-    const showBadge = item.id === 'attendance' && isManager && pendingAttendanceCount > 0;
     const onBottomBar = bottomNavIdSet.has(item.id) && !dimmed;
 
     return (
@@ -189,11 +184,6 @@ export const FullScreenNavMenu: React.FC<FullScreenNavMenuProps> = ({
             : 'border-slate-200/90 bg-white shadow-2xs hover:border-indigo-300 hover:bg-indigo-50/30'
         }`}
       >
-        {showBadge && (
-          <span className="absolute right-2 top-2 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-extrabold text-white shadow-2xs">
-            {pendingAttendanceCount}
-          </span>
-        )}
         {onBottomBar && !dimmed && (
           <span
             className="absolute left-2 top-2 h-1.5 w-1.5 rounded-full bg-indigo-500/70"

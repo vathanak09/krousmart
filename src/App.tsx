@@ -1227,13 +1227,6 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     );
   }, [db, accessibleClasses]);
 
-  const pendingAttendanceCount = useMemo(() => {
-    if (!db || !activeClass) return 0;
-    return db.attendanceRecords.filter(
-      (r) => r.classId === activeClass.id && r.approvalStatus === 'submitted'
-    ).length;
-  }, [db, activeClass]);
-
   const isManager = session.role === 'admin' || session.role === 'teacher';
 
   const isPureAdmin = session.role === 'admin' && !session.impersonatingFromAdmin;
@@ -2888,11 +2881,6 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     <span className="truncate">{item.label}</span>
                   </span>
                   <span className="flex items-center gap-1.5 shrink-0">
-                    {item.id === 'attendance' && isManager && pendingAttendanceCount > 0 && (
-                      <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800">
-                        {pendingAttendanceCount}
-                      </span>
-                    )}
                     {active && <span className="h-1.5 w-1.5 rounded-full bg-indigo-600" />}
                   </span>
                 </button>
@@ -2978,8 +2966,6 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         orderedAllItems={orderedAllNavItems}
         isPureAdmin={isPureAdmin}
         navMenuConfig={db.settings.navMenu}
-        pendingAttendanceCount={pendingAttendanceCount}
-        isManager={isManager}
         hasCloudSession={hasCloudSession}
         accountLabel={accountLabel}
         onSelectTab={navigateToTab}
@@ -3257,11 +3243,6 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                           {item.icon}
                         </span>
                         <span>{item.label}</span>
-                        {item.id === 'attendance' && isManager && pendingAttendanceCount > 0 && (
-                          <span className="rounded-full bg-amber-200 px-1.5 py-px text-[9.5px] font-extrabold text-amber-900">
-                            {pendingAttendanceCount}
-                          </span>
-                        )}
                       </button>
                     );
                   })}
@@ -3752,8 +3733,6 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           >
             {mobileNavItems.map((item) => {
               const active = activeTab === item.id;
-              const showBadge =
-                item.id === 'attendance' && isManager && pendingAttendanceCount > 0;
               return (
                 <button
                   key={item.id}
@@ -3768,11 +3747,6 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   )}
                   <div className="relative [&>svg]:h-5 [&>svg]:w-5">
                     {item.icon}
-                    {showBadge && (
-                      <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-extrabold text-white">
-                        {pendingAttendanceCount}
-                      </span>
-                    )}
                   </div>
                   <span className={`text-[9.5px] sm:text-[10px] leading-tight whitespace-nowrap truncate max-w-full px-0.5 ${active ? 'font-extrabold' : 'font-semibold'}`}>
                     {item.shortLabel}
@@ -3795,13 +3769,6 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               )}
               <div className="relative">
                 <LayoutGrid className="h-5 w-5" />
-                {isManager &&
-                  pendingAttendanceCount > 0 &&
-                  !mobileNavItems.some((i) => i.id === 'attendance') && (
-                    <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-extrabold text-white">
-                      {pendingAttendanceCount}
-                    </span>
-                  )}
               </div>
               <span className="text-[9.5px] sm:text-[10px] leading-tight whitespace-nowrap truncate max-w-full px-0.5 font-bold">
                 ម៉ឺនុយ

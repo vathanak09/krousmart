@@ -1044,7 +1044,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         db.settings.editLocks,
         db.activeClassId
       );
-      if (lockCheck.locked) {
+      if (lockCheck.locked && staffSession.role !== 'class_leader') {
         return;
       }
     }
@@ -2343,7 +2343,20 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   };
 
   const handleSaveAttendanceRecord = (record: AttendanceRecord) => {
-    if (!guardEditableYear()) return;
+    if (isYearLocked && activeYearPack) {
+      const msg = `ឆ្នាំសិក្សា ${activeYearPack.label} ត្រូវបានចាក់សោ Read-Only (មើល និង Print តែប៉ុណ្ណោះ) — Admin អាចដោះសោដើម្បីកែ!`;
+      setYearGuardToast(msg);
+      window.setTimeout(() => {
+        setYearGuardToast((prev) => (prev === msg ? null : prev));
+      }, 4000);
+      return;
+    }
+    // Class leaders ALWAYS have permission to record TODAY's attendance even when Edit Lock is enabled
+    // (Edit Lock only blocks seating chart, timetable, and other edits for class leaders).
+    if (session.role === 'teacher' && isRoleEditLocked) {
+      guardEditableYear();
+      return;
+    }
     if (session.role === 'class_leader') {
       const now = new Date();
       const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -3502,7 +3515,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   db={db}
                   activeClass={activeClass}
                   session={session}
-                  editLocked={isYearLocked || isRoleEditLocked}
+                  editLocked={isYearLocked || (session.role === 'teacher' && isRoleEditLocked)}
                   initialTarget={attendanceTarget}
                   onOpenTimetable={() => handleOpenTimetable(activeClass.id)}
                   onSaveAttendanceRecord={handleSaveAttendanceRecord}

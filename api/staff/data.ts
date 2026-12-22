@@ -1075,14 +1075,10 @@ export async function POST(request: Request): Promise<Response> {
         403
       );
     }
+    let isClassLeaderLocked = false;
     if (ctx.payload.role === 'class_leader') {
       const onlyClassId = Array.from(ctx.allowedClassIds)[0] || '';
-      if (onlyClassId && editLocks.classLeadersLockedByClass[onlyClassId]) {
-        return jsonError(
-          'ការកែប្រែសម្រាប់ប្រធាន/អនុប្រធានថ្នាក់នេះត្រូវបានបិទបណ្ដោះអាសន្ន (មើលបានប៉ុណ្ណោះ)។',
-          403
-        );
-      }
+      isClassLeaderLocked = Boolean(onlyClassId && editLocks.classLeadersLockedByClass[onlyClassId]);
     }
 
     // 0a-2. Scoped action: Homeroom Teacher toggles Class Leader edit lock for their own homeroom class
@@ -1284,6 +1280,14 @@ export async function POST(request: Request): Promise<Response> {
       if (!Array.isArray(rawRows) || rawRows.length === 0) continue;
 
       if (ctx.payload.role === 'class_leader') {
+        // Edit Lock ONLY blocks seating chart, timetable, daily logs, and other edits.
+        // Class leaders ALWAYS retain permission to record today's attendance!
+        if (isClassLeaderLocked && table !== 'attendance_records') {
+          return jsonError(
+            'បានបិទការកែព័ត៌មានផ្សេងៗ និងប្លង់តុសម្រាប់ប្រធានថ្នាក់នេះ (អាចកត់វត្តមានថ្ងៃនេះ និងមើលបានប៉ុណ្ណោះ)។',
+            403
+          );
+        }
         // Strictly scoped field-level update for Class Leader's own class timetable & seating chart only
         if (table === 'classrooms') {
           const onlyClassId = Array.from(ctx.allowedClassIds)[0];
@@ -1392,10 +1396,14 @@ export async function POST(request: Request): Promise<Response> {
         if (!CLASS_LEADER_WRITE_TABLES.has(table)) {
           return jsonError(`ប្រធាន/អនុប្រធានថ្នាក់គ្មានសិទ្ធិកែប្រែតារាង ${table} ទេ។`, 403);
         }
+        const todayCambodia = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
         for (const row of rawRows) {
           const cid = String(row.class_id || '');
           if (!cid || !ctx.allowedClassIds.has(cid)) {
             return jsonError('អ្នកគ្មានសិទ្ធិកែប្រែទិន្នន័យថ្នាក់ផ្សេងទេ។', 403);
+          }
+          if (table === 'attendance_records' && String(row.att_date || '') !== todayCambodia) {
+            return jsonError('ប្រធានថ្នាក់អាចបញ្ចូល ឬកែវត្តមានបានតែថ្ងៃនេះប៉ុណ្ណោះ។', 403);
           }
         }
         wroteCount += await upsertScopedRows(ctx, table, rawRows, yearId, nowIso);
@@ -1563,6 +1571,9 @@ export async function POST(request: Request): Promise<Response> {
       if (ids.length === 0) continue;
 
       if (ctx.payload.role === 'class_leader') {
+        if (isClassLeaderLocked) {
+          return jsonError('បានបិទការលុប/កែប្រែព័ត៌មានផ្សេងៗសម្រាប់ប្រធានថ្នាក់នេះ។', 403);
+        }
         if (!CLASS_LEADER_WRITE_TABLES.has(table)) {
           return jsonError(`ប្រធាន/អនុប្រធានថ្នាក់គ្មានសិទ្ធិលុបទិន្នន័យ ${table} ទេ។`, 403);
         }

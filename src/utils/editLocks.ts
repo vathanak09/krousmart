@@ -108,7 +108,7 @@ export function getRoleEditLockStatus(
     if (isClassLeaderEditingLocked(normalized, classId)) {
       return {
         locked: true,
-        reason: 'ការកែប្រែសម្រាប់ប្រធាន/អនុប្រធានថ្នាក់នេះត្រូវបានបិទបណ្ដោះអាសន្ន (មើលបានប៉ុណ្ណោះ)',
+        reason: 'បានបិទការកែព័ត៌មានផ្សេងៗ និងប្លង់តុ (ប្រធានថ្នាក់នៅតែអាចកត់វត្តមានថ្ងៃនេះ និងមើលបាន)',
       };
     }
   }

@@ -6,6 +6,10 @@ import {
   Printer,
 } from 'lucide-react';
 import { AppDatabase, AttendanceRecord, Classroom } from '../types';
+import {
+  isDoubleSessionIsoDate,
+  normalizeDoubleSessionWeekdays,
+} from '../utils/editLocks';
 import { AppDatePicker } from './ui/SystemControls';
 import { OfficialSchoolHeader, OfficialSignatureFooter } from './OfficialSchoolHeader';
 
@@ -90,6 +94,11 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
   const [mode, setMode] = useState<ReportMode>('daily');
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [selectedMonth, setSelectedMonth] = useState<string>(todayIso.slice(0, 7));
+  const doubleSessionWeekdays = useMemo(
+    () => normalizeDoubleSessionWeekdays(db.settings.editLocks?.doubleSessionWeekdays),
+    [db.settings.editLocks?.doubleSessionWeekdays]
+  );
+  const isSelectedDateDouble = isDoubleSessionIsoDate(selectedDate, doubleSessionWeekdays);
 
   const classStudents = useMemo(
     () =>
@@ -350,6 +359,21 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
         {/* DAILY VIEW */}
         {mode === 'daily' && (
           <div className="space-y-4">
+            {isSelectedDateDouble && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] font-bold text-sky-900">
+                <span>ថ្ងៃរៀន ២ ពេល (ព្រឹក & រសៀល)</span>
+                <span className="text-sky-700">
+                  បានស្រង់ {(recordsByDate.get(selectedDate) || []).length} កំណត់ត្រា
+                  {(recordsByDate.get(selectedDate) || []).length > 0
+                    ? ` (${Array.from(
+                        new Set(
+                          (recordsByDate.get(selectedDate) || []).map((r) => r.session)
+                        )
+                      ).join(', ')})`
+                    : ''}
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-center">
                 <p className="text-[11px] font-semibold text-slate-500">សិស្សសរុប</p>
@@ -461,12 +485,25 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
                       គោត្តនាម និងនាម
                     </th>
                     <th className="p-2 border border-slate-200 text-center w-12">ភេទ</th>
-                    {weekDays.map((d) => (
-                      <th key={d.iso} className="p-1.5 border border-slate-200 text-center min-w-[46px]">
-                        <div>{d.label}</div>
-                        <div className="text-[9.5px] font-normal text-slate-500">{d.dayNum}</div>
-                      </th>
-                    ))}
+                    {weekDays.map((d) => {
+                      const isDouble = isDoubleSessionIsoDate(d.iso, doubleSessionWeekdays);
+                      return (
+                        <th key={d.iso} className="p-1.5 border border-slate-200 text-center min-w-[46px]">
+                          <div className="flex items-center justify-center gap-0.5">
+                            <span>{d.label}</span>
+                            {isDouble && (
+                              <span
+                                title="ថ្ងៃរៀន ២ ពេល (ព្រឹក/រសៀល)"
+                                className="rounded bg-sky-100 px-1 text-[8.5px] font-extrabold text-sky-700"
+                              >
+                                2×
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[9.5px] font-normal text-slate-500">{d.dayNum}</div>
+                        </th>
+                      );
+                    })}
                     <th className="p-1.5 border border-slate-200 text-center bg-emerald-50 text-emerald-800 w-12">✓</th>
                     <th className="p-1.5 border border-slate-200 text-center bg-amber-50 text-amber-800 w-12">P</th>
                     <th className="p-1.5 border border-slate-200 text-center bg-rose-50 text-rose-800 w-12">A</th>
@@ -532,11 +569,21 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
                   <th className="p-1.5 border border-slate-200 text-left min-w-[130px] sticky left-0 bg-slate-100 z-10">
                     គោត្តនាម និងនាម
                   </th>
-                  {monthlyData.days.map((d) => (
-                    <th key={d.iso} className="p-0.5 border border-slate-200 text-center min-w-[20px] text-[10px]">
-                      {d.dayNum}
-                    </th>
-                  ))}
+                  {monthlyData.days.map((d) => {
+                    const isDouble = isDoubleSessionIsoDate(d.iso, doubleSessionWeekdays);
+                    return (
+                      <th
+                        key={d.iso}
+                        title={isDouble ? 'ថ្ងៃរៀន ២ ពេល (ព្រឹក/រសៀល)' : undefined}
+                        className={`p-0.5 border border-slate-200 text-center min-w-[20px] text-[10px] ${
+                          isDouble ? 'bg-sky-50 text-sky-800' : ''
+                        }`}
+                      >
+                        <div>{d.dayNum}</div>
+                        {isDouble && <div className="text-[7px] leading-none font-extrabold text-sky-600">2×</div>}
+                      </th>
+                    );
+                  })}
                   <th className="p-1 border border-slate-200 text-center bg-emerald-50 text-emerald-800">✓</th>
                   <th className="p-1 border border-slate-200 text-center bg-amber-50 text-amber-800">P</th>
                   <th className="p-1 border border-slate-200 text-center bg-rose-50 text-rose-800">A</th>

@@ -76,6 +76,10 @@ import {
 } from '../utils/excelHelper';
 import { Calendar } from 'lucide-react';
 import { normalizeLoginPin } from '../utils/authMatch';
+import {
+  normalizeDoubleSessionWeekdays,
+  WEEKDAY_OPTIONS_KH,
+} from '../utils/editLocks';
 import { StudentImportConflictModal } from './StudentImportConflictModal';
 import { AvatarCropModal } from './ui/AvatarCropModal';
 import { PhotoViewerModal } from './ui/PhotoViewerModal';
@@ -3008,6 +3012,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {curLocks.hourlyAttendanceEnabled ? 'បិទ (ប្រើតែ ១ ថ្ងៃ)' : 'បើកគិតតាមម៉ោង'}
               </button>
             </div>
+
+            {/* Admin-only Double-Session Weekdays Setting (default: Tuesday & Friday) */}
+            {(() => {
+              const selectedDoubleDays = normalizeDoubleSessionWeekdays(
+                curLocks.doubleSessionWeekdays
+              );
+              const selectedLabels = WEEKDAY_OPTIONS_KH.filter((d) =>
+                selectedDoubleDays.includes(d.day)
+              )
+                .map((d) => d.short)
+                .join(', ');
+              const toggleDoubleDay = (day: number) => {
+                const exists = selectedDoubleDays.includes(day);
+                const nextDays = exists
+                  ? selectedDoubleDays.filter((d) => d !== day)
+                  : [...selectedDoubleDays, day].sort((a, b) => a - b);
+                updateLocks({
+                  ...curLocks,
+                  doubleSessionWeekdays: nextDays,
+                });
+              };
+              return (
+                <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-4 shadow-xs space-y-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="rounded-xl p-2.5 shrink-0 bg-sky-100 text-sky-700">
+                      <CalendarDays className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-extrabold text-slate-900">
+                        ថ្ងៃរៀន ២ ពេល (ព្រឹក & រសៀល)
+                      </h3>
+                      <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                        {selectedDoubleDays.length > 0
+                          ? `កំពុងកំណត់៖ ${selectedLabels} — ថ្ងៃទាំងនេះនឹងបង្ហាញជម្រើសស្រង់វត្តមាន ២ ពេល (ព្រឹក និង រសៀល)។`
+                          : 'មិនទាន់បានជ្រើសរើសថ្ងៃរៀន ២ ពេលទេ (ស្រង់តែ ១ ពេល/ថ្ងៃ គ្រប់ថ្ងៃ)។'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {WEEKDAY_OPTIONS_KH.map((wd) => {
+                      const active = selectedDoubleDays.includes(wd.day);
+                      return (
+                        <button
+                          key={wd.day}
+                          type="button"
+                          onClick={() => toggleDoubleDay(wd.day)}
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-extrabold transition ${
+                            active
+                              ? 'border-sky-600 bg-sky-600 text-white shadow-xs'
+                              : 'border-slate-200 bg-white text-slate-600 hover:border-sky-300 hover:bg-sky-50'
+                          }`}
+                        >
+                          {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                          {wd.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-100 pb-3">

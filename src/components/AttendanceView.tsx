@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   Calendar,
   CalendarCheck,
   CheckCheck,
@@ -9,12 +8,14 @@ import {
   Clock,
   Copy,
   FileBarChart2,
+  Lock,
   MessageSquare,
   Phone,
   Plus,
+  Save,
   Search,
-  Send,
-  ShieldCheck,
+  Sun,
+  Sunset,
   Trash2,
 } from 'lucide-react';
 import { AppDatePicker, AppSelect } from './ui/SystemControls';
@@ -28,7 +29,6 @@ import {
   Classroom,
 } from '../types';
 import {
-  APPROVAL_STATUS_MAP,
   ATTENDANCE_STATUS_MAP,
   DAYS_OF_WEEK_KH,
   getKhmerDayFromIsoDate,
@@ -36,6 +36,10 @@ import {
   PERIOD_SLOTS,
   resolveTimetableRowForSlot,
 } from '../utils/constants';
+import {
+  isDoubleSessionIsoDate,
+  normalizeDoubleSessionWeekdays,
+} from '../utils/editLocks';
 import { calculateAttendanceSummaries } from '../utils/grading';
 import { AttendanceReportPanel } from './AttendanceReportPanel';
 
@@ -52,6 +56,7 @@ interface AttendanceViewProps {
   db: AppDatabase;
   activeClass: Classroom;
   session: ActiveSession;
+  editLocked?: boolean;
   initialTarget?: AttendanceSlotTarget | null;
   onOpenTimetable?: () => void;
   onSaveAttendanceRecord: (record: AttendanceRecord) => void;
@@ -68,10 +73,24 @@ function getLocalTodayIso(): string {
   return `${y}-${m}-${d}`;
 }
 
+function formatShortTime(iso?: string): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+}
+
+function getRecorderRoleLabel(role?: AttendanceRecord['recordedByRole']): string {
+  if (role === 'admin') return 'Admin';
+  if (role === 'class_leader') return 'ប្រធានថ្នាក់';
+  return 'គ្រូ';
+}
+
 export const AttendanceView: React.FC<AttendanceViewProps> = ({
   db,
   activeClass,
   session,
+  editLocked = false,
   initialTarget,
   onOpenTimetable,
   onSaveAttendanceRecord,
@@ -82,15 +101,28 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const isManager = session.role === 'admin' || session.role === 'teacher';
   const canRecord = isManager || session.role === 'class_leader';
   const hourlyEnabled = Boolean(db.settings.editLocks?.hourlyAttendanceEnabled);
+  const doubleSessionWeekdays = useMemo(
+    () => normalizeDoubleSessionWeekdays(db.settings.editLocks?.doubleSessionWeekdays),
+    [db.settings.editLocks?.doubleSessionWeekdays]
+  );
 
   const [subTab, setSubTab] = useState<'take' | 'report' | 'history' | 'journal'>(
     canRecord ? 'take' : 'report'
   );
   const todayIso = getLocalTodayIso();
   const [attDate, setAttDate] = useState<string>(initialTarget?.date || todayIso);
-  const [attSession, setAttSession] = useState<'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ'>(
-    hourlyEnabled && initialTarget?.session ? initialTarget.session : 'ពេញមួយថ្ងៃ'
+  const isDoubleSessionDay = useMemo(
+    () => isDoubleSessionIsoDate(attDate, doubleSessionWeekdays),
+    [attDate, doubleSessionWeekdays]
   );
+  const isLeaderDateLocked = session.role === 'class_leader' && attDate !== todayIso;
+  const isTakeReadOnly = !canRecord || editLocked || isLeaderDateLocked;
+
+  const [attSession, setAttSession] = useState<'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ'>(() => {
+    if (hourlyEnabled && initialTarget?.session) return initialTarget.session;
+    const initDate = initialTarget?.date || todayIso;
+    return isDoubleSessionIsoDate(initDate, doubleSessionWeekdays) ? 'ព្រឹក' : 'ពេញមួយថ្ងៃ';
+  });
   const [periodSlot, setPeriodSlot] = useState<string>(
     hourlyEnabled && initialTarget?.periodSlot ? initialTarget.periodSlot : 'session'
   );
@@ -100,17 +132,33 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   useEffect(() => {
     if (!hourlyEnabled) {
-      setAttSession('ពេញមួយថ្ងៃ');
       setPeriodSlot('session');
+      setAttSession((prev) => {
+        if (isDoubleSessionDay) {
+          return prev === 'រសៀល' ? 'រសៀល' : 'ព្រឹក';
+        }
+        return 'ពេញមួយថ្ងៃ';
+      });
     }
-  }, [hourlyEnabled]);
+  }, [hourlyEnabled, isDoubleSessionDay]);
 
   useEffect(() => {
     if (!initialTarget) return;
     setSubTab('take');
     setAttDate(initialTarget.date);
-    setAttSession(hourlyEnabled ? initialTarget.session : 'ពេញមួយថ្ងៃ');
-    setPeriodSlot(hourlyEnabled ? initialTarget.periodSlot : 'session');
+    if (hourlyEnabled) {
+      setAttSession(initialTarget.session);
+      setPeriodSlot(initialTarget.periodSlot);
+    } else {
+      setPeriodSlot('session');
+      setAttSession(
+        isDoubleSessionIsoDate(initialTarget.date, doubleSessionWeekdays)
+          ? initialTarget.session === 'រសៀល'
+            ? 'រសៀល'
+            : 'ព្រឹក'
+          : 'ពេញមួយថ្ងៃ'
+      );
+    }
     if (initialTarget.subjectId) {
       setSelectedSubjectId(initialTarget.subjectId);
     }
@@ -121,6 +169,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     initialTarget?.periodSlot,
     initialTarget?.subjectId,
     hourlyEnabled,
+    doubleSessionWeekdays,
   ]);
   const [classNote, setClassNote] = useState<string>('');
   const [expandedNoteStudentId, setExpandedNoteStudentId] = useState<string | null>(null);
@@ -164,9 +213,27 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     [db.attendanceRecords, activeClass.id]
   );
 
-  const pendingRecords = useMemo(
-    () => classRecords.filter((r) => r.approvalStatus === 'submitted'),
-    [classRecords]
+  const morningSavedForDate = useMemo(
+    () =>
+      db.attendanceRecords.some(
+        (r) =>
+          r.classId === activeClass.id &&
+          r.date === attDate &&
+          r.session === 'ព្រឹក' &&
+          (r.periodSlot || 'session') === 'session'
+      ),
+    [db.attendanceRecords, activeClass.id, attDate]
+  );
+  const afternoonSavedForDate = useMemo(
+    () =>
+      db.attendanceRecords.some(
+        (r) =>
+          r.classId === activeClass.id &&
+          r.date === attDate &&
+          r.session === 'រសៀល' &&
+          (r.periodSlot || 'session') === 'session'
+      ),
+    [db.attendanceRecords, activeClass.id, attDate]
   );
 
   const recordId = `${activeClass.id}_${attDate}_${attSession}_${periodSlot}`;
@@ -290,7 +357,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     [scheduledSlotsForDate, periodSlot, attSession]
   );
 
-  const handleSaveAttendance = (approvalStatus: 'submitted' | 'approved') => {
+  const handleSaveAttendance = () => {
+    if (isTakeReadOnly) {
+      if (isLeaderDateLocked) {
+        showToast('ប្រធានថ្នាក់អាចកែវត្តមានបានតែថ្ងៃនេះប៉ុណ្ណោះ។');
+      }
+      return;
+    }
     const nowIso = new Date().toISOString();
     const record: AttendanceRecord = {
       id: existingRecord?.id || recordId,
@@ -307,27 +380,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       recordedByRole: session.role,
       recordedByName: session.displayName,
       recordedAt: nowIso,
-      approvalStatus,
-      approvedBy: approvalStatus === 'approved' ? session.displayName : existingRecord?.approvedBy,
-      approvedAt: approvalStatus === 'approved' ? nowIso : existingRecord?.approvedAt,
+      approvalStatus: 'approved',
+      approvedBy: session.displayName,
+      approvedAt: nowIso,
       classNote: classNote.trim(),
     };
     onSaveAttendanceRecord(record);
-    showToast(
-      approvalStatus === 'approved'
-        ? 'បានរក្សាទុក និងអនុម័តវត្តមានរួចរាល់!'
-        : 'បានផ្ញើវត្តមានជូនគ្រូបន្ទុកថ្នាក់ពិនិត្យរួចរាល់!'
-    );
-  };
-
-  const handleApproveRecord = (rec: AttendanceRecord) => {
-    onSaveAttendanceRecord({
-      ...rec,
-      approvalStatus: 'approved',
-      approvedBy: session.displayName,
-      approvedAt: new Date().toISOString(),
-    });
-    showToast('បានអនុម័តវត្តមានរួចរាល់!');
+    showToast('បានរក្សាទុកវត្តមានរួចរាល់!');
   };
 
   const loadRecordIntoEditor = (rec: AttendanceRecord) => {
@@ -435,12 +494,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           }`}
         >
           <Clock className="h-4 w-4" />
-          {isManager ? 'ប្រវត្តិ & អនុម័ត' : 'ប្រវត្តិវត្តមាន'}
-          {pendingRecords.length > 0 && isManager && (
-            <span className="ml-1 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-950">
-              {pendingRecords.length}
-            </span>
-          )}
+          ប្រវត្តិវត្តមាន
         </button>
 
         <button
@@ -473,12 +527,71 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               </div>
 
               {!hourlyEnabled ? (
-                <div className="flex flex-col justify-end">
-                  <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-800">
-                    <CalendarCheck className="h-4 w-4 shrink-0 text-emerald-600" />
-                    <span>ស្រង់វត្តមានគិត ១ ថ្ងៃ (ពេញមួយថ្ងៃ)</span>
+                isDoubleSessionDay ? (
+                  <div className="flex flex-col justify-end gap-1">
+                    <div className="flex items-center justify-between gap-1 text-[10px] font-bold text-sky-700">
+                      <span>វេនសិក្សា (ថ្ងៃរៀន ២ ពេល)</span>
+                      <span className="rounded-md bg-sky-100 px-1.5 py-0.5 text-[9.5px] font-extrabold text-sky-800">
+                        ព្រឹក & រសៀល
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setAttSession('ព្រឹក')}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-extrabold transition ${
+                          attSession === 'ព្រឹក'
+                            ? 'border-sky-600 bg-sky-600 text-white shadow-xs'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-sky-50'
+                        }`}
+                      >
+                        <Sun className="h-3.5 w-3.5 shrink-0" />
+                        <span>ពេលព្រឹក</span>
+                        {morningSavedForDate && (
+                          <span
+                            className={`rounded px-1 text-[9px] font-extrabold ${
+                              attSession === 'ព្រឹក'
+                                ? 'bg-white/25 text-white'
+                                : 'bg-emerald-100 text-emerald-700'
+                            }`}
+                          >
+                            ✓
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAttSession('រសៀល')}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-extrabold transition ${
+                          attSession === 'រសៀល'
+                            ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50'
+                        }`}
+                      >
+                        <Sunset className="h-3.5 w-3.5 shrink-0" />
+                        <span>ពេលរសៀល</span>
+                        {afternoonSavedForDate && (
+                          <span
+                            className={`rounded px-1 text-[9px] font-extrabold ${
+                              attSession === 'រសៀល'
+                                ? 'bg-white/25 text-white'
+                                : 'bg-emerald-100 text-emerald-700'
+                            }`}
+                          >
+                            ✓
+                          </span>
+                        )}
+                      </button>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="flex flex-col justify-end">
+                    <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-800">
+                      <CalendarCheck className="h-4 w-4 shrink-0 text-emerald-600" />
+                      <span>ស្រង់វត្តមានគិត ១ ថ្ងៃ (ពេញមួយថ្ងៃ)</span>
+                    </div>
+                  </div>
+                )
               ) : (
                 <>
                   <div>
@@ -621,14 +734,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         {existingForSlot && (
                           <span
                             className={`rounded-md px-1.5 py-0.5 text-[9px] font-extrabold shrink-0 ${
-                              existingForSlot.approvalStatus === 'submitted'
-                                ? 'bg-amber-400 text-amber-950'
-                                : isSelected
+                              isSelected
                                 ? 'bg-white/20 text-white'
                                 : 'bg-emerald-100 text-emerald-800'
                             }`}
                           >
-                            {existingForSlot.approvalStatus === 'submitted' ? 'រង់ចាំ' : '✓'}
+                            ✓
                           </span>
                         )}
                       </button>
@@ -679,13 +790,32 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={isTakeReadOnly}
                   onClick={markAllPresent}
-                  className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-700 whitespace-nowrap"
+                  className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-700 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <CheckCheck className="h-3.5 w-3.5" /> មកទាំងអស់
                 </button>
               </div>
             </div>
+
+            {isLeaderDateLocked && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-900">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Lock className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                  <span>
+                    ប្រធានថ្នាក់អាចបញ្ចូល/កែវត្តមានបានតែថ្ងៃនេះ (<strong>{todayIso}</strong>) ប៉ុណ្ណោះ។ ថ្ងៃផ្សេងត្រូវកែដោយគ្រូ ឬ Admin។
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAttDate(todayIso)}
+                  className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-extrabold text-white shrink-0"
+                >
+                  ត្រឡប់ទៅថ្ងៃនេះ
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Compact High-Density One-Tap Rows (Optimized for 45–60 Students!) */}
@@ -734,9 +864,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             <button
                               key={st}
                               type="button"
+                              disabled={isTakeReadOnly}
                               onClick={() => setStudentStatus(stu.id, st)}
                               title={cfg.label}
-                              className={`flex h-9 w-10 items-center justify-center rounded-xl text-xs font-extrabold transition active:scale-90 ${
+                              className={`flex h-9 w-10 items-center justify-center rounded-xl text-xs font-extrabold transition active:scale-90 disabled:opacity-60 disabled:cursor-not-allowed ${
                                 active
                                   ? `${cfg.color} shadow-sm`
                                   : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
@@ -754,10 +885,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     <div className="mt-2 flex items-center gap-1.5 pl-8">
                       <input
                         type="text"
+                        disabled={isTakeReadOnly}
                         value={entry.note || ''}
                         onChange={(e) => setStudentNote(stu.id, e.target.value)}
                         placeholder="មូលហេតុសុំច្បាប់ ឬសម្គាល់..."
-                        className="flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                        className="flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
                       />
                       {isManager && (
                         <div className="flex items-center gap-1 shrink-0">
@@ -796,10 +928,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </label>
             <input
               type="text"
+              disabled={isTakeReadOnly}
               value={classNote}
               onChange={(e) => setClassNote(e.target.value)}
               placeholder="ឧ. អនាម័យថ្នាក់ស្អាត, សិស្សសុំចេញទៅបន្ទប់ពេទ្យ..."
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs disabled:bg-slate-100 disabled:text-slate-500"
             />
           </div>
 
@@ -817,23 +950,23 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               </span>
             </div>
 
-            {isManager ? (
-              <button
-                type="button"
-                onClick={() => handleSaveAttendance('approved')}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 sm:px-4 py-2 text-xs font-extrabold text-white shadow-sm active:scale-95 transition whitespace-nowrap shrink-0"
-              >
-                <ShieldCheck className="h-4 w-4 shrink-0" /> រក្សាទុក & អនុម័ត
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => handleSaveAttendance('submitted')}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 sm:px-4 py-2 text-xs font-extrabold text-white shadow-sm active:scale-95 transition whitespace-nowrap shrink-0"
-              >
-                <Send className="h-4 w-4 shrink-0" /> ផ្ញើជូនគ្រូពិនិត្យ
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={isTakeReadOnly}
+              onClick={handleSaveAttendance}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 sm:px-4 py-2 text-xs font-extrabold text-white shadow-sm active:scale-95 transition whitespace-nowrap shrink-0 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed"
+            >
+              {isTakeReadOnly ? (
+                <>
+                  <Lock className="h-3.5 w-3.5 shrink-0" />{' '}
+                  {isLeaderDateLocked ? 'មើលបានប៉ុណ្ណោះ' : 'បានចាក់សោ'}
+                </>
+              ) : (
+                <>
+                  <Save className="h-4 w-4 shrink-0" /> រក្សាទុកវត្តមាន
+                </>
+              )}
+            </button>
           </div>
         </div>
       )}
@@ -848,70 +981,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         />
       )}
 
-      {/* ==================== TAB 2: HISTORY & APPROVAL ==================== */}
+      {/* ==================== TAB 2: HISTORY ==================== */}
       {subTab === 'history' && (
         <div className="space-y-4">
-          {isManager && pendingRecords.length > 0 && (
-            <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 space-y-3">
-              <h3 className="text-sm font-extrabold text-amber-950 flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-amber-600" />
-                វត្តមានរង់ចាំអនុម័ត ({pendingRecords.length})
-              </h3>
-              <div className="space-y-2.5">
-                {pendingRecords.map((rec) => {
-                  const absentCnt = Object.values(rec.entries).filter((e) => e.status === 'absent').length;
-                  const permCnt = Object.values(rec.entries).filter((e) => e.status === 'permission').length;
-                  return (
-                    <div
-                      key={rec.id}
-                      className="rounded-2xl border border-amber-200 bg-white p-3.5 shadow-xs space-y-2"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <p className="text-xs font-extrabold text-slate-900">
-                            {rec.date} • ពេល{rec.session}
-                            {rec.periodSlot && rec.periodSlot !== 'session' ? ` • ${rec.periodSlot}` : ''}
-                            {rec.subjectId ? ` (${subjectMap.get(rec.subjectId) || rec.subjectId})` : ''}
-                          </p>
-                          <p className="text-[11px] text-slate-500 mt-0.5">
-                            ផ្ញើដោយ៖ <strong>{rec.recordedByName}</strong>
-                            {rec.teacherName ? ` • គ្រូ៖ ${rec.teacherName}` : ''}
-                          </p>
-                        </div>
-                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                          រង់ចាំអនុម័ត
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px] font-bold">
-                        <span className="text-amber-700">ច្បាប់៖ {permCnt}</span>
-                        <span className="text-rose-700">អត់ច្បាប់៖ {absentCnt}</span>
-                      </div>
-                      {rec.classNote && (
-                        <p className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600">
-                          សម្គាល់៖ {rec.classNote}
-                        </p>
-                      )}
-                      <div className="flex items-center gap-2 pt-1">
-                        <button
-                          onClick={() => handleApproveRecord(rec)}
-                          className="flex-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white"
-                        >
-                          អនុម័តភ្លាម ✓
-                        </button>
-                        <button
-                          onClick={() => loadRecordIntoEditor(rec)}
-                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700"
-                        >
-                          ពិនិត្យ / កែ
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -972,7 +1044,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               {classRecords.slice(0, 20).map((rec) => {
                 const pCnt = Object.values(rec.entries).filter((e) => e.status === 'permission').length;
                 const aCnt = Object.values(rec.entries).filter((e) => e.status === 'absent').length;
-                const stBadge = APPROVAL_STATUS_MAP[rec.approvalStatus || 'approved'];
+                const roleLabel = getRecorderRoleLabel(rec.recordedByRole);
+                const timeStr = formatShortTime(rec.recordedAt);
+                const roleBadgeClass =
+                  rec.recordedByRole === 'admin'
+                    ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                    : rec.recordedByRole === 'class_leader'
+                    ? 'border-sky-200 bg-sky-50 text-sky-800'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800';
                 return (
                   <div
                     key={rec.id}
@@ -985,12 +1064,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           {rec.periodSlot && rec.periodSlot !== 'session' ? ` (${rec.periodSlot})` : ''}
                           {rec.subjectId ? ` • ${subjectMap.get(rec.subjectId) || rec.subjectId}` : ''}
                         </span>
-                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${stBadge.badge}`}>
-                          {stBadge.label}
+                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${roleBadgeClass}`}>
+                          {roleLabel}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        ច្បាប់ {pCnt} • អត់ {aCnt} • ដោយ {rec.recordedByName}
+                        ច្បាប់ {pCnt} • អត់ {aCnt}
+                        {rec.recordedByName ? ` • កត់ដោយ៖ ${rec.recordedByName}` : ''}
+                        {timeStr ? ` • ម៉ោង ${timeStr}` : ''}
                         {rec.teacherName ? ` • គ្រូ៖ ${rec.teacherName}` : ''}
                       </p>
                     </div>

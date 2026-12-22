@@ -1,11 +1,46 @@
 import { ActiveSession, EditLocksConfig } from '../types';
 
+/** Default weekdays with 2 sessions (Morning & Afternoon): Tuesday (2) & Friday (5). */
+export const DEFAULT_DOUBLE_SESSION_WEEKDAYS: number[] = [2, 5];
+
+export const WEEKDAY_OPTIONS_KH: Array<{ day: number; short: string; label: string }> = [
+  { day: 1, short: 'ចន្ទ', label: 'ថ្ងៃចន្ទ' },
+  { day: 2, short: 'អង្គារ', label: 'ថ្ងៃអង្គារ' },
+  { day: 3, short: 'ពុធ', label: 'ថ្ងៃពុធ' },
+  { day: 4, short: 'ព្រហ', label: 'ថ្ងៃព្រហស្បតិ៍' },
+  { day: 5, short: 'សុក្រ', label: 'ថ្ងៃសុក្រ' },
+  { day: 6, short: 'សៅរ៍', label: 'ថ្ងៃសៅរ៍' },
+];
+
+export function normalizeDoubleSessionWeekdays(raw?: unknown): number[] {
+  if (!Array.isArray(raw)) {
+    return [...DEFAULT_DOUBLE_SESSION_WEEKDAYS];
+  }
+  const set = new Set<number>();
+  for (const item of raw) {
+    const n = Number(item);
+    if (Number.isInteger(n) && n >= 0 && n <= 6) {
+      set.add(n);
+    }
+  }
+  return Array.from(set).sort((a, b) => a - b);
+}
+
+export function isDoubleSessionIsoDate(isoDate: string, weekdays?: number[]): boolean {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return false;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  const list = normalizeDoubleSessionWeekdays(weekdays);
+  return list.includes(dt.getDay());
+}
+
 export function getDefaultEditLocksConfig(): EditLocksConfig {
   return {
     teachersLocked: false,
     studentsLocked: false,
     classLeadersLockedByClass: {},
     hourlyAttendanceEnabled: false,
+    doubleSessionWeekdays: [...DEFAULT_DOUBLE_SESSION_WEEKDAYS],
   };
 }
 
@@ -28,6 +63,7 @@ export function normalizeEditLocksConfig(raw?: unknown): EditLocksConfig {
     studentsLocked: Boolean(obj.studentsLocked),
     classLeadersLockedByClass,
     hourlyAttendanceEnabled: Boolean(obj.hourlyAttendanceEnabled),
+    doubleSessionWeekdays: normalizeDoubleSessionWeekdays(obj.doubleSessionWeekdays),
   };
 }
 

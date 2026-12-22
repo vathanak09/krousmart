@@ -50,6 +50,8 @@ export interface EditLocksConfig {
   classLeadersLockedByClass: Record<string, boolean>;
   /** Admin-only toggle: when false (default), attendance is recorded as Full Day (១ ថ្ងៃ) only. */
   hourlyAttendanceEnabled?: boolean;
+  /** Admin-only setting: JS weekday numbers (0=Sun..6=Sat) that study 2 sessions (morning & afternoon). Defaults to [2, 5] (Tue & Fri). */
+  doubleSessionWeekdays?: number[];
 }
 
 export interface SchoolSettings {

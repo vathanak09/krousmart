@@ -2351,6 +2351,15 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleSaveAttendanceRecord = (record: AttendanceRecord) => {
     if (!guardEditableYear()) return;
+    if (session.role === 'class_leader') {
+      const now = new Date();
+      const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      if (record.date !== todayIso) {
+        setYearGuardToast('ប្រធានថ្នាក់អាចបញ្ចូល ឬកែវត្តមានបានតែថ្ងៃនេះប៉ុណ្ណោះ។');
+        window.setTimeout(() => setYearGuardToast(null), 3200);
+        return;
+      }
+    }
     setDb((prev) => {
       if (!prev) return prev;
       const exists = prev.attendanceRecords.some((r) => r.id === record.id);
@@ -3512,6 +3521,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   db={db}
                   activeClass={activeClass}
                   session={session}
+                  editLocked={isYearLocked || isRoleEditLocked}
                   initialTarget={attendanceTarget}
                   onOpenTimetable={() => handleOpenTimetable(activeClass.id)}
                   onSaveAttendanceRecord={handleSaveAttendanceRecord}

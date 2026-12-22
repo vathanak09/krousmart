@@ -908,6 +908,7 @@ interface ParsedEditLocks {
   studentsLocked: boolean;
   classLeadersLockedByClass: Record<string, boolean>;
   hourlyAttendanceEnabled: boolean;
+  doubleSessionWeekdays: number[];
 }
 
 function parseProfileEditLocks(rawTypo: unknown): ParsedEditLocks {
@@ -916,6 +917,7 @@ function parseProfileEditLocks(rawTypo: unknown): ParsedEditLocks {
     studentsLocked: false,
     classLeadersLockedByClass: {},
     hourlyAttendanceEnabled: false,
+    doubleSessionWeekdays: [2, 5],
   };
   if (!rawTypo || typeof rawTypo !== 'object') return empty;
   const rawLocks = (rawTypo as Record<string, unknown>).editLocks;
@@ -927,11 +929,21 @@ function parseProfileEditLocks(rawTypo: unknown): ParsedEditLocks {
       if (k && Boolean(v)) map[k] = true;
     }
   }
+  const doubleSessionWeekdays = Array.isArray(obj.doubleSessionWeekdays)
+    ? Array.from(
+        new Set(
+          obj.doubleSessionWeekdays
+            .map((v) => Number(v))
+            .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+        )
+      ).sort((a, b) => a - b)
+    : [2, 5];
   return {
     teachersLocked: Boolean(obj.teachersLocked),
     studentsLocked: Boolean(obj.studentsLocked),
     classLeadersLockedByClass: map,
     hourlyAttendanceEnabled: Boolean(obj.hourlyAttendanceEnabled),
+    doubleSessionWeekdays,
   };
 }
 
@@ -1094,6 +1106,7 @@ export async function POST(request: Request): Promise<Response> {
         studentsLocked: editLocks.studentsLocked,
         classLeadersLockedByClass: nextMap,
         hourlyAttendanceEnabled: editLocks.hourlyAttendanceEnabled,
+        doubleSessionWeekdays: editLocks.doubleSessionWeekdays,
       };
       const nextTypo = {
         ...rawTypo,

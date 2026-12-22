@@ -1,9 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowRight,
   Award,
-  Bell,
   BookOpen,
   CalendarCheck,
   CheckCircle2,
@@ -85,11 +83,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         .filter((r) => r.classId === activeClass.id)
         .sort((a, b) => b.date.localeCompare(a.date)),
     [db.attendanceRecords, activeClass.id]
-  );
-
-  const pendingApprovals = useMemo(
-    () => classAttendance.filter((r) => r.approvalStatus === 'submitted'),
-    [classAttendance]
   );
 
   const attSummary = useMemo(
@@ -333,7 +326,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // ==================== 2. ADMIN & 3. HOMEROOM TEACHER DASHBOARD ====================
   const schoolActiveStudents = db.students.filter((s) => s.status === 'កំពុងសិក្សា').length;
-  const schoolPendingAll = db.attendanceRecords.filter((r) => r.approvalStatus === 'submitted').length;
 
   const currentTeacher =
     session.role === 'teacher' ? db.teachers.find((t) => t.id === session.accountId) : undefined;
@@ -446,15 +438,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             )}
           </div>
-
-          {schoolPendingAll > 0 && (
-            <div className="flex items-center justify-between rounded-xl bg-amber-400/20 border border-amber-300/30 px-3 py-2 text-xs text-amber-100">
-              <span>មានវត្តមានរង់ចាំអនុម័តសរុបទូទាំងសាលា៖ <strong>{schoolPendingAll}</strong> កំណត់ត្រា</span>
-              <button onClick={() => onNavigate('attendance')} className="font-extrabold underline">
-                មើល →
-              </button>
-            </div>
-          )}
 
           {/* Quick 1-Tap Act as Class Leaders of Active Class for Admin */}
           {appointedLeaders.length > 0 && onActAsClassLeader && (
@@ -593,21 +576,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className="text-[10px] text-amber-200 font-semibold">ស្រី {femaleCount}</p>
           </div>
         </div>
-
-        {pendingApprovals.length > 0 && (
-          <button
-            onClick={() => onNavigate('attendance')}
-            className="mt-4 flex w-full items-center justify-between rounded-2xl bg-amber-400 px-3.5 py-2.5 text-left text-indigo-950 shadow-sm active:scale-[0.99] transition"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <Bell className="h-4 w-4 shrink-0 animate-bounce" />
-              <span className="text-xs font-extrabold truncate">
-                ប្រធាន/អនុប្រធានផ្ញើវត្តមាន {pendingApprovals.length} កំណត់ត្រា រង់ចាំអនុម័ត
-              </span>
-            </div>
-            <ArrowRight className="h-4 w-4 shrink-0" />
-          </button>
-        )}
       </div>
 
       {/* 4 Compact Mobile KPI Cards */}

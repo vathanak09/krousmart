@@ -3518,6 +3518,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   editLocked={isYearLocked || (session.role === 'teacher' && isRoleEditLocked)}
                   initialTarget={attendanceTarget}
                   onOpenTimetable={() => handleOpenTimetable(activeClass.id)}
+                  onOpenSeatingChart={() => navigateToTab('seating')}
                   onSaveAttendanceRecord={handleSaveAttendanceRecord}
                   onDeleteAttendanceRecord={handleDeleteAttendanceRecord}
                   onSaveClassDailyLog={handleSaveClassDailyLog}

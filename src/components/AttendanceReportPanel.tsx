@@ -3,6 +3,8 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
+  Grid,
+  List,
   Printer,
 } from 'lucide-react';
 import { AppDatabase, AttendanceRecord, Classroom } from '../types';
@@ -12,6 +14,7 @@ import {
 } from '../utils/editLocks';
 import { AppDatePicker } from './ui/SystemControls';
 import { OfficialSchoolHeader, OfficialSignatureFooter } from './OfficialSchoolHeader';
+import { AttendanceSeatingGrid } from './AttendanceSeatingGrid';
 
 type ReportMode = 'daily' | 'weekly' | 'monthly';
 
@@ -20,6 +23,7 @@ interface AttendanceReportPanelProps {
   activeClass: Classroom;
   records?: AttendanceRecord[];
   isReadOnlyViewer?: boolean;
+  onOpenSeatingChart?: () => void;
 }
 
 function getLocalTodayIso(): string {
@@ -89,9 +93,11 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
   db,
   activeClass,
   records,
+  onOpenSeatingChart,
 }) => {
   const todayIso = getLocalTodayIso();
   const [mode, setMode] = useState<ReportMode>('daily');
+  const [dailyLayout, setDailyLayout] = useState<'list' | 'seating'>('list');
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [selectedMonth, setSelectedMonth] = useState<string>(todayIso.slice(0, 7));
   const doubleSessionWeekdays = useMemo(
@@ -403,12 +409,63 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
               <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center text-xs text-slate-500">
                 មិនទាន់មានការស្រង់វត្តមានសម្រាប់ថ្ងៃ <strong>{selectedDate}</strong> ទេ។
               </div>
-            ) : dailyData.absentList.length === 0 && dailyData.permList.length === 0 ? (
-              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-6 text-center text-sm font-bold text-emerald-800">
-                សិស្សទាំង {classStudents.length} នាក់បានមករៀនគ្រប់គ្នា! ✓
-              </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2 print:hidden">
+                  <span className="text-[11px] font-bold text-slate-500">
+                    ទម្រង់បង្ហាញវត្តមានថ្ងៃ {selectedDate}
+                  </span>
+                  <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setDailyLayout('list')}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap transition ${
+                        dailyLayout === 'list'
+                          ? 'bg-white text-indigo-700 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <List className="h-3.5 w-3.5" /> បញ្ជី
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDailyLayout('seating')}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap transition ${
+                        dailyLayout === 'seating'
+                          ? 'bg-white text-indigo-700 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Grid className="h-3.5 w-3.5" /> ប្លង់តុ
+                    </button>
+                  </div>
+                </div>
+
+                {dailyLayout === 'seating' ? (
+                  <AttendanceSeatingGrid
+                    activeClass={activeClass}
+                    classStudents={classStudents}
+                    readOnly
+                    contextLabel={selectedDate}
+                    getEntry={(stuId) => {
+                      const dayRecs = recordsByDate.get(selectedDate) || [];
+                      const status = resolveDayStatusForStudent(dayRecs, stuId);
+                      const note = dayRecs
+                        .filter((r) => (r.entries?.[stuId]?.status || 'present') === status)
+                        .map((r) => r.entries?.[stuId]?.note?.trim())
+                        .filter(Boolean)
+                        .join('; ');
+                      return { status, note };
+                    }}
+                    onOpenSeatingChart={onOpenSeatingChart}
+                    onSwitchToList={() => setDailyLayout('list')}
+                  />
+                ) : dailyData.absentList.length === 0 && dailyData.permList.length === 0 ? (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-6 text-center text-sm font-bold text-emerald-800">
+                    សិស្សទាំង {classStudents.length} នាក់បានមករៀនគ្រប់គ្នា! ✓
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 <div className="rounded-2xl border border-rose-200 bg-rose-50/30 p-3.5 space-y-2">
                   <h4 className="text-xs font-extrabold text-rose-800">
                     សិស្សអត់ច្បាប់ / អវត្តមាន (A) — {dailyData.absentList.length} នាក់
@@ -462,6 +519,8 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
                     </div>
                   )}
                 </div>
+              </div>
+                )}
               </div>
             )}
           </div>

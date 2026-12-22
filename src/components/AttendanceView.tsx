@@ -8,6 +8,8 @@ import {
   Clock,
   Copy,
   FileBarChart2,
+  Grid,
+  List,
   Lock,
   MessageSquare,
   Phone,
@@ -42,6 +44,7 @@ import {
 } from '../utils/editLocks';
 import { calculateAttendanceSummaries } from '../utils/grading';
 import { AttendanceReportPanel } from './AttendanceReportPanel';
+import { AttendanceSeatingGrid } from './AttendanceSeatingGrid';
 
 export interface AttendanceSlotTarget {
   classId?: string;
@@ -59,6 +62,7 @@ interface AttendanceViewProps {
   editLocked?: boolean;
   initialTarget?: AttendanceSlotTarget | null;
   onOpenTimetable?: () => void;
+  onOpenSeatingChart?: () => void;
   onSaveAttendanceRecord: (record: AttendanceRecord) => void;
   onDeleteAttendanceRecord: (recordId: string) => void;
   onSaveClassDailyLog: (log: ClassDailyLog) => void;
@@ -93,6 +97,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   editLocked = false,
   initialTarget,
   onOpenTimetable,
+  onOpenSeatingChart,
   onSaveAttendanceRecord,
   onDeleteAttendanceRecord,
   onSaveClassDailyLog,
@@ -176,9 +181,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [toastMsg, setToastMsg] = useState<string>('');
   const [monthFilter, setMonthFilter] = useState<string>('');
 
-  // Fast 45-60 student filters
+  // Fast 45-60 student filters + List / Seating Chart view toggle
   const [studentSearch, setStudentSearch] = useState<string>('');
   const [statusViewFilter, setStatusViewFilter] = useState<'all' | 'marked' | 'present'>('all');
+  const [takeViewMode, setTakeViewMode] = useState<'list' | 'seating'>('list');
 
   // Daily journal form
   const [journalForm, setJournalForm] = useState<{
@@ -756,38 +762,70 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </div>
             )}
 
-            {/* Fast Search + Quick Filter Chips for 45-60 Students */}
+            {/* Fast Search + Quick Filter Chips + List/Seating Switch */}
             <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-100">
-              <div className="relative flex-1">
-                <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
-                <input
-                  type="text"
-                  value={studentSearch}
-                  onChange={(e) => setStudentSearch(e.target.value)}
-                  placeholder="ស្វែងរកលេខរៀង (ឧ. 25) ឬឈ្មោះសិស្ស..."
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs font-semibold focus:border-indigo-500 focus:bg-white focus:outline-none"
-                />
-              </div>
+              {takeViewMode === 'list' && (
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={studentSearch}
+                    onChange={(e) => setStudentSearch(e.target.value)}
+                    placeholder="ស្វែងរកលេខរៀង (ឧ. 25) ឬឈ្មោះសិស្ស..."
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs font-semibold focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+              )}
 
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                <button
-                  type="button"
-                  onClick={() => setStatusViewFilter('all')}
-                  className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold whitespace-nowrap ${
-                    statusViewFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  ទាំងអស់ ({classStudents.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setStatusViewFilter('marked')}
-                  className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold whitespace-nowrap ${
-                    statusViewFilter === 'marked' ? 'bg-rose-600 text-white' : 'bg-rose-50 text-rose-700'
-                  }`}
-                >
-                  អវត្តមាន ({markedCount})
-                </button>
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar sm:ml-auto">
+                <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setTakeViewMode('list')}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap transition ${
+                      takeViewMode === 'list'
+                        ? 'bg-white text-indigo-700 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <List className="h-3.5 w-3.5" /> បញ្ជី
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTakeViewMode('seating')}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap transition ${
+                      takeViewMode === 'seating'
+                        ? 'bg-white text-indigo-700 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Grid className="h-3.5 w-3.5" /> ប្លង់តុ
+                  </button>
+                </div>
+
+                {takeViewMode === 'list' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setStatusViewFilter('all')}
+                      className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold whitespace-nowrap ${
+                        statusViewFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      ទាំងអស់ ({classStudents.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStatusViewFilter('marked')}
+                      className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold whitespace-nowrap ${
+                        statusViewFilter === 'marked' ? 'bg-rose-600 text-white' : 'bg-rose-50 text-rose-700'
+                      }`}
+                    >
+                      អវត្តមាន ({markedCount})
+                    </button>
+                  </>
+                )}
+
                 <button
                   type="button"
                   disabled={isTakeReadOnly}
@@ -818,11 +856,31 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             )}
           </div>
 
-          {/* Compact High-Density One-Tap Rows (Optimized for 45–60 Students!) */}
+          {/* Seating Chart Mode OR Compact High-Density One-Tap List Rows */}
           {classStudents.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
               មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។ សូមបញ្ចូលបញ្ជីសិស្សក្នុង «សិស្ស» ជាមុនសិន។
             </div>
+          ) : takeViewMode === 'seating' ? (
+            <AttendanceSeatingGrid
+              activeClass={activeClass}
+              classStudents={classStudents}
+              getEntry={(stuId) => {
+                const raw = resolvedEntries[stuId] || { status: 'present', note: '' };
+                return {
+                  status: raw.status === 'late' ? 'present' : raw.status,
+                  note: raw.note,
+                };
+              }}
+              disabled={isTakeReadOnly}
+              showContactActions={isManager}
+              contextLabel={`${attDate} • ${attSession}`}
+              onSetStudentStatus={setStudentStatus}
+              onSetStudentNote={setStudentNote}
+              onCopyGuardianAlert={copyGuardianAlert}
+              onOpenSeatingChart={onOpenSeatingChart}
+              onSwitchToList={() => setTakeViewMode('list')}
+            />
           ) : (
           <div className="space-y-1.5">
             {visibleStudents.map(({ stu, rollNo }) => {
@@ -978,6 +1036,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           activeClass={activeClass}
           records={classRecords}
           isReadOnlyViewer={!isManager}
+          onOpenSeatingChart={onOpenSeatingChart}
         />
       )}
 

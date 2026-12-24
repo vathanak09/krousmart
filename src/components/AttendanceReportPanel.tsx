@@ -6,6 +6,7 @@ import {
   Grid,
   List,
   Printer,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { AppDatabase, AttendanceRecord, Classroom } from '../types';
 import {
@@ -14,6 +15,12 @@ import {
 } from '../utils/editLocks';
 import { AppDatePicker } from './ui/SystemControls';
 import { OfficialSchoolHeader, OfficialSignatureFooter } from './OfficialSchoolHeader';
+import {
+  OfficialPrintFooter,
+  OfficialPrintHeader,
+  resolveTeacherContact,
+} from './OfficialPrintFrame';
+import { GlobalPrintModal } from './GlobalPrintModal';
 import { AttendanceSeatingGrid } from './AttendanceSeatingGrid';
 
 type ReportMode = 'daily' | 'weekly' | 'monthly';
@@ -104,6 +111,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
   const [dailyLayout, setDailyLayout] = useState<'list' | 'seating'>('list');
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [localMonth, setLocalMonth] = useState<string>(todayIso.slice(0, 7));
+  const [printModalOpen, setPrintModalOpen] = useState(false);
   const selectedMonth = controlledMonth || localMonth;
   const setSelectedMonth = (month: string) => {
     setLocalMonth(month);
@@ -237,12 +245,424 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
     return { days, rows, recordedDays, overallRate };
   }, [selectedMonth, classStudents, recordsByDate]);
 
+  const { teacherName: resolvedTeacherName, teacherPhone: resolvedTeacherPhone } = useMemo(
+    () => resolveTeacherContact(db, activeClass),
+    [db, activeClass]
+  );
+
   const modeTitle =
     mode === 'daily'
       ? `របាយការណ៍វត្តមានប្រចាំថ្ងៃ (${selectedDate})`
       : mode === 'weekly'
       ? `របាយការណ៍វត្តមានប្រចាំសប្តាហ៍ (${weekDays[0]?.iso} → ${weekDays[5]?.iso})`
       : `របាយការណ៍វត្តមានប្រចាំខែ (${selectedMonth})`;
+
+  const reportSubtitle = `ថ្នាក់ ${activeClass.name} • សិស្សសរុប ${classStudents.length} នាក់`;
+
+  const renderReportBody = (isPrintPreview: boolean) => (
+    <>
+      {/* DAILY VIEW */}
+      {mode === 'daily' && (
+        <div className="space-y-4">
+          {isSelectedDateDouble && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] font-bold text-sky-900">
+              <span>ថ្ងៃរៀន ២ ពេល (ព្រឹក & រសៀល)</span>
+              <span className="text-sky-700">
+                បានស្រង់ {(recordsByDate.get(selectedDate) || []).length} កំណត់ត្រា
+                {(recordsByDate.get(selectedDate) || []).length > 0
+                  ? ` (${Array.from(
+                      new Set((recordsByDate.get(selectedDate) || []).map((r) => r.session))
+                    ).join(', ')})`
+                  : ''}
+              </span>
+            </div>
+          )}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-center">
+              <p className="text-[11px] font-semibold text-slate-500">សិស្សសរុប</p>
+              <p className="text-lg font-extrabold text-slate-900">{classStudents.length}</p>
+            </div>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-center">
+              <p className="text-[11px] font-semibold text-emerald-700">វត្តមាន (✓)</p>
+              <p className="text-lg font-extrabold text-emerald-700">
+                {dailyData.hasRecord ? dailyData.presentCount : '—'}
+              </p>
+            </div>
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-center">
+              <p className="text-[11px] font-semibold text-amber-700">ច្បាប់ (P)</p>
+              <p className="text-lg font-extrabold text-amber-700">
+                {dailyData.hasRecord ? dailyData.permList.length : '—'}
+              </p>
+            </div>
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-center">
+              <p className="text-[11px] font-semibold text-rose-700">អត់ច្បាប់ (A)</p>
+              <p className="text-lg font-extrabold text-rose-700">
+                {dailyData.hasRecord ? dailyData.absentList.length : '—'}
+              </p>
+            </div>
+          </div>
+
+          {!dailyData.hasRecord ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center text-xs text-slate-500">
+              មិនទាន់មានការស្រង់វត្តមានសម្រាប់ថ្ងៃ <strong>{selectedDate}</strong> ទេ។
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {!isPrintPreview && (
+                <div className="flex items-center justify-between gap-2 print:hidden">
+                  <span className="text-[11px] font-bold text-slate-500">
+                    ទម្រង់បង្ហាញវត្តមានថ្ងៃ {selectedDate}
+                  </span>
+                  <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setDailyLayout('list')}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap transition ${
+                        dailyLayout === 'list'
+                          ? 'bg-white text-indigo-700 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <List className="h-3.5 w-3.5" /> បញ្ជី
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDailyLayout('seating')}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap transition ${
+                        dailyLayout === 'seating'
+                          ? 'bg-white text-indigo-700 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Grid className="h-3.5 w-3.5" /> ប្លង់តុ
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {dailyLayout === 'seating' && !isPrintPreview ? (
+                <AttendanceSeatingGrid
+                  activeClass={activeClass}
+                  classStudents={classStudents}
+                  readOnly
+                  contextLabel={selectedDate}
+                  getEntry={(stuId) => {
+                    const dayRecs = recordsByDate.get(selectedDate) || [];
+                    const status = resolveDayStatusForStudent(dayRecs, stuId);
+                    const note = dayRecs
+                      .filter((r) => (r.entries?.[stuId]?.status || 'present') === status)
+                      .map((r) => r.entries?.[stuId]?.note?.trim())
+                      .filter(Boolean)
+                      .join('; ');
+                    return { status, note };
+                  }}
+                  onOpenSeatingChart={onOpenSeatingChart}
+                  onSwitchToList={() => setDailyLayout('list')}
+                />
+              ) : dailyData.absentList.length === 0 && dailyData.permList.length === 0 ? (
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-6 text-center text-sm font-bold text-emerald-800">
+                  សិស្សទាំង {classStudents.length} នាក់បានមករៀនគ្រប់គ្នា! ✓
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  <div className="rounded-2xl border border-rose-200 bg-rose-50/30 p-3.5 space-y-2">
+                    <h4 className="text-xs font-extrabold text-rose-800">
+                      សិស្សអត់ច្បាប់ / អវត្តមាន (A) — {dailyData.absentList.length} នាក់
+                    </h4>
+                    {dailyData.absentList.length === 0 ? (
+                      <p className="text-xs text-slate-500">មិនមានទេ</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {dailyData.absentList.map(({ stu, note, slotInfo }, idx) => (
+                          <div
+                            key={stu.id}
+                            className="flex items-start justify-between gap-2 rounded-xl bg-white border border-rose-100 px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900 truncate">
+                                {idx + 1}. {stu.fullNameKh}{' '}
+                                <span className="text-slate-400 font-normal">({stu.gender})</span>
+                              </p>
+                              {note && <p className="text-[11px] text-rose-700 mt-0.5">{note}</p>}
+                            </div>
+                            {slotInfo && (
+                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 shrink-0">
+                                {slotInfo}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/30 p-3.5 space-y-2">
+                    <h4 className="text-xs font-extrabold text-amber-800">
+                      សិស្សសុំច្បាប់ (P) — {dailyData.permList.length} នាក់
+                    </h4>
+                    {dailyData.permList.length === 0 ? (
+                      <p className="text-xs text-slate-500">មិនមានទេ</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {dailyData.permList.map(({ stu, note, slotInfo }, idx) => (
+                          <div
+                            key={stu.id}
+                            className="flex items-start justify-between gap-2 rounded-xl bg-white border border-amber-100 px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900 truncate">
+                                {idx + 1}. {stu.fullNameKh}{' '}
+                                <span className="text-slate-400 font-normal">({stu.gender})</span>
+                              </p>
+                              {note && <p className="text-[11px] text-amber-700 mt-0.5">{note}</p>}
+                            </div>
+                            {slotInfo && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 shrink-0">
+                                {slotInfo}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* WEEKLY VIEW */}
+      {mode === 'weekly' && (
+        <div className="space-y-2">
+          <p className="text-[11px] text-slate-500">
+            ថ្ងៃបានស្រង់ក្នុងសប្តាហ៍៖{' '}
+            <strong className="text-slate-900">{weeklyData.recordedDays} / 6 ថ្ងៃ</strong> •{' '}
+            <span className="text-emerald-700 font-bold">✓ = មក</span> •{' '}
+            <span className="text-amber-700 font-bold">P = ច្បាប់</span> •{' '}
+            <span className="text-rose-700 font-bold">A = អត់ច្បាប់</span>
+          </p>
+          <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-100 text-slate-700">
+                  <th className="p-2 border border-slate-200 text-center w-10">ល.រ</th>
+                  <th
+                    className={`p-2 border border-slate-200 text-left min-w-[130px] bg-slate-100 ${
+                      isPrintPreview ? '' : 'sticky left-0 z-10'
+                    }`}
+                  >
+                    គោត្តនាម និងនាម
+                  </th>
+                  <th className="p-2 border border-slate-200 text-center w-12">ភេទ</th>
+                  {weekDays.map((d) => {
+                    const isDouble = isDoubleSessionIsoDate(d.iso, doubleSessionWeekdays);
+                    return (
+                      <th
+                        key={d.iso}
+                        className="p-1.5 border border-slate-200 text-center min-w-[44px]"
+                      >
+                        <div className="flex items-center justify-center gap-0.5">
+                          <span>{d.label}</span>
+                          {isDouble && (
+                            <span
+                              title="ថ្ងៃរៀន ២ ពេល (ព្រឹក/រសៀល)"
+                              className="rounded bg-sky-100 px-1 text-[8.5px] font-extrabold text-sky-700"
+                            >
+                              2×
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[9.5px] font-normal text-slate-500">{d.dayNum}</div>
+                      </th>
+                    );
+                  })}
+                  <th className="p-1.5 border border-slate-200 text-center bg-emerald-50 text-emerald-800 w-10">
+                    ✓
+                  </th>
+                  <th className="p-1.5 border border-slate-200 text-center bg-amber-50 text-amber-800 w-10">
+                    P
+                  </th>
+                  <th className="p-1.5 border border-slate-200 text-center bg-rose-50 text-rose-800 w-10">
+                    A
+                  </th>
+                  <th className="p-1.5 border border-slate-200 text-center w-14">អត្រា</th>
+                </tr>
+              </thead>
+              <tbody>
+                {weeklyData.rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={13} className="p-6 text-center text-xs text-slate-500">
+                      មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។
+                    </td>
+                  </tr>
+                ) : (
+                  weeklyData.rows.map((r, idx) => (
+                    <tr key={r.stu.id} className="hover:bg-slate-50/70">
+                      <td className="p-1.5 border border-slate-200 text-center text-slate-500">
+                        {idx + 1}
+                      </td>
+                      <td
+                        className={`p-1.5 border border-slate-200 font-bold text-slate-900 bg-white whitespace-nowrap ${
+                          isPrintPreview ? '' : 'sticky left-0'
+                        }`}
+                      >
+                        {r.stu.fullNameKh}
+                      </td>
+                      <td className="p-1.5 border border-slate-200 text-center">{r.stu.gender}</td>
+                      {r.cells.map((st, ci) => (
+                        <td
+                          key={ci}
+                          className="p-1.5 border border-slate-200 text-center font-extrabold"
+                        >
+                          {st === 'present' ? (
+                            <span className="text-emerald-600">✓</span>
+                          ) : st === 'permission' ? (
+                            <span className="inline-block rounded bg-amber-100 px-1.5 text-amber-800">
+                              P
+                            </span>
+                          ) : st === 'absent' ? (
+                            <span className="inline-block rounded bg-rose-100 px-1.5 text-rose-800">
+                              A
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">·</span>
+                          )}
+                        </td>
+                      ))}
+                      <td className="p-1.5 border border-slate-200 text-center font-bold text-emerald-700 bg-emerald-50/30">
+                        {r.present}
+                      </td>
+                      <td className="p-1.5 border border-slate-200 text-center font-bold text-amber-700 bg-amber-50/30">
+                        {r.permission}
+                      </td>
+                      <td className="p-1.5 border border-slate-200 text-center font-bold text-rose-700 bg-rose-50/30">
+                        {r.absent}
+                      </td>
+                      <td className="p-1.5 border border-slate-200 text-center font-extrabold">
+                        {r.total > 0 ? `${r.rate}%` : '—'}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* MONTHLY VIEW */}
+      {mode === 'monthly' && (
+        <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
+          <table className="w-full text-[11px] border-collapse">
+            <thead>
+              <tr className="bg-slate-100 text-slate-700">
+                <th className="p-1 border border-slate-200 text-center w-8">ល.រ</th>
+                <th
+                  className={`p-1.5 border border-slate-200 text-left min-w-[120px] bg-slate-100 ${
+                    isPrintPreview ? '' : 'sticky left-0 z-10'
+                  }`}
+                >
+                  គោត្តនាម និងនាម
+                </th>
+                {monthlyData.days.map((d) => {
+                  const isDouble = isDoubleSessionIsoDate(d.iso, doubleSessionWeekdays);
+                  return (
+                    <th
+                      key={d.iso}
+                      title={isDouble ? 'ថ្ងៃរៀន ២ ពេល (ព្រឹក/រសៀល)' : undefined}
+                      className={`p-0.5 border border-slate-200 text-center min-w-[18px] text-[10px] ${
+                        isDouble ? 'bg-sky-50 text-sky-800' : ''
+                      }`}
+                    >
+                      <div>{d.dayNum}</div>
+                      {isDouble && (
+                        <div className="text-[7px] leading-none font-extrabold text-sky-600">
+                          2×
+                        </div>
+                      )}
+                    </th>
+                  );
+                })}
+                <th className="p-1 border border-slate-200 text-center bg-emerald-50 text-emerald-800">
+                  ✓
+                </th>
+                <th className="p-1 border border-slate-200 text-center bg-amber-50 text-amber-800">
+                  P
+                </th>
+                <th className="p-1 border border-slate-200 text-center bg-rose-50 text-rose-800">
+                  A
+                </th>
+                <th className="p-1 border border-slate-200 text-center">%</th>
+              </tr>
+            </thead>
+            <tbody>
+              {monthlyData.rows.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={monthlyData.days.length + 6}
+                    className="p-6 text-center text-xs text-slate-500"
+                  >
+                    មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។
+                  </td>
+                </tr>
+              ) : (
+                monthlyData.rows.map((r, idx) => (
+                  <tr key={r.stu.id} className="hover:bg-slate-50/70">
+                    <td className="p-1 border border-slate-200 text-center text-slate-500">
+                      {idx + 1}
+                    </td>
+                    <td
+                      className={`p-1 border border-slate-200 font-bold text-slate-900 bg-white whitespace-nowrap ${
+                        isPrintPreview ? '' : 'sticky left-0'
+                      }`}
+                    >
+                      {r.stu.fullNameKh}
+                    </td>
+                    {r.cells.map((st, ci) => (
+                      <td
+                        key={ci}
+                        className={`p-0.5 border border-slate-200 text-center font-bold text-[10px] ${
+                          st === 'absent'
+                            ? 'bg-rose-100 text-rose-800'
+                            : st === 'permission'
+                            ? 'bg-amber-100 text-amber-800'
+                            : st === 'present'
+                            ? 'text-emerald-600'
+                            : 'text-slate-200'
+                        }`}
+                      >
+                        {st === 'absent'
+                          ? 'A'
+                          : st === 'permission'
+                          ? 'P'
+                          : st === 'present'
+                          ? '✓'
+                          : '·'}
+                      </td>
+                    ))}
+                    <td className="p-1 border border-slate-200 text-center font-bold text-emerald-700 bg-emerald-50/30">
+                      {r.present}
+                    </td>
+                    <td className="p-1 border border-slate-200 text-center font-bold text-amber-700 bg-amber-50/30">
+                      {r.permission}
+                    </td>
+                    <td className="p-1 border border-slate-200 text-center font-bold text-rose-700 bg-rose-50/30">
+                      {r.absent}
+                    </td>
+                    <td className="p-1 border border-slate-200 text-center font-extrabold">
+                      {r.total > 0 ? `${r.rate}%` : '—'}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
 
   return (
     <div className="space-y-4">
@@ -272,10 +692,12 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
 
           <button
             type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 whitespace-nowrap"
+            onClick={() => setPrintModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-indigo-700 whitespace-nowrap"
           >
-            <Printer className="h-3.5 w-3.5" /> Print A4
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <Printer className="h-3.5 w-3.5" />
+            <span>កំណត់ & Print A4</span>
           </button>
         </div>
 
@@ -367,346 +789,11 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
           <OfficialSchoolHeader
             settings={db.settings}
             title={modeTitle}
-            subtitle={`ថ្នាក់ ${activeClass.name} • សិស្សសរុប ${classStudents.length} នាក់`}
+            subtitle={reportSubtitle}
           />
         </div>
 
-        {/* DAILY VIEW */}
-        {mode === 'daily' && (
-          <div className="space-y-4">
-            {isSelectedDateDouble && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] font-bold text-sky-900">
-                <span>ថ្ងៃរៀន ២ ពេល (ព្រឹក & រសៀល)</span>
-                <span className="text-sky-700">
-                  បានស្រង់ {(recordsByDate.get(selectedDate) || []).length} កំណត់ត្រា
-                  {(recordsByDate.get(selectedDate) || []).length > 0
-                    ? ` (${Array.from(
-                        new Set(
-                          (recordsByDate.get(selectedDate) || []).map((r) => r.session)
-                        )
-                      ).join(', ')})`
-                    : ''}
-                </span>
-              </div>
-            )}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-center">
-                <p className="text-[11px] font-semibold text-slate-500">សិស្សសរុប</p>
-                <p className="text-lg font-extrabold text-slate-900">{classStudents.length}</p>
-              </div>
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-center">
-                <p className="text-[11px] font-semibold text-emerald-700">វត្តមាន (✓)</p>
-                <p className="text-lg font-extrabold text-emerald-700">
-                  {dailyData.hasRecord ? dailyData.presentCount : '—'}
-                </p>
-              </div>
-              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-center">
-                <p className="text-[11px] font-semibold text-amber-700">ច្បាប់ (P)</p>
-                <p className="text-lg font-extrabold text-amber-700">
-                  {dailyData.hasRecord ? dailyData.permList.length : '—'}
-                </p>
-              </div>
-              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-center">
-                <p className="text-[11px] font-semibold text-rose-700">អត់ច្បាប់ (A)</p>
-                <p className="text-lg font-extrabold text-rose-700">
-                  {dailyData.hasRecord ? dailyData.absentList.length : '—'}
-                </p>
-              </div>
-            </div>
-
-            {!dailyData.hasRecord ? (
-              <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center text-xs text-slate-500">
-                មិនទាន់មានការស្រង់វត្តមានសម្រាប់ថ្ងៃ <strong>{selectedDate}</strong> ទេ។
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2 print:hidden">
-                  <span className="text-[11px] font-bold text-slate-500">
-                    ទម្រង់បង្ហាញវត្តមានថ្ងៃ {selectedDate}
-                  </span>
-                  <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setDailyLayout('list')}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap transition ${
-                        dailyLayout === 'list'
-                          ? 'bg-white text-indigo-700 shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <List className="h-3.5 w-3.5" /> បញ្ជី
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDailyLayout('seating')}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap transition ${
-                        dailyLayout === 'seating'
-                          ? 'bg-white text-indigo-700 shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Grid className="h-3.5 w-3.5" /> ប្លង់តុ
-                    </button>
-                  </div>
-                </div>
-
-                {dailyLayout === 'seating' ? (
-                  <AttendanceSeatingGrid
-                    activeClass={activeClass}
-                    classStudents={classStudents}
-                    readOnly
-                    contextLabel={selectedDate}
-                    getEntry={(stuId) => {
-                      const dayRecs = recordsByDate.get(selectedDate) || [];
-                      const status = resolveDayStatusForStudent(dayRecs, stuId);
-                      const note = dayRecs
-                        .filter((r) => (r.entries?.[stuId]?.status || 'present') === status)
-                        .map((r) => r.entries?.[stuId]?.note?.trim())
-                        .filter(Boolean)
-                        .join('; ');
-                      return { status, note };
-                    }}
-                    onOpenSeatingChart={onOpenSeatingChart}
-                    onSwitchToList={() => setDailyLayout('list')}
-                  />
-                ) : dailyData.absentList.length === 0 && dailyData.permList.length === 0 ? (
-                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-6 text-center text-sm font-bold text-emerald-800">
-                    សិស្សទាំង {classStudents.length} នាក់បានមករៀនគ្រប់គ្នា! ✓
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                <div className="rounded-2xl border border-rose-200 bg-rose-50/30 p-3.5 space-y-2">
-                  <h4 className="text-xs font-extrabold text-rose-800">
-                    សិស្សអត់ច្បាប់ / អវត្តមាន (A) — {dailyData.absentList.length} នាក់
-                  </h4>
-                  {dailyData.absentList.length === 0 ? (
-                    <p className="text-xs text-slate-500">មិនមានទេ</p>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {dailyData.absentList.map(({ stu, note, slotInfo }, idx) => (
-                        <div key={stu.id} className="flex items-start justify-between gap-2 rounded-xl bg-white border border-rose-100 px-3 py-2 text-xs">
-                          <div className="min-w-0">
-                            <p className="font-bold text-slate-900 truncate">
-                              {idx + 1}. {stu.fullNameKh} <span className="text-slate-400 font-normal">({stu.gender})</span>
-                            </p>
-                            {note && <p className="text-[11px] text-rose-700 mt-0.5">{note}</p>}
-                          </div>
-                          {slotInfo && (
-                            <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 shrink-0">
-                              {slotInfo}
-                            </span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="rounded-2xl border border-amber-200 bg-amber-50/30 p-3.5 space-y-2">
-                  <h4 className="text-xs font-extrabold text-amber-800">
-                    សិស្សសុំច្បាប់ (P) — {dailyData.permList.length} នាក់
-                  </h4>
-                  {dailyData.permList.length === 0 ? (
-                    <p className="text-xs text-slate-500">មិនមានទេ</p>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {dailyData.permList.map(({ stu, note, slotInfo }, idx) => (
-                        <div key={stu.id} className="flex items-start justify-between gap-2 rounded-xl bg-white border border-amber-100 px-3 py-2 text-xs">
-                          <div className="min-w-0">
-                            <p className="font-bold text-slate-900 truncate">
-                              {idx + 1}. {stu.fullNameKh} <span className="text-slate-400 font-normal">({stu.gender})</span>
-                            </p>
-                            {note && <p className="text-[11px] text-amber-700 mt-0.5">{note}</p>}
-                          </div>
-                          {slotInfo && (
-                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 shrink-0">
-                              {slotInfo}
-                            </span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* WEEKLY VIEW */}
-        {mode === 'weekly' && (
-          <div className="space-y-2">
-            <p className="text-[11px] text-slate-500">
-              ថ្ងៃបានស្រង់ក្នុងសប្តាហ៍៖ <strong className="text-slate-900">{weeklyData.recordedDays} / 6 ថ្ងៃ</strong> •{' '}
-              <span className="text-emerald-700 font-bold">✓ = មក</span> •{' '}
-              <span className="text-amber-700 font-bold">P = ច្បាប់</span> •{' '}
-              <span className="text-rose-700 font-bold">A = អត់ច្បាប់</span>
-            </p>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs border-collapse">
-                <thead>
-                  <tr className="bg-slate-100 text-slate-700">
-                    <th className="p-2 border border-slate-200 text-center w-10">ល.រ</th>
-                    <th className="p-2 border border-slate-200 text-left min-w-[140px] sticky left-0 bg-slate-100 z-10">
-                      គោត្តនាម និងនាម
-                    </th>
-                    <th className="p-2 border border-slate-200 text-center w-12">ភេទ</th>
-                    {weekDays.map((d) => {
-                      const isDouble = isDoubleSessionIsoDate(d.iso, doubleSessionWeekdays);
-                      return (
-                        <th key={d.iso} className="p-1.5 border border-slate-200 text-center min-w-[46px]">
-                          <div className="flex items-center justify-center gap-0.5">
-                            <span>{d.label}</span>
-                            {isDouble && (
-                              <span
-                                title="ថ្ងៃរៀន ២ ពេល (ព្រឹក/រសៀល)"
-                                className="rounded bg-sky-100 px-1 text-[8.5px] font-extrabold text-sky-700"
-                              >
-                                2×
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[9.5px] font-normal text-slate-500">{d.dayNum}</div>
-                        </th>
-                      );
-                    })}
-                    <th className="p-1.5 border border-slate-200 text-center bg-emerald-50 text-emerald-800 w-12">✓</th>
-                    <th className="p-1.5 border border-slate-200 text-center bg-amber-50 text-amber-800 w-12">P</th>
-                    <th className="p-1.5 border border-slate-200 text-center bg-rose-50 text-rose-800 w-12">A</th>
-                    <th className="p-1.5 border border-slate-200 text-center w-16">អត្រា</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {weeklyData.rows.length === 0 ? (
-                    <tr>
-                      <td colSpan={13} className="p-6 text-center text-xs text-slate-500">
-                        មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។
-                      </td>
-                    </tr>
-                  ) : (
-                    weeklyData.rows.map((r, idx) => (
-                      <tr key={r.stu.id} className="hover:bg-slate-50/70">
-                        <td className="p-1.5 border border-slate-200 text-center text-slate-500">{idx + 1}</td>
-                        <td className="p-1.5 border border-slate-200 font-bold text-slate-900 sticky left-0 bg-white whitespace-nowrap">
-                          {r.stu.fullNameKh}
-                        </td>
-                        <td className="p-1.5 border border-slate-200 text-center">{r.stu.gender}</td>
-                        {r.cells.map((st, ci) => (
-                          <td key={ci} className="p-1.5 border border-slate-200 text-center font-extrabold">
-                            {st === 'present' ? (
-                              <span className="text-emerald-600">✓</span>
-                            ) : st === 'permission' ? (
-                              <span className="inline-block rounded bg-amber-100 px-1.5 text-amber-800">P</span>
-                            ) : st === 'absent' ? (
-                              <span className="inline-block rounded bg-rose-100 px-1.5 text-rose-800">A</span>
-                            ) : (
-                              <span className="text-slate-300">·</span>
-                            )}
-                          </td>
-                        ))}
-                        <td className="p-1.5 border border-slate-200 text-center font-bold text-emerald-700 bg-emerald-50/30">
-                          {r.present}
-                        </td>
-                        <td className="p-1.5 border border-slate-200 text-center font-bold text-amber-700 bg-amber-50/30">
-                          {r.permission}
-                        </td>
-                        <td className="p-1.5 border border-slate-200 text-center font-bold text-rose-700 bg-rose-50/30">
-                          {r.absent}
-                        </td>
-                        <td className="p-1.5 border border-slate-200 text-center font-extrabold">
-                          {r.total > 0 ? `${r.rate}%` : '—'}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* MONTHLY VIEW */}
-        {mode === 'monthly' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-[11px] border-collapse">
-              <thead>
-                <tr className="bg-slate-100 text-slate-700">
-                  <th className="p-1 border border-slate-200 text-center w-8">ល.រ</th>
-                  <th className="p-1.5 border border-slate-200 text-left min-w-[130px] sticky left-0 bg-slate-100 z-10">
-                    គោត្តនាម និងនាម
-                  </th>
-                  {monthlyData.days.map((d) => {
-                    const isDouble = isDoubleSessionIsoDate(d.iso, doubleSessionWeekdays);
-                    return (
-                      <th
-                        key={d.iso}
-                        title={isDouble ? 'ថ្ងៃរៀន ២ ពេល (ព្រឹក/រសៀល)' : undefined}
-                        className={`p-0.5 border border-slate-200 text-center min-w-[20px] text-[10px] ${
-                          isDouble ? 'bg-sky-50 text-sky-800' : ''
-                        }`}
-                      >
-                        <div>{d.dayNum}</div>
-                        {isDouble && <div className="text-[7px] leading-none font-extrabold text-sky-600">2×</div>}
-                      </th>
-                    );
-                  })}
-                  <th className="p-1 border border-slate-200 text-center bg-emerald-50 text-emerald-800">✓</th>
-                  <th className="p-1 border border-slate-200 text-center bg-amber-50 text-amber-800">P</th>
-                  <th className="p-1 border border-slate-200 text-center bg-rose-50 text-rose-800">A</th>
-                  <th className="p-1 border border-slate-200 text-center">%</th>
-                </tr>
-              </thead>
-              <tbody>
-                {monthlyData.rows.length === 0 ? (
-                  <tr>
-                    <td colSpan={monthlyData.days.length + 6} className="p-6 text-center text-xs text-slate-500">
-                      មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។
-                    </td>
-                  </tr>
-                ) : (
-                  monthlyData.rows.map((r, idx) => (
-                    <tr key={r.stu.id} className="hover:bg-slate-50/70">
-                      <td className="p-1 border border-slate-200 text-center text-slate-500">{idx + 1}</td>
-                      <td className="p-1 border border-slate-200 font-bold text-slate-900 sticky left-0 bg-white whitespace-nowrap">
-                        {r.stu.fullNameKh}
-                      </td>
-                      {r.cells.map((st, ci) => (
-                        <td
-                          key={ci}
-                          className={`p-0.5 border border-slate-200 text-center font-bold text-[10px] ${
-                            st === 'absent'
-                              ? 'bg-rose-100 text-rose-800'
-                              : st === 'permission'
-                              ? 'bg-amber-100 text-amber-800'
-                              : st === 'present'
-                              ? 'text-emerald-600'
-                              : 'text-slate-200'
-                          }`}
-                        >
-                          {st === 'absent' ? 'A' : st === 'permission' ? 'P' : st === 'present' ? '✓' : '·'}
-                        </td>
-                      ))}
-                      <td className="p-1 border border-slate-200 text-center font-bold text-emerald-700 bg-emerald-50/30">
-                        {r.present}
-                      </td>
-                      <td className="p-1 border border-slate-200 text-center font-bold text-amber-700 bg-amber-50/30">
-                        {r.permission}
-                      </td>
-                      <td className="p-1 border border-slate-200 text-center font-bold text-rose-700 bg-rose-50/30">
-                        {r.absent}
-                      </td>
-                      <td className="p-1 border border-slate-200 text-center font-extrabold">
-                        {r.total > 0 ? `${r.rate}%` : '—'}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        )}
+        {renderReportBody(false)}
 
         <div className="print-only hidden">
           <OfficialSignatureFooter
@@ -715,6 +802,38 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
           />
         </div>
       </div>
+
+      <GlobalPrintModal
+        open={printModalOpen}
+        onClose={() => setPrintModalOpen(false)}
+        settings={db.settings}
+        scope={`attendance_${mode}_${activeClass.id}`}
+        rowCount={classStudents.length}
+        defaultTitle={modeTitle}
+        defaultSubtitle={reportSubtitle}
+        defaultOrientation={mode === 'monthly' ? 'landscape' : 'portrait'}
+        defaultColumnMode="single"
+        defaultVerticalHeaders={false}
+        hideColumnMode
+        homeroomTeacher={resolvedTeacherName}
+        teacherPhone={resolvedTeacherPhone}
+        exportFileName={`attendance-${mode}-${activeClass.name}-${mode === 'monthly' ? selectedMonth : selectedDate}`}
+        renderContent={(cfg) => (
+          <div className="ks-print-body-styled">
+            <OfficialPrintHeader
+              cfg={cfg}
+              fallbackTitle={modeTitle}
+              fallbackSubtitle={reportSubtitle}
+            />
+            {renderReportBody(true)}
+            <OfficialPrintFooter
+              cfg={cfg}
+              fallbackTeacherName={resolvedTeacherName}
+              fallbackTeacherPhone={resolvedTeacherPhone}
+            />
+          </div>
+        )}
+      />
     </div>
   );
 };

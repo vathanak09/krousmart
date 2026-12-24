@@ -5,6 +5,7 @@ import {
   Printer,
   Save,
   Shuffle,
+  SlidersHorizontal,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -16,6 +17,12 @@ import {
 } from '../types';
 import { composeKhmerLocation } from '../utils/constants';
 import { OfficialSchoolHeader, OfficialSignatureFooter } from './OfficialSchoolHeader';
+import {
+  OfficialPrintFooter,
+  OfficialPrintHeader,
+  resolveTeacherContact,
+} from './OfficialPrintFrame';
+import { GlobalPrintModal } from './GlobalPrintModal';
 
 export type HomeroomDocKey =
   | 'student_list'
@@ -168,6 +175,12 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
 }) => {
   const [showPhone, setShowPhone] = useState(true);
   const [showAddress, setShowAddress] = useState(false);
+  const [printModalOpen, setPrintModalOpen] = useState(false);
+
+  const { teacherName: resolvedTeacherName, teacherPhone: resolvedTeacherPhone } = useMemo(
+    () => resolveTeacherContact(db, activeClass),
+    [db, activeClass]
+  );
 
   const findRecord = (key: HomeroomDocKey) =>
     db.homeroomReports.find((r) => r.id === getHomeroomDocId(activeClass.id, key));
@@ -302,18 +315,140 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
         )}
         <button
           type="button"
-          onClick={() => window.print()}
+          onClick={() => setPrintModalOpen(true)}
           className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-indigo-700"
         >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
           <Printer className="h-3.5 w-3.5" />
-          Print / PDF
+          <span>កំណត់ & Print A4</span>
         </button>
       </div>
     </div>
   );
 
+  const renderDocPrintModal = (spec: {
+    title: string;
+    subtitle: string;
+    rowCount: number;
+    defaultOrientation?: 'portrait' | 'landscape';
+    renderBody: () => React.ReactNode;
+  }) => (
+    <GlobalPrintModal
+      open={printModalOpen}
+      onClose={() => setPrintModalOpen(false)}
+      settings={db.settings}
+      scope={`homeroom_doc_${docKey}_${activeClass.id}`}
+      rowCount={spec.rowCount}
+      defaultTitle={spec.title}
+      defaultSubtitle={spec.subtitle}
+      defaultOrientation={spec.defaultOrientation || 'portrait'}
+      defaultColumnMode="single"
+      defaultVerticalHeaders={false}
+      hideColumnMode
+      homeroomTeacher={resolvedTeacherName}
+      teacherPhone={resolvedTeacherPhone}
+      exportFileName={`${activeClass.name}-${docKey}`}
+      renderContent={(cfg) => (
+        <div className="ks-print-body-styled">
+          <OfficialPrintHeader
+            cfg={cfg}
+            fallbackTitle={spec.title}
+            fallbackSubtitle={spec.subtitle}
+          />
+          {spec.renderBody()}
+          <OfficialPrintFooter
+            cfg={cfg}
+            fallbackTeacherName={resolvedTeacherName}
+            fallbackTeacherPhone={resolvedTeacherPhone}
+          />
+        </div>
+      )}
+    />
+  );
+
   // 1. បញ្ជីរាយនាមសិស្ស
   if (docKey === 'student_list') {
+    const docTitle = `បញ្ជីរាយនាមសិស្ស ថ្នាក់ ${activeClass.name}`;
+    const docSubtitle = `សិស្សសរុប ${activeStudents.length} នាក់ • ស្រី ${femaleCount} នាក់ • ប្រុស ${activeStudents.length - femaleCount} នាក់ • បន្ទប់ ${activeClass.roomNumber || '—'}`;
+    const renderBody = (isPrintPreview: boolean) => (
+      <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
+        <table className="w-full border-collapse text-xs">
+          <thead>
+            <tr className="bg-indigo-50 text-indigo-950">
+              <th className="border border-slate-300 px-2 py-2 text-center w-10">ល.រ</th>
+              <th className="border border-slate-300 px-2 py-2 text-center whitespace-nowrap">អត្តលេខ</th>
+              <th className="border border-slate-300 px-2.5 py-2 text-left">គោត្តនាម និងនាម</th>
+              <th className="border border-slate-300 px-2.5 py-2 text-left">អក្សរឡាតាំង</th>
+              <th className="border border-slate-300 px-2 py-2 text-center">ភេទ</th>
+              <th className="border border-slate-300 px-2 py-2 text-center whitespace-nowrap">ថ្ងៃខែឆ្នាំកំណើត</th>
+              <th className="border border-slate-300 px-2 py-2 text-center">តួនាទី</th>
+              {showPhone && (
+                <th className="border border-slate-300 px-2 py-2 text-center whitespace-nowrap">
+                  លេខទូរស័ព្ទ
+                </th>
+              )}
+              {showAddress && (
+                <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[160px]">
+                  អាសយដ្ឋានបច្ចុប្បន្ន
+                </th>
+              )}
+            </tr>
+          </thead>
+          <tbody>
+            {activeStudents.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={7 + (showPhone ? 1 : 0) + (showAddress ? 1 : 0)}
+                  className="border border-slate-200 py-8 text-center text-slate-400"
+                >
+                  មិនទាន់មានសិស្សក្នុងថ្នាក់នេះទេ។
+                </td>
+              </tr>
+            ) : (
+              activeStudents.map((stu, idx) => (
+                <tr key={stu.id} className={idx % 2 === 1 ? 'bg-slate-50/60' : ''}>
+                  <td className="border border-slate-200 px-2 py-1.5 text-center">{idx + 1}</td>
+                  <td className="border border-slate-200 px-2 py-1.5 text-center font-mono text-[11px]">
+                    {stu.studentCode || '—'}
+                  </td>
+                  <td className="border border-slate-200 px-2.5 py-1.5 font-bold whitespace-nowrap">
+                    {stu.fullNameKh}
+                  </td>
+                  <td className="border border-slate-200 px-2.5 py-1.5 text-slate-600 uppercase whitespace-nowrap text-[11px]">
+                    {stu.fullNameEn || '—'}
+                  </td>
+                  <td className="border border-slate-200 px-2 py-1.5 text-center">{stu.gender}</td>
+                  <td className="border border-slate-200 px-2 py-1.5 text-center whitespace-nowrap">
+                    {stu.dob || '—'}
+                  </td>
+                  <td className="border border-slate-200 px-2 py-1.5 text-center whitespace-nowrap text-[11px]">
+                    {stu.role === 'សិស្សធម្មតា' ? 'សិស្ស' : stu.role}
+                  </td>
+                  {showPhone && (
+                    <td className="border border-slate-200 px-2 py-1.5 text-center whitespace-nowrap">
+                      {stu.studentPhone || stu.guardianPhone || '—'}
+                    </td>
+                  )}
+                  {showAddress && (
+                    <td className="border border-slate-200 px-2.5 py-1.5 text-[11px]">
+                      {composeKhmerLocation(
+                        stu.addrVillage,
+                        stu.addrCommune,
+                        stu.addrDistrict,
+                        stu.addrProvince
+                      ) ||
+                        stu.address ||
+                        '—'}
+                    </td>
+                  )}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    );
+
     return (
       <div className="space-y-3">
         {renderToolbar(
@@ -344,98 +479,115 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
         <div className="print-sheet rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs space-y-4">
           <OfficialSchoolHeader
             settings={db.settings}
-            title={`បញ្ជីរាយនាមសិស្ស ថ្នាក់ ${activeClass.name}`}
-            subtitle={`សិស្សសរុប ${activeStudents.length} នាក់ • ស្រី ${femaleCount} នាក់ • ប្រុស ${activeStudents.length - femaleCount} នាក់ • បន្ទប់ ${activeClass.roomNumber || '—'}`}
+            title={docTitle}
+            subtitle={docSubtitle}
           />
-
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className="bg-indigo-50 text-indigo-950">
-                  <th className="border border-slate-300 px-2 py-2 text-center w-10">ល.រ</th>
-                  <th className="border border-slate-300 px-2 py-2 text-center whitespace-nowrap">អត្តលេខ</th>
-                  <th className="border border-slate-300 px-2.5 py-2 text-left">គោត្តនាម និងនាម</th>
-                  <th className="border border-slate-300 px-2.5 py-2 text-left">អក្សរឡាតាំង</th>
-                  <th className="border border-slate-300 px-2 py-2 text-center">ភេទ</th>
-                  <th className="border border-slate-300 px-2 py-2 text-center whitespace-nowrap">ថ្ងៃខែឆ្នាំកំណើត</th>
-                  <th className="border border-slate-300 px-2 py-2 text-center">តួនាទី</th>
-                  {showPhone && (
-                    <th className="border border-slate-300 px-2 py-2 text-center whitespace-nowrap">
-                      លេខទូរស័ព្ទ
-                    </th>
-                  )}
-                  {showAddress && (
-                    <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[160px]">
-                      អាសយដ្ឋានបច្ចុប្បន្ន
-                    </th>
-                  )}
-                </tr>
-              </thead>
-              <tbody>
-                {activeStudents.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={7 + (showPhone ? 1 : 0) + (showAddress ? 1 : 0)}
-                      className="border border-slate-200 py-8 text-center text-slate-400"
-                    >
-                      មិនទាន់មានសិស្សក្នុងថ្នាក់នេះទេ។
-                    </td>
-                  </tr>
-                ) : (
-                  activeStudents.map((stu, idx) => (
-                    <tr key={stu.id} className={idx % 2 === 1 ? 'bg-slate-50/60' : ''}>
-                      <td className="border border-slate-200 px-2 py-1.5 text-center">{idx + 1}</td>
-                      <td className="border border-slate-200 px-2 py-1.5 text-center font-mono text-[11px]">
-                        {stu.studentCode || '—'}
-                      </td>
-                      <td className="border border-slate-200 px-2.5 py-1.5 font-bold whitespace-nowrap">
-                        {stu.fullNameKh}
-                      </td>
-                      <td className="border border-slate-200 px-2.5 py-1.5 text-slate-600 uppercase whitespace-nowrap text-[11px]">
-                        {stu.fullNameEn || '—'}
-                      </td>
-                      <td className="border border-slate-200 px-2 py-1.5 text-center">{stu.gender}</td>
-                      <td className="border border-slate-200 px-2 py-1.5 text-center whitespace-nowrap">
-                        {stu.dob || '—'}
-                      </td>
-                      <td className="border border-slate-200 px-2 py-1.5 text-center whitespace-nowrap text-[11px]">
-                        {stu.role === 'សិស្សធម្មតា' ? 'សិស្ស' : stu.role}
-                      </td>
-                      {showPhone && (
-                        <td className="border border-slate-200 px-2 py-1.5 text-center whitespace-nowrap">
-                          {stu.studentPhone || stu.guardianPhone || '—'}
-                        </td>
-                      )}
-                      {showAddress && (
-                        <td className="border border-slate-200 px-2.5 py-1.5 text-[11px]">
-                          {composeKhmerLocation(
-                            stu.addrVillage,
-                            stu.addrCommune,
-                            stu.addrDistrict,
-                            stu.addrProvince
-                          ) ||
-                            stu.address ||
-                            '—'}
-                        </td>
-                      )}
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
+          {renderBody(false)}
           <OfficialSignatureFooter
             settings={db.settings}
             homeroomTeacher={activeClass.homeroomTeacher}
           />
         </div>
+
+        {renderDocPrintModal({
+          title: docTitle,
+          subtitle: docSubtitle,
+          rowCount: activeStudents.length,
+          defaultOrientation: showAddress ? 'landscape' : 'portrait',
+          renderBody: () => renderBody(true),
+        })}
       </div>
     );
   }
 
   // 2. វេនសម្អាត
   if (docKey === 'cleaning_roster') {
+    const docTitle = `តារាងវេនសម្អាតថ្នាក់ ${activeClass.name}`;
+    const docSubtitle = `សិស្សសរុប ${activeStudents.length} នាក់ • បន្ទប់ ${activeClass.roomNumber || '—'}`;
+    const renderBody = (isPrintPreview: boolean) => {
+      const readOnly = isReadOnlyViewer || isPrintPreview;
+      return (
+        <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
+          <table className="w-full border-collapse text-xs">
+            <thead>
+              <tr className="bg-emerald-50 text-emerald-950">
+                <th className="border border-slate-300 px-2.5 py-2 text-center w-28">ថ្ងៃ</th>
+                <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[140px]">ប្រធានវេន</th>
+                <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[240px]">សមាជិកក្រុមវេន</th>
+                <th className="border border-slate-300 px-2.5 py-2 text-left w-28">សម្គាល់</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cleaningRows.map((row, idx) => (
+                <tr key={row.day}>
+                  <td className="border border-slate-200 px-2.5 py-2 font-extrabold text-center bg-slate-50">
+                    {row.day}
+                  </td>
+                  <td className="border border-slate-200 p-1.5">
+                    {readOnly ? (
+                      <span className="font-bold">{row.leader || '—'}</span>
+                    ) : (
+                      <input
+                        type="text"
+                        value={row.leader}
+                        onChange={(e) =>
+                          setCleaningRows((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, leader: e.target.value } : item
+                            )
+                          )
+                        }
+                        placeholder="ឈ្មោះប្រធានវេន"
+                        className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-bold focus:border-indigo-400 focus:outline-none print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                  <td className="border border-slate-200 p-1.5">
+                    {readOnly ? (
+                      <p className="leading-relaxed whitespace-pre-wrap">{row.members || '—'}</p>
+                    ) : (
+                      <textarea
+                        rows={2}
+                        value={row.members}
+                        onChange={(e) =>
+                          setCleaningRows((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, members: e.target.value } : item
+                            )
+                          )
+                        }
+                        placeholder="សរសេរឈ្មោះសិស្ស (បំបែកដោយក្បៀស)"
+                        className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs leading-relaxed focus:border-indigo-400 focus:outline-none print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                  <td className="border border-slate-200 p-1.5">
+                    {readOnly ? (
+                      <span>{row.note || '—'}</span>
+                    ) : (
+                      <input
+                        type="text"
+                        value={row.note}
+                        onChange={(e) =>
+                          setCleaningRows((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, note: e.target.value } : item
+                            )
+                          )
+                        }
+                        placeholder="សម្គាល់"
+                        className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs focus:border-indigo-400 focus:outline-none print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    };
+
     return (
       <div className="space-y-3">
         {renderToolbar(
@@ -456,94 +608,23 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
         <div className="print-sheet rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs space-y-4">
           <OfficialSchoolHeader
             settings={db.settings}
-            title={`តារាងវេនសម្អាតថ្នាក់ ${activeClass.name}`}
-            subtitle={`សិស្សសរុប ${activeStudents.length} នាក់ • បន្ទប់ ${activeClass.roomNumber || '—'}`}
+            title={docTitle}
+            subtitle={docSubtitle}
           />
-
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className="bg-emerald-50 text-emerald-950">
-                  <th className="border border-slate-300 px-2.5 py-2 text-center w-28">ថ្ងៃ</th>
-                  <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[140px]">ប្រធានវេន</th>
-                  <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[260px]">សមាជិកក្រុមវេន</th>
-                  <th className="border border-slate-300 px-2.5 py-2 text-left w-32">សម្គាល់</th>
-                </tr>
-              </thead>
-              <tbody>
-                {cleaningRows.map((row, idx) => (
-                  <tr key={row.day}>
-                    <td className="border border-slate-200 px-2.5 py-2 font-extrabold text-center bg-slate-50">
-                      {row.day}
-                    </td>
-                    <td className="border border-slate-200 p-1.5">
-                      {isReadOnlyViewer ? (
-                        <span className="font-bold">{row.leader || '—'}</span>
-                      ) : (
-                        <input
-                          type="text"
-                          value={row.leader}
-                          onChange={(e) =>
-                            setCleaningRows((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, leader: e.target.value } : item
-                              )
-                            )
-                          }
-                          placeholder="ឈ្មោះប្រធានវេន"
-                          className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-bold focus:border-indigo-400 focus:outline-none print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                    <td className="border border-slate-200 p-1.5">
-                      {isReadOnlyViewer ? (
-                        <p className="leading-relaxed whitespace-pre-wrap">{row.members || '—'}</p>
-                      ) : (
-                        <textarea
-                          rows={2}
-                          value={row.members}
-                          onChange={(e) =>
-                            setCleaningRows((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, members: e.target.value } : item
-                              )
-                            )
-                          }
-                          placeholder="សរសេរឈ្មោះសិស្ស (បំបែកដោយក្បៀស)"
-                          className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs leading-relaxed focus:border-indigo-400 focus:outline-none print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                    <td className="border border-slate-200 p-1.5">
-                      {isReadOnlyViewer ? (
-                        <span>{row.note || '—'}</span>
-                      ) : (
-                        <input
-                          type="text"
-                          value={row.note}
-                          onChange={(e) =>
-                            setCleaningRows((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, note: e.target.value } : item
-                              )
-                            )
-                          }
-                          placeholder="សម្គាល់"
-                          className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs focus:border-indigo-400 focus:outline-none print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
+          {renderBody(false)}
           <OfficialSignatureFooter
             settings={db.settings}
             homeroomTeacher={activeClass.homeroomTeacher}
           />
         </div>
+
+        {renderDocPrintModal({
+          title: docTitle,
+          subtitle: docSubtitle,
+          rowCount: cleaningRows.length,
+          defaultOrientation: 'portrait',
+          renderBody: () => renderBody(true),
+        })}
       </div>
     );
   }
@@ -553,36 +634,13 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
     const classLeader = leaderByPosition.get('ប្រធានថ្នាក់');
     const vice1 = leaderByPosition.get('អនុប្រធានទី១');
     const vice2 = leaderByPosition.get('អនុប្រធានទី២');
+    const docTitle = `រចនាសម្ព័ន្ធគ្រប់គ្រងថ្នាក់ ${activeClass.name}`;
+    const docSubtitle = `ឆ្នាំសិក្សា ${db.settings.academicYear} • សិស្សសរុប ${activeStudents.length} នាក់ (ស្រី ${femaleCount} នាក់)`;
 
-    return (
-      <div className="space-y-3">
-        {renderToolbar(
-          'រចនាសម្ព័ន្ធថ្នាក់រៀន',
-          () => saveJsonDoc('class_structure', 'រចនាសម្ព័ន្ធ', structureRoles),
-          !isReadOnlyViewer && (
-            <button
-              type="button"
-              onClick={() =>
-                setStructureRoles((prev) => [
-                  ...prev,
-                  { id: `sr_${Date.now()}`, title: '', personName: '', note: '' },
-                ])
-              }
-              className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-800 hover:bg-indigo-100"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              បន្ថែមតួនាទី
-            </button>
-          )
-        )}
-
-        <div className="print-sheet rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs space-y-5">
-          <OfficialSchoolHeader
-            settings={db.settings}
-            title={`រចនាសម្ព័ន្ធគ្រប់គ្រងថ្នាក់ ${activeClass.name}`}
-            subtitle={`ឆ្នាំសិក្សា ${db.settings.academicYear} • សិស្សសរុប ${activeStudents.length} នាក់ (ស្រី ${femaleCount} នាក់)`}
-          />
-
+    const renderBody = (isPrintPreview: boolean) => {
+      const readOnly = isReadOnlyViewer || isPrintPreview;
+      return (
+        <div className="space-y-5">
           {/* Top Level: Homeroom Teacher */}
           <div className="flex flex-col items-center space-y-3">
             <div className="w-full max-w-xs rounded-2xl border-2 border-indigo-600 bg-indigo-50 p-3.5 text-center shadow-xs">
@@ -634,7 +692,7 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
                   className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    {isReadOnlyViewer ? (
+                    {readOnly ? (
                       <p className="text-[11px] font-extrabold text-indigo-800">{role.title}</p>
                     ) : (
                       <input
@@ -651,7 +709,7 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
                         className="flex-1 min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-extrabold text-indigo-900 print:border-0 print:bg-transparent print:p-0"
                       />
                     )}
-                    {!isReadOnlyViewer && (
+                    {!readOnly && (
                       <button
                         type="button"
                         onClick={() =>
@@ -664,7 +722,7 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
                       </button>
                     )}
                   </div>
-                  {isReadOnlyViewer ? (
+                  {readOnly ? (
                     <p className="text-xs font-bold text-slate-900">{role.personName || '—'}</p>
                   ) : (
                     <input
@@ -685,12 +743,52 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
               ))}
             </div>
           </div>
+        </div>
+      );
+    };
 
+    return (
+      <div className="space-y-3">
+        {renderToolbar(
+          'រចនាសម្ព័ន្ធថ្នាក់រៀន',
+          () => saveJsonDoc('class_structure', 'រចនាសម្ព័ន្ធ', structureRoles),
+          !isReadOnlyViewer && (
+            <button
+              type="button"
+              onClick={() =>
+                setStructureRoles((prev) => [
+                  ...prev,
+                  { id: `sr_${Date.now()}`, title: '', personName: '', note: '' },
+                ])
+              }
+              className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-800 hover:bg-indigo-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              បន្ថែមតួនាទី
+            </button>
+          )
+        )}
+
+        <div className="print-sheet rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs space-y-5">
+          <OfficialSchoolHeader
+            settings={db.settings}
+            title={docTitle}
+            subtitle={docSubtitle}
+          />
+          {renderBody(false)}
           <OfficialSignatureFooter
             settings={db.settings}
             homeroomTeacher={activeClass.homeroomTeacher}
           />
         </div>
+
+        {renderDocPrintModal({
+          title: docTitle,
+          subtitle: docSubtitle,
+          rowCount: structureRoles.length + 4,
+          defaultOrientation: 'portrait',
+          renderBody: () => renderBody(true),
+        })}
       </div>
     );
   }
@@ -700,6 +798,191 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
     const totalQty = inventoryRows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
     const totalGood = inventoryRows.reduce((s, r) => s + (Number(r.good) || 0), 0);
     const totalBroken = inventoryRows.reduce((s, r) => s + (Number(r.broken) || 0), 0);
+    const docTitle = `បញ្ជីសារពើភ័ណ្ឌ ថ្នាក់ ${activeClass.name}`;
+    const docSubtitle = `បន្ទប់ ${activeClass.roomNumber || '—'} • ឆ្នាំសិក្សា ${db.settings.academicYear}`;
+
+    const renderBody = (isPrintPreview: boolean) => {
+      const readOnly = isReadOnlyViewer || isPrintPreview;
+      return (
+        <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
+          <table className="w-full border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-100 text-slate-900">
+                <th className="border border-slate-300 px-2 py-2 text-center w-10">ល.រ</th>
+                <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[150px]">
+                  ឈ្មោះសម្ភារៈ
+                </th>
+                <th className="border border-slate-300 px-2 py-2 text-center w-16">ចំនួន</th>
+                <th className="border border-slate-300 px-2 py-2 text-center w-20">ឯកតា</th>
+                <th className="border border-slate-300 px-2 py-2 text-center w-16">ល្អ</th>
+                <th className="border border-slate-300 px-2 py-2 text-center w-16">ខូច</th>
+                <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[120px]">
+                  សម្គាល់
+                </th>
+                {!readOnly && (
+                  <th className="border border-slate-300 px-2 py-2 text-center w-10 no-print" />
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {inventoryRows.map((row, idx) => (
+                <tr key={row.id}>
+                  <td className="border border-slate-200 px-2 py-1.5 text-center">{idx + 1}</td>
+                  <td className="border border-slate-200 p-1">
+                    {readOnly ? (
+                      <span className="font-bold px-1">{row.name || '—'}</span>
+                    ) : (
+                      <input
+                        type="text"
+                        value={row.name}
+                        onChange={(e) =>
+                          setInventoryRows((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, name: e.target.value } : it
+                            )
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                  <td className="border border-slate-200 p-1 text-center">
+                    {readOnly ? (
+                      <span>{row.qty}</span>
+                    ) : (
+                      <input
+                        type="number"
+                        min={0}
+                        value={row.qty}
+                        onChange={(e) =>
+                          setInventoryRows((prev) =>
+                            prev.map((it, i) =>
+                              i === idx
+                                ? { ...it, qty: Math.max(0, Number(e.target.value) || 0) }
+                                : it
+                            )
+                          )
+                        }
+                        className="w-14 rounded-lg border border-slate-200 px-1 py-1 text-center text-xs font-bold print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                  <td className="border border-slate-200 p-1 text-center">
+                    {readOnly ? (
+                      <span>{row.unit || '—'}</span>
+                    ) : (
+                      <input
+                        type="text"
+                        value={row.unit}
+                        onChange={(e) =>
+                          setInventoryRows((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, unit: e.target.value } : it
+                            )
+                          )
+                        }
+                        className="w-16 rounded-lg border border-slate-200 px-1 py-1 text-center text-xs print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                  <td className="border border-slate-200 p-1 text-center">
+                    {readOnly ? (
+                      <span className="text-emerald-700 font-bold">{row.good}</span>
+                    ) : (
+                      <input
+                        type="number"
+                        min={0}
+                        value={row.good}
+                        onChange={(e) =>
+                          setInventoryRows((prev) =>
+                            prev.map((it, i) =>
+                              i === idx
+                                ? { ...it, good: Math.max(0, Number(e.target.value) || 0) }
+                                : it
+                            )
+                          )
+                        }
+                        className="w-14 rounded-lg border border-slate-200 px-1 py-1 text-center text-xs font-bold text-emerald-700 print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                  <td className="border border-slate-200 p-1 text-center">
+                    {readOnly ? (
+                      <span className="text-rose-700 font-bold">{row.broken}</span>
+                    ) : (
+                      <input
+                        type="number"
+                        min={0}
+                        value={row.broken}
+                        onChange={(e) =>
+                          setInventoryRows((prev) =>
+                            prev.map((it, i) =>
+                              i === idx
+                                ? { ...it, broken: Math.max(0, Number(e.target.value) || 0) }
+                                : it
+                            )
+                          )
+                        }
+                        className="w-14 rounded-lg border border-slate-200 px-1 py-1 text-center text-xs font-bold text-rose-700 print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                  <td className="border border-slate-200 p-1">
+                    {readOnly ? (
+                      <span>{row.note || '—'}</span>
+                    ) : (
+                      <input
+                        type="text"
+                        value={row.note}
+                        onChange={(e) =>
+                          setInventoryRows((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, note: e.target.value } : it
+                            )
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                  {!readOnly && (
+                    <td className="border border-slate-200 p-1 text-center no-print">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInventoryRows((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-slate-400 hover:text-rose-600 p-1"
+                        aria-label="លុបជួរ"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+              <tr className="bg-slate-50 font-extrabold">
+                <td colSpan={2} className="border border-slate-300 px-2.5 py-2 text-right">
+                  សរុប
+                </td>
+                <td className="border border-slate-300 px-2 py-2 text-center">{totalQty}</td>
+                <td className="border border-slate-300 px-2 py-2 text-center">—</td>
+                <td className="border border-slate-300 px-2 py-2 text-center text-emerald-700">
+                  {totalGood}
+                </td>
+                <td className="border border-slate-300 px-2 py-2 text-center text-rose-700">
+                  {totalBroken}
+                </td>
+                <td
+                  colSpan={readOnly ? 1 : 2}
+                  className="border border-slate-300 px-2 py-2"
+                />
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      );
+    };
 
     return (
       <div className="space-y-3">
@@ -734,199 +1017,176 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
         <div className="print-sheet rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs space-y-4">
           <OfficialSchoolHeader
             settings={db.settings}
-            title={`បញ្ជីសារពើភ័ណ្ឌ ថ្នាក់ ${activeClass.name}`}
-            subtitle={`បន្ទប់ ${activeClass.roomNumber || '—'} • ឆ្នាំសិក្សា ${db.settings.academicYear}`}
+            title={docTitle}
+            subtitle={docSubtitle}
           />
-
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-100 text-slate-900">
-                  <th className="border border-slate-300 px-2 py-2 text-center w-10">ល.រ</th>
-                  <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[160px]">
-                    ឈ្មោះសម្ភារៈ
-                  </th>
-                  <th className="border border-slate-300 px-2 py-2 text-center w-16">ចំនួន</th>
-                  <th className="border border-slate-300 px-2 py-2 text-center w-20">ឯកតា</th>
-                  <th className="border border-slate-300 px-2 py-2 text-center w-16">ល្អ</th>
-                  <th className="border border-slate-300 px-2 py-2 text-center w-16">ខូច</th>
-                  <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[120px]">
-                    សម្គាល់
-                  </th>
-                  {!isReadOnlyViewer && (
-                    <th className="border border-slate-300 px-2 py-2 text-center w-10 no-print" />
-                  )}
-                </tr>
-              </thead>
-              <tbody>
-                {inventoryRows.map((row, idx) => (
-                  <tr key={row.id}>
-                    <td className="border border-slate-200 px-2 py-1.5 text-center">{idx + 1}</td>
-                    <td className="border border-slate-200 p-1">
-                      {isReadOnlyViewer ? (
-                        <span className="font-bold px-1">{row.name || '—'}</span>
-                      ) : (
-                        <input
-                          type="text"
-                          value={row.name}
-                          onChange={(e) =>
-                            setInventoryRows((prev) =>
-                              prev.map((it, i) =>
-                                i === idx ? { ...it, name: e.target.value } : it
-                              )
-                            )
-                          }
-                          className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                    <td className="border border-slate-200 p-1 text-center">
-                      {isReadOnlyViewer ? (
-                        <span>{row.qty}</span>
-                      ) : (
-                        <input
-                          type="number"
-                          min={0}
-                          value={row.qty}
-                          onChange={(e) =>
-                            setInventoryRows((prev) =>
-                              prev.map((it, i) =>
-                                i === idx
-                                  ? { ...it, qty: Math.max(0, Number(e.target.value) || 0) }
-                                  : it
-                              )
-                            )
-                          }
-                          className="w-14 rounded-lg border border-slate-200 px-1 py-1 text-center text-xs font-bold print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                    <td className="border border-slate-200 p-1 text-center">
-                      {isReadOnlyViewer ? (
-                        <span>{row.unit || '—'}</span>
-                      ) : (
-                        <input
-                          type="text"
-                          value={row.unit}
-                          onChange={(e) =>
-                            setInventoryRows((prev) =>
-                              prev.map((it, i) =>
-                                i === idx ? { ...it, unit: e.target.value } : it
-                              )
-                            )
-                          }
-                          className="w-16 rounded-lg border border-slate-200 px-1 py-1 text-center text-xs print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                    <td className="border border-slate-200 p-1 text-center">
-                      {isReadOnlyViewer ? (
-                        <span className="text-emerald-700 font-bold">{row.good}</span>
-                      ) : (
-                        <input
-                          type="number"
-                          min={0}
-                          value={row.good}
-                          onChange={(e) =>
-                            setInventoryRows((prev) =>
-                              prev.map((it, i) =>
-                                i === idx
-                                  ? { ...it, good: Math.max(0, Number(e.target.value) || 0) }
-                                  : it
-                              )
-                            )
-                          }
-                          className="w-14 rounded-lg border border-slate-200 px-1 py-1 text-center text-xs font-bold text-emerald-700 print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                    <td className="border border-slate-200 p-1 text-center">
-                      {isReadOnlyViewer ? (
-                        <span className="text-rose-700 font-bold">{row.broken}</span>
-                      ) : (
-                        <input
-                          type="number"
-                          min={0}
-                          value={row.broken}
-                          onChange={(e) =>
-                            setInventoryRows((prev) =>
-                              prev.map((it, i) =>
-                                i === idx
-                                  ? { ...it, broken: Math.max(0, Number(e.target.value) || 0) }
-                                  : it
-                              )
-                            )
-                          }
-                          className="w-14 rounded-lg border border-slate-200 px-1 py-1 text-center text-xs font-bold text-rose-700 print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                    <td className="border border-slate-200 p-1">
-                      {isReadOnlyViewer ? (
-                        <span>{row.note || '—'}</span>
-                      ) : (
-                        <input
-                          type="text"
-                          value={row.note}
-                          onChange={(e) =>
-                            setInventoryRows((prev) =>
-                              prev.map((it, i) =>
-                                i === idx ? { ...it, note: e.target.value } : it
-                              )
-                            )
-                          }
-                          className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                    {!isReadOnlyViewer && (
-                      <td className="border border-slate-200 p-1 text-center no-print">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setInventoryRows((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="text-slate-400 hover:text-rose-600 p-1"
-                          aria-label="លុបជួរ"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </td>
-                    )}
-                  </tr>
-                ))}
-                <tr className="bg-slate-50 font-extrabold">
-                  <td colSpan={2} className="border border-slate-300 px-2.5 py-2 text-right">
-                    សរុប
-                  </td>
-                  <td className="border border-slate-300 px-2 py-2 text-center">{totalQty}</td>
-                  <td className="border border-slate-300 px-2 py-2 text-center">—</td>
-                  <td className="border border-slate-300 px-2 py-2 text-center text-emerald-700">
-                    {totalGood}
-                  </td>
-                  <td className="border border-slate-300 px-2 py-2 text-center text-rose-700">
-                    {totalBroken}
-                  </td>
-                  <td
-                    colSpan={isReadOnlyViewer ? 1 : 2}
-                    className="border border-slate-300 px-2 py-2"
-                  />
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
+          {renderBody(false)}
           <OfficialSignatureFooter
             settings={db.settings}
             homeroomTeacher={activeClass.homeroomTeacher}
           />
         </div>
+
+        {renderDocPrintModal({
+          title: docTitle,
+          subtitle: docSubtitle,
+          rowCount: inventoryRows.length,
+          defaultOrientation: 'portrait',
+          renderBody: () => renderBody(true),
+        })}
       </div>
     );
   }
 
   // 5. គគស
   if (docKey === 'ssc_committee') {
+    const docTitle = `បញ្ជីសមាជិក គគស ថ្នាក់ ${activeClass.name}`;
+    const docSubtitle = `ឆ្នាំសិក្សា ${db.settings.academicYear}`;
+
+    const renderBody = (isPrintPreview: boolean) => {
+      const readOnly = isReadOnlyViewer || isPrintPreview;
+      return (
+        <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
+          <table className="w-full border-collapse text-xs">
+            <thead>
+              <tr className="bg-indigo-50 text-indigo-950">
+                <th className="border border-slate-300 px-2 py-2 text-center w-10">ល.រ</th>
+                <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[150px]">
+                  គោត្តនាម និងនាម
+                </th>
+                <th className="border border-slate-300 px-2 py-2 text-center w-20">ភេទ</th>
+                <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[160px]">
+                  តួនាទី / ភារកិច្ច
+                </th>
+                <th className="border border-slate-300 px-2 py-2 text-center min-w-[110px]">
+                  លេខទូរស័ព្ទ
+                </th>
+                <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[120px]">
+                  សម្គាល់
+                </th>
+                {!readOnly && (
+                  <th className="border border-slate-300 px-2 py-2 w-10 no-print" />
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {sscRows.map((row, idx) => (
+                <tr key={row.id}>
+                  <td className="border border-slate-200 px-2 py-1.5 text-center">{idx + 1}</td>
+                  <td className="border border-slate-200 p-1">
+                    {readOnly ? (
+                      <span className="font-bold px-1">{row.name || '—'}</span>
+                    ) : (
+                      <input
+                        type="text"
+                        value={row.name}
+                        onChange={(e) =>
+                          setSscRows((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, name: e.target.value } : it
+                            )
+                          )
+                        }
+                        placeholder="ឈ្មោះសមាជិក"
+                        className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                  <td className="border border-slate-200 p-1 text-center">
+                    {readOnly ? (
+                      <span>{row.gender}</span>
+                    ) : (
+                      <select
+                        value={row.gender}
+                        onChange={(e) =>
+                          setSscRows((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, gender: e.target.value } : it
+                            )
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-200 px-1 py-1 text-xs print:border-0 print:p-0"
+                      >
+                        <option value="ប្រុស">ប្រុស</option>
+                        <option value="ស្រី">ស្រី</option>
+                      </select>
+                    )}
+                  </td>
+                  <td className="border border-slate-200 p-1">
+                    {readOnly ? (
+                      <span>{row.role || '—'}</span>
+                    ) : (
+                      <input
+                        type="text"
+                        value={row.role}
+                        onChange={(e) =>
+                          setSscRows((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, role: e.target.value } : it
+                            )
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                  <td className="border border-slate-200 p-1">
+                    {readOnly ? (
+                      <span className="block text-center">{row.phone || '—'}</span>
+                    ) : (
+                      <input
+                        type="text"
+                        value={row.phone}
+                        onChange={(e) =>
+                          setSscRows((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, phone: e.target.value } : it
+                            )
+                          )
+                        }
+                        placeholder="0xx xxx xxx"
+                        className="w-full rounded-lg border border-slate-200 px-2 py-1 text-center text-xs print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                  <td className="border border-slate-200 p-1">
+                    {readOnly ? (
+                      <span>{row.note || '—'}</span>
+                    ) : (
+                      <input
+                        type="text"
+                        value={row.note}
+                        onChange={(e) =>
+                          setSscRows((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, note: e.target.value } : it
+                            )
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs print:border-0 print:p-0"
+                      />
+                    )}
+                  </td>
+                  {!readOnly && (
+                    <td className="border border-slate-200 p-1 text-center no-print">
+                      <button
+                        type="button"
+                        onClick={() => setSscRows((prev) => prev.filter((_, i) => i !== idx))}
+                        className="text-slate-400 hover:text-rose-600 p-1"
+                        aria-label="លុបជួរ"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    };
+
     return (
       <div className="space-y-3">
         {renderToolbar(
@@ -959,159 +1219,169 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
         <div className="print-sheet rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs space-y-4">
           <OfficialSchoolHeader
             settings={db.settings}
-            title={`បញ្ជីសមាជិក គគស ថ្នាក់ ${activeClass.name}`}
-            subtitle={`ឆ្នាំសិក្សា ${db.settings.academicYear}`}
+            title={docTitle}
+            subtitle={docSubtitle}
           />
-
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className="bg-indigo-50 text-indigo-950">
-                  <th className="border border-slate-300 px-2 py-2 text-center w-10">ល.រ</th>
-                  <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[150px]">
-                    គោត្តនាម និងនាម
-                  </th>
-                  <th className="border border-slate-300 px-2 py-2 text-center w-20">ភេទ</th>
-                  <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[160px]">
-                    តួនាទី / ភារកិច្ច
-                  </th>
-                  <th className="border border-slate-300 px-2 py-2 text-center min-w-[110px]">
-                    លេខទូរស័ព្ទ
-                  </th>
-                  <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[120px]">
-                    សម្គាល់
-                  </th>
-                  {!isReadOnlyViewer && (
-                    <th className="border border-slate-300 px-2 py-2 w-10 no-print" />
-                  )}
-                </tr>
-              </thead>
-              <tbody>
-                {sscRows.map((row, idx) => (
-                  <tr key={row.id}>
-                    <td className="border border-slate-200 px-2 py-1.5 text-center">{idx + 1}</td>
-                    <td className="border border-slate-200 p-1">
-                      {isReadOnlyViewer ? (
-                        <span className="font-bold px-1">{row.name || '—'}</span>
-                      ) : (
-                        <input
-                          type="text"
-                          value={row.name}
-                          onChange={(e) =>
-                            setSscRows((prev) =>
-                              prev.map((it, i) =>
-                                i === idx ? { ...it, name: e.target.value } : it
-                              )
-                            )
-                          }
-                          placeholder="ឈ្មោះសមាជិក"
-                          className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                    <td className="border border-slate-200 p-1 text-center">
-                      {isReadOnlyViewer ? (
-                        <span>{row.gender}</span>
-                      ) : (
-                        <select
-                          value={row.gender}
-                          onChange={(e) =>
-                            setSscRows((prev) =>
-                              prev.map((it, i) =>
-                                i === idx ? { ...it, gender: e.target.value } : it
-                              )
-                            )
-                          }
-                          className="w-full rounded-lg border border-slate-200 px-1 py-1 text-xs print:border-0 print:p-0"
-                        >
-                          <option value="ប្រុស">ប្រុស</option>
-                          <option value="ស្រី">ស្រី</option>
-                        </select>
-                      )}
-                    </td>
-                    <td className="border border-slate-200 p-1">
-                      {isReadOnlyViewer ? (
-                        <span>{row.role || '—'}</span>
-                      ) : (
-                        <input
-                          type="text"
-                          value={row.role}
-                          onChange={(e) =>
-                            setSscRows((prev) =>
-                              prev.map((it, i) =>
-                                i === idx ? { ...it, role: e.target.value } : it
-                              )
-                            )
-                          }
-                          className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                    <td className="border border-slate-200 p-1">
-                      {isReadOnlyViewer ? (
-                        <span>{row.phone || '—'}</span>
-                      ) : (
-                        <input
-                          type="text"
-                          value={row.phone}
-                          onChange={(e) =>
-                            setSscRows((prev) =>
-                              prev.map((it, i) =>
-                                i === idx ? { ...it, phone: e.target.value } : it
-                              )
-                            )
-                          }
-                          placeholder="0xx xxx xxx"
-                          className="w-full rounded-lg border border-slate-200 px-2 py-1 text-center text-xs print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                    <td className="border border-slate-200 p-1">
-                      {isReadOnlyViewer ? (
-                        <span>{row.note || '—'}</span>
-                      ) : (
-                        <input
-                          type="text"
-                          value={row.note}
-                          onChange={(e) =>
-                            setSscRows((prev) =>
-                              prev.map((it, i) =>
-                                i === idx ? { ...it, note: e.target.value } : it
-                              )
-                            )
-                          }
-                          className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs print:border-0 print:p-0"
-                        />
-                      )}
-                    </td>
-                    {!isReadOnlyViewer && (
-                      <td className="border border-slate-200 p-1 text-center no-print">
-                        <button
-                          type="button"
-                          onClick={() => setSscRows((prev) => prev.filter((_, i) => i !== idx))}
-                          className="text-slate-400 hover:text-rose-600 p-1"
-                          aria-label="លុបជួរ"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
+          {renderBody(false)}
           <OfficialSignatureFooter
             settings={db.settings}
             homeroomTeacher={activeClass.homeroomTeacher}
           />
         </div>
+
+        {renderDocPrintModal({
+          title: docTitle,
+          subtitle: docSubtitle,
+          rowCount: sscRows.length,
+          defaultOrientation: 'portrait',
+          renderBody: () => renderBody(true),
+        })}
       </div>
     );
   }
 
   // 6. ផែនការគ្រូ
+  const planTitle = `ផែនការការងារគ្រូបន្ទុកថ្នាក់ ${activeClass.name}`;
+  const planSubtitle = `គ្រូបន្ទុកថ្នាក់៖ ${activeClass.homeroomTeacher || '—'} • ឆ្នាំសិក្សា ${db.settings.academicYear}`;
+
+  const renderPlanBody = (isPrintPreview: boolean) => {
+    const readOnly = isReadOnlyViewer || isPrintPreview;
+    return (
+      <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
+        <table className="w-full border-collapse text-xs">
+          <thead>
+            <tr className="bg-amber-50 text-amber-950">
+              <th className="border border-slate-300 px-2 py-2 text-center w-10">ល.រ</th>
+              <th className="border border-slate-300 px-2 py-2 text-left w-28">ពេលវេលា</th>
+              <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[200px]">
+                សកម្មភាព / ការងារសំខាន់
+              </th>
+              <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[150px]">
+                លទ្ធផលរំពឹងទុក
+              </th>
+              <th className="border border-slate-300 px-2 py-2 text-left min-w-[120px]">
+                អ្នកទទួលខុសត្រូវ
+              </th>
+              <th className="border border-slate-300 px-2 py-2 text-left w-24">សម្គាល់</th>
+              {!readOnly && (
+                <th className="border border-slate-300 px-2 py-2 w-10 no-print" />
+              )}
+            </tr>
+          </thead>
+          <tbody>
+            {planRows.map((row, idx) => (
+              <tr key={row.id}>
+                <td className="border border-slate-200 px-2 py-1.5 text-center">{idx + 1}</td>
+                <td className="border border-slate-200 p-1 align-top">
+                  {readOnly ? (
+                    <span className="font-bold">{row.timeframe || '—'}</span>
+                  ) : (
+                    <input
+                      type="text"
+                      value={row.timeframe}
+                      onChange={(e) =>
+                        setPlanRows((prev) =>
+                          prev.map((it, i) =>
+                            i === idx ? { ...it, timeframe: e.target.value } : it
+                          )
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold print:border-0 print:p-0"
+                    />
+                  )}
+                </td>
+                <td className="border border-slate-200 p-1 align-top">
+                  {readOnly ? (
+                    <p className="leading-relaxed whitespace-pre-wrap">{row.activity || '—'}</p>
+                  ) : (
+                    <textarea
+                      rows={2}
+                      value={row.activity}
+                      onChange={(e) =>
+                        setPlanRows((prev) =>
+                          prev.map((it, i) =>
+                            i === idx ? { ...it, activity: e.target.value } : it
+                          )
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs leading-relaxed print:border-0 print:p-0"
+                    />
+                  )}
+                </td>
+                <td className="border border-slate-200 p-1 align-top">
+                  {readOnly ? (
+                    <p className="leading-relaxed whitespace-pre-wrap">{row.target || '—'}</p>
+                  ) : (
+                    <textarea
+                      rows={2}
+                      value={row.target}
+                      onChange={(e) =>
+                        setPlanRows((prev) =>
+                          prev.map((it, i) =>
+                            i === idx ? { ...it, target: e.target.value } : it
+                          )
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs leading-relaxed print:border-0 print:p-0"
+                    />
+                  )}
+                </td>
+                <td className="border border-slate-200 p-1 align-top">
+                  {readOnly ? (
+                    <span>{row.responsible || '—'}</span>
+                  ) : (
+                    <input
+                      type="text"
+                      value={row.responsible}
+                      onChange={(e) =>
+                        setPlanRows((prev) =>
+                          prev.map((it, i) =>
+                            i === idx ? { ...it, responsible: e.target.value } : it
+                          )
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs print:border-0 print:p-0"
+                    />
+                  )}
+                </td>
+                <td className="border border-slate-200 p-1 align-top">
+                  {readOnly ? (
+                    <span>{row.note || '—'}</span>
+                  ) : (
+                    <input
+                      type="text"
+                      value={row.note}
+                      onChange={(e) =>
+                        setPlanRows((prev) =>
+                          prev.map((it, i) =>
+                            i === idx ? { ...it, note: e.target.value } : it
+                          )
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs print:border-0 print:p-0"
+                    />
+                  )}
+                </td>
+                {!readOnly && (
+                  <td className="border border-slate-200 p-1 text-center align-top no-print">
+                    <button
+                      type="button"
+                      onClick={() => setPlanRows((prev) => prev.filter((_, i) => i !== idx))}
+                      className="text-slate-400 hover:text-rose-600 p-1"
+                      aria-label="លុបជួរ"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-3">
       {renderToolbar(
@@ -1144,143 +1414,10 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
       <div className="print-sheet rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs space-y-4">
         <OfficialSchoolHeader
           settings={db.settings}
-          title={`ផែនការការងារគ្រូបន្ទុកថ្នាក់ ${activeClass.name}`}
-          subtitle={`គ្រូបន្ទុកថ្នាក់៖ ${activeClass.homeroomTeacher || '—'} • ឆ្នាំសិក្សា ${db.settings.academicYear}`}
+          title={planTitle}
+          subtitle={planSubtitle}
         />
-
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-xs">
-            <thead>
-              <tr className="bg-amber-50 text-amber-950">
-                <th className="border border-slate-300 px-2 py-2 text-center w-10">ល.រ</th>
-                <th className="border border-slate-300 px-2 py-2 text-left w-28">ពេលវេលា</th>
-                <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[200px]">
-                  សកម្មភាព / ការងារសំខាន់
-                </th>
-                <th className="border border-slate-300 px-2.5 py-2 text-left min-w-[150px]">
-                  លទ្ធផលរំពឹងទុក
-                </th>
-                <th className="border border-slate-300 px-2 py-2 text-left min-w-[120px]">
-                  អ្នកទទួលខុសត្រូវ
-                </th>
-                <th className="border border-slate-300 px-2 py-2 text-left w-24">សម្គាល់</th>
-                {!isReadOnlyViewer && (
-                  <th className="border border-slate-300 px-2 py-2 w-10 no-print" />
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              {planRows.map((row, idx) => (
-                <tr key={row.id}>
-                  <td className="border border-slate-200 px-2 py-1.5 text-center">{idx + 1}</td>
-                  <td className="border border-slate-200 p-1 align-top">
-                    {isReadOnlyViewer ? (
-                      <span className="font-bold">{row.timeframe || '—'}</span>
-                    ) : (
-                      <input
-                        type="text"
-                        value={row.timeframe}
-                        onChange={(e) =>
-                          setPlanRows((prev) =>
-                            prev.map((it, i) =>
-                              i === idx ? { ...it, timeframe: e.target.value } : it
-                            )
-                          )
-                        }
-                        className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold print:border-0 print:p-0"
-                      />
-                    )}
-                  </td>
-                  <td className="border border-slate-200 p-1 align-top">
-                    {isReadOnlyViewer ? (
-                      <p className="leading-relaxed whitespace-pre-wrap">{row.activity || '—'}</p>
-                    ) : (
-                      <textarea
-                        rows={2}
-                        value={row.activity}
-                        onChange={(e) =>
-                          setPlanRows((prev) =>
-                            prev.map((it, i) =>
-                              i === idx ? { ...it, activity: e.target.value } : it
-                            )
-                          )
-                        }
-                        className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs leading-relaxed print:border-0 print:p-0"
-                      />
-                    )}
-                  </td>
-                  <td className="border border-slate-200 p-1 align-top">
-                    {isReadOnlyViewer ? (
-                      <p className="leading-relaxed whitespace-pre-wrap">{row.target || '—'}</p>
-                    ) : (
-                      <textarea
-                        rows={2}
-                        value={row.target}
-                        onChange={(e) =>
-                          setPlanRows((prev) =>
-                            prev.map((it, i) =>
-                              i === idx ? { ...it, target: e.target.value } : it
-                            )
-                          )
-                        }
-                        className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs leading-relaxed print:border-0 print:p-0"
-                      />
-                    )}
-                  </td>
-                  <td className="border border-slate-200 p-1 align-top">
-                    {isReadOnlyViewer ? (
-                      <span>{row.responsible || '—'}</span>
-                    ) : (
-                      <input
-                        type="text"
-                        value={row.responsible}
-                        onChange={(e) =>
-                          setPlanRows((prev) =>
-                            prev.map((it, i) =>
-                              i === idx ? { ...it, responsible: e.target.value } : it
-                            )
-                          )
-                        }
-                        className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs print:border-0 print:p-0"
-                      />
-                    )}
-                  </td>
-                  <td className="border border-slate-200 p-1 align-top">
-                    {isReadOnlyViewer ? (
-                      <span>{row.note || '—'}</span>
-                    ) : (
-                      <input
-                        type="text"
-                        value={row.note}
-                        onChange={(e) =>
-                          setPlanRows((prev) =>
-                            prev.map((it, i) =>
-                              i === idx ? { ...it, note: e.target.value } : it
-                            )
-                          )
-                        }
-                        className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs print:border-0 print:p-0"
-                      />
-                    )}
-                  </td>
-                  {!isReadOnlyViewer && (
-                    <td className="border border-slate-200 p-1 text-center align-top no-print">
-                      <button
-                        type="button"
-                        onClick={() => setPlanRows((prev) => prev.filter((_, i) => i !== idx))}
-                        className="text-slate-400 hover:text-rose-600 p-1"
-                        aria-label="លុបជួរ"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
+        {renderPlanBody(false)}
         <OfficialSignatureFooter
           settings={db.settings}
           homeroomTeacher={activeClass.homeroomTeacher}
@@ -1293,6 +1430,14 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
           <span>ចុច «រក្សាទុក» ដើម្បីរក្សាទុកចូល Supabase Cloud ប្រើរួមគ្នាលើកុំព្យូទ័រ និងទូរស័ព្ទ។</span>
         </div>
       )}
+
+      {renderDocPrintModal({
+        title: planTitle,
+        subtitle: planSubtitle,
+        rowCount: planRows.length,
+        defaultOrientation: 'landscape',
+        renderBody: () => renderPlanBody(true),
+      })}
     </div>
   );
 };

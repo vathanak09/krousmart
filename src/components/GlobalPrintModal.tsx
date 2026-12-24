@@ -53,6 +53,10 @@ interface GlobalPrintModalProps {
   rowCount?: number;
   defaultTitle?: string;
   defaultSubtitle?: string;
+  defaultOrientation?: 'portrait' | 'landscape';
+  defaultColumnMode?: 'single' | 'double';
+  defaultVerticalHeaders?: boolean;
+  hideColumnMode?: boolean;
   homeroomTeacher?: string;
   teacherPhone?: string;
   /** Download filename prefix when exporting PNG */
@@ -73,6 +77,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   rowCount = 40,
   defaultTitle,
   defaultSubtitle,
+  defaultOrientation,
+  defaultColumnMode,
+  defaultVerticalHeaders,
+  hideColumnMode = false,
   homeroomTeacher,
   teacherPhone,
   exportFileName = 'krou-smart-report',
@@ -82,6 +90,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     loadSavedPrintConfig(settings, scope, {
       customTitle: defaultTitle,
       customSubtitle: defaultSubtitle,
+      defaultOrientation,
+      defaultColumnMode,
+      defaultVerticalHeaders,
       homeroomTeacher,
       teacherPhone,
     })
@@ -104,12 +115,25 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       loadSavedPrintConfig(settings, scope, {
         customTitle: defaultTitle,
         customSubtitle: defaultSubtitle,
+        defaultOrientation,
+        defaultColumnMode,
+        defaultVerticalHeaders,
         homeroomTeacher,
         teacherPhone,
       })
     );
     ensureKhmerFontsLoaded([], true);
-  }, [open, scope, defaultTitle, defaultSubtitle, homeroomTeacher, teacherPhone]);
+  }, [
+    open,
+    scope,
+    defaultTitle,
+    defaultSubtitle,
+    defaultOrientation,
+    defaultColumnMode,
+    defaultVerticalHeaders,
+    homeroomTeacher,
+    teacherPhone,
+  ]);
 
   // Persist changes silently so reopening or switching reports keeps the user's preferred Word-like setup
   useEffect(() => {
@@ -408,35 +432,37 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
           </div>
 
-          <div>
-            <p className="text-[11px] font-extrabold text-slate-700 mb-1.5">ទម្រង់ជួរឈរតារាង</p>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => patchCfg({ columnMode: 'double' })}
-                className={`rounded-xl border px-2.5 py-2 text-[11px] font-extrabold ${
-                  cfg.columnMode === 'double'
-                    ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-                    : 'border-slate-200 bg-white text-slate-600'
-                }`}
-              >
-                ២ ជួរទន្ទឹមគ្នា
-              </button>
-              <button
-                type="button"
-                onClick={() => patchCfg({ columnMode: 'single' })}
-                className={`rounded-xl border px-2.5 py-2 text-[11px] font-extrabold ${
-                  cfg.columnMode === 'single'
-                    ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-                    : 'border-slate-200 bg-white text-slate-600'
-                }`}
-              >
-                ១ ជួរពេញទទឹង
-              </button>
+          {!hideColumnMode && (
+            <div>
+              <p className="text-[11px] font-extrabold text-slate-700 mb-1.5">ទម្រង់ជួរឈរតារាង</p>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => patchCfg({ columnMode: 'double' })}
+                  className={`rounded-xl border px-2.5 py-2 text-[11px] font-extrabold ${
+                    cfg.columnMode === 'double'
+                      ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  ២ ជួរទន្ទឹមគ្នា
+                </button>
+                <button
+                  type="button"
+                  onClick={() => patchCfg({ columnMode: 'single' })}
+                  className={`rounded-xl border px-2.5 py-2 text-[11px] font-extrabold ${
+                    cfg.columnMode === 'single'
+                      ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  ១ ជួរពេញទទឹង
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
-          {cfg.columnMode === 'double' && (
+          {!hideColumnMode && cfg.columnMode === 'double' && (
             <div>
               <div className="flex items-center justify-between mb-1">
                 <span className="text-[11px] font-bold text-slate-700">
@@ -1110,7 +1136,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           >
             <div
               ref={paperRef}
-              className="ks-a4-paper mx-auto bg-white shadow-xl border border-slate-300/80"
+              className={`ks-a4-paper mx-auto bg-white shadow-xl border border-slate-300/80 ${
+                cfg.colorMode === 'bw' ? 'ks-bw-print' : ''
+              }`}
               style={{
                 width: `${paperWidthMm}mm`,
                 minHeight: `${paperMinHeightMm}mm`,

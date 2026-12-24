@@ -244,6 +244,9 @@ export function loadSavedPrintConfig(
     customSubtitle?: string;
     homeroomTeacher?: string;
     teacherPhone?: string;
+    defaultOrientation?: 'portrait' | 'landscape';
+    defaultColumnMode?: 'double' | 'single';
+    defaultVerticalHeaders?: boolean;
   }
 ): GlobalPrintConfig {
   const base = createDefaultPrintConfig(settings, overrides);
@@ -256,6 +259,15 @@ export function loadSavedPrintConfig(
       ...base,
       ...g,
       ...s,
+      orientation:
+        s.orientation ?? overrides?.defaultOrientation ?? g.orientation ?? base.orientation,
+      columnMode:
+        s.columnMode ?? overrides?.defaultColumnMode ?? g.columnMode ?? base.columnMode,
+      verticalHeaders:
+        s.verticalHeaders ??
+        overrides?.defaultVerticalHeaders ??
+        g.verticalHeaders ??
+        base.verticalHeaders,
       // Always keep report-specific defaults unless explicitly overridden inside scoped config
       customTitle: s.customTitle ?? overrides?.customTitle ?? base.customTitle,
       customSubtitle: s.customSubtitle ?? overrides?.customSubtitle ?? base.customSubtitle,

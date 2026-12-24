@@ -24,6 +24,7 @@ import {
   Printer,
   Save,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Table2,
@@ -70,6 +71,12 @@ import {
   OfficialSchoolHeader,
   OfficialSignatureFooter,
 } from './OfficialSchoolHeader';
+import {
+  OfficialPrintFooter,
+  OfficialPrintHeader,
+  resolveTeacherContact,
+} from './OfficialPrintFrame';
+import { GlobalPrintModal } from './GlobalPrintModal';
 import { AttendanceReportPanel } from './AttendanceReportPanel';
 import {
   HomeroomDocKey,
@@ -158,6 +165,14 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   const [monthFilter, setMonthFilter] = useState<string>('');
   const [downloadingPng, setDownloadingPng] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState('');
+  const [printModalTarget, setPrintModalTarget] = useState<
+    null | 'enrollment' | 'year_end' | 'homeroom_narrative' | 'age_social'
+  >(null);
+
+  const { teacherName: resolvedTeacherName, teacherPhone: resolvedTeacherPhone } = useMemo(
+    () => resolveTeacherContact(db, activeClass),
+    [db, activeClass]
+  );
 
   // Prior Transcript quick-add form for សៀវភៅសិក្ខាគារិក
   const [addingPrior, setAddingPrior] = useState(false);
@@ -751,6 +766,412 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       </div>
     );
   }
+
+  const enrollmentPrintTitle = 'របាយការណ៍ស្ថានភាពចូលរៀន និងវត្តមានសិស្ស';
+  const enrollmentPrintSubtitle = `${activeClass.name} (${TRACK_LABEL_MAP[activeClass.track]}) • ${
+    monthFilter ? `ខែ ${monthFilter}` : `ឆ្នាំសិក្សា ${activeClass.academicYear}`
+  }`;
+  const yearEndPrintTitle = `របាយការណ៍លទ្ធផលសិក្សាដំណាច់ឆ្នាំ ${activeClass.academicYear}`;
+  const yearEndPrintSubtitle = `${activeClass.name} (${TRACK_LABEL_MAP[activeClass.track]})`;
+  const narrativePrintTitle = `របាយការណ៍ការងារគ្រូទទួលបន្ទុកថ្នាក់ — ${narrativeForm.periodLabel}`;
+  const narrativePrintSubtitle = `${activeClass.name} (${TRACK_LABEL_MAP[activeClass.track]}) • គ្រូទទួលបន្ទុក៖ ${activeClass.homeroomTeacher}`;
+  const ageSocialPrintTitle = 'តារាងស្ថិតិសិស្សតាមកម្រិតអាយុ និងស្ថានភាពសង្គម';
+  const ageSocialPrintSubtitle = `${activeClass.name} (${TRACK_LABEL_MAP[activeClass.track]})`;
+
+  const renderEnrollmentBody = (isPrintPreview: boolean) => (
+    <div className="space-y-5">
+      {/* Enrollment Movement Table */}
+      <div>
+        <h3 className="font-moul text-xs text-indigo-950 mb-2">
+          ១. ស្ថិតិចលនា និងស្ថានភាពសិស្ស
+        </h3>
+        <table className="w-full text-xs border-collapse">
+          <thead>
+            <tr className="bg-slate-100 text-slate-700">
+              <th className="p-2 border border-slate-300 text-left">បរិយាយស្ថានភាពសិស្ស</th>
+              <th className="p-2 border border-slate-300 text-center w-20">សរុប</th>
+              <th className="p-2 border border-slate-300 text-center w-20">ប្រុស</th>
+              <th className="p-2 border border-slate-300 text-center w-20">ស្រី</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[
+              { label: 'សិស្សដើមឆ្នាំ (សរុបក្នុងបញ្ជី)', t: enrollmentStats.initialTotal, f: enrollmentStats.initialFemale, bold: true },
+              { label: '— សិស្សឡើងថ្នាក់', t: enrollmentStats.promotedInTotal, f: enrollmentStats.promotedInFemale },
+              { label: '— សិស្សត្រួតថ្នាក់', t: enrollmentStats.repeatersTotal, f: enrollmentStats.repeatersFemale },
+              { label: '— សិស្សផ្ទេរចូល', t: enrollmentStats.transferInTotal, f: enrollmentStats.transferInFemale },
+              { label: 'សិស្សផ្ទេរចេញ', t: enrollmentStats.transferOutTotal, f: enrollmentStats.transferOutFemale },
+              { label: 'សិស្សបោះបង់ការសិក្សា (ឈប់រៀន)', t: enrollmentStats.dropoutTotal, f: enrollmentStats.dropoutFemale, warn: true },
+              { label: 'សិស្សកំពុងសិក្សាបច្ចុប្បន្ន (នៅសល់)', t: enrollmentStats.currentTotal, f: enrollmentStats.currentFemale, highlight: true },
+            ].map((row) => (
+              <tr
+                key={row.label}
+                className={
+                  row.highlight
+                    ? 'bg-emerald-50 font-extrabold'
+                    : row.warn
+                    ? 'bg-rose-50/60 text-rose-800'
+                    : row.bold
+                    ? 'font-bold bg-slate-50'
+                    : ''
+                }
+              >
+                <td className="p-2 border border-slate-200">{row.label}</td>
+                <td className="p-2 border border-slate-200 text-center">{row.t}</td>
+                <td className="p-2 border border-slate-200 text-center">{row.t - row.f}</td>
+                <td className="p-2 border border-slate-200 text-center">{row.f}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="mt-2 text-xs text-slate-600">
+          អត្រាគង់វង្ស៖ <strong className="text-emerald-700">{enrollmentStats.retentionRate}%</strong> •
+          អត្រាបោះបង់ការសិក្សា៖ <strong className="text-rose-700">{enrollmentStats.dropoutRate}%</strong> •
+          អត្រាវត្តមានរួម៖ <strong className="text-indigo-800">{attSummary.overallAttendanceRate}%</strong>
+        </p>
+      </div>
+
+      {/* Transferred / Dropout Students Details */}
+      {allClassStudents.some((s) => s.status !== 'កំពុងសិក្សា') && (
+        <div>
+          <h3 className="font-moul text-xs text-rose-900 mb-2">
+            ២. បញ្ជីឈ្មោះសិស្សផ្ទេរចេញ និងបោះបង់ការសិក្សា
+          </h3>
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="bg-rose-50 text-rose-900">
+                <th className="p-2 border border-slate-300">គោត្តនាម-នាម</th>
+                <th className="p-2 border border-slate-300">ភេទ</th>
+                <th className="p-2 border border-slate-300">ស្ថានភាព</th>
+                <th className="p-2 border border-slate-300">កាលបរិច្ឆេទ</th>
+                <th className="p-2 border border-slate-300 text-left">មូលហេតុ</th>
+              </tr>
+            </thead>
+            <tbody>
+              {allClassStudents
+                .filter((s) => s.status !== 'កំពុងសិក្សា')
+                .map((s) => (
+                  <tr key={s.id}>
+                    <td className="p-2 border border-slate-200 font-bold">{s.fullNameKh}</td>
+                    <td className="p-2 border border-slate-200 text-center">{s.gender}</td>
+                    <td className="p-2 border border-slate-200 text-center font-bold text-rose-700">
+                      {s.status}
+                    </td>
+                    <td className="p-2 border border-slate-200 text-center">{s.statusDate || '—'}</td>
+                    <td className="p-2 border border-slate-200">{s.statusReason || '—'}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Attendance Summary Register */}
+      <div>
+        <h3 className="font-moul text-xs text-indigo-950 mb-2">
+          ៣. តារាងសង្ខេបវត្តមានសិស្ស ({attSummary.totalRecords} ដងស្រង់)
+        </h3>
+        <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="bg-slate-100">
+                <th className="p-1.5 border border-slate-300">ល.រ</th>
+                <th className="p-1.5 border border-slate-300 text-left">គោត្តនាម-នាម</th>
+                <th className="p-1.5 border border-slate-300">ភេទ</th>
+                <th className="p-1.5 border border-slate-300">មករៀន</th>
+                <th className="p-1.5 border border-slate-300">ច្បាប់ (P)</th>
+                <th className="p-1.5 border border-slate-300">អត់ច្បាប់ (A)</th>
+                <th className="p-1.5 border border-slate-300">អត្រា (%)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {attSummary.rows.map((r, i) => (
+                <tr key={r.student.id}>
+                  <td className="p-1.5 border border-slate-200 text-center">{i + 1}</td>
+                  <td className="p-1.5 border border-slate-200 font-semibold">{r.student.fullNameKh}</td>
+                  <td className="p-1.5 border border-slate-200 text-center">{r.student.gender}</td>
+                  <td className="p-1.5 border border-slate-200 text-center">{r.present}</td>
+                  <td className="p-1.5 border border-slate-200 text-center">{r.permission}</td>
+                  <td className="p-1.5 border border-slate-200 text-center font-bold text-rose-700">
+                    {r.absent}
+                  </td>
+                  <td className="p-1.5 border border-slate-200 text-center font-bold">
+                    {r.attendanceRate}%
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderYearEndBody = (isPrintPreview: boolean) => (
+    <div className="space-y-5">
+      {/* KPI Summary Grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center text-xs">
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+          <p className="text-slate-500">សិស្សប្រឡង/វាយតម្លៃ</p>
+          <p className="text-lg font-extrabold text-slate-900">
+            {annualCalc.stats.gradedStudents} (ស្រី {annualCalc.stats.femaleStudents})
+          </p>
+        </div>
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+          <p className="text-emerald-700">ឡើងថ្នាក់ (ជាប់)</p>
+          <p className="text-lg font-extrabold text-emerald-800">
+            {annualCalc.stats.passedTotal} ({annualCalc.stats.passRate}%)
+          </p>
+          <p className="text-[10px] text-emerald-700">ស្រី {annualCalc.stats.passedFemale} នាក់</p>
+        </div>
+        <div className="rounded-xl border border-rose-200 bg-rose-50 p-3">
+          <p className="text-rose-700">ត្រួតថ្នាក់ (ធ្លាក់)</p>
+          <p className="text-lg font-extrabold text-rose-800">
+            {annualCalc.stats.failedTotal} នាក់
+          </p>
+          <p className="text-[10px] text-rose-700">ស្រី {annualCalc.stats.failedFemale} នាក់</p>
+        </div>
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3">
+          <p className="text-indigo-700">មធ្យមភាគប្រចាំឆ្នាំ</p>
+          <p className="text-lg font-extrabold text-indigo-900">
+            {annualCalc.stats.classAverage.toFixed(2)} / {annualCalc.stats.scaleMax}
+          </p>
+        </div>
+      </div>
+
+      {/* Grade A-F Distribution Table */}
+      <div>
+        <h3 className="font-moul text-xs text-indigo-950 mb-2">
+          ១. ស្ថិតិចំណាត់ថ្នាក់និទ្ទេស (A – F) បំបែកតាមភេទ
+        </h3>
+        <table className="w-full text-xs border-collapse text-center">
+          <thead>
+            <tr className="bg-slate-100">
+              <th className="p-2 border border-slate-300">និទ្ទេស</th>
+              {(['A', 'B', 'C', 'D', 'E', 'F'] as const).map((g) => (
+                <th key={g} className="p-2 border border-slate-300 font-extrabold">
+                  {g}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td className="p-2 border border-slate-200 font-bold text-left">សរុប (នាក់)</td>
+              {(['A', 'B', 'C', 'D', 'E', 'F'] as const).map((g) => (
+                <td key={g} className="p-2 border border-slate-200 font-bold">
+                  {annualCalc.stats.gradeCounts[g]}
+                </td>
+              ))}
+            </tr>
+            <tr>
+              <td className="p-2 border border-slate-200 text-left">ស្រី (នាក់)</td>
+              {(['A', 'B', 'C', 'D', 'E', 'F'] as const).map((g) => (
+                <td key={g} className="p-2 border border-slate-200">
+                  {annualCalc.stats.gradeCountsFemale[g]}
+                </td>
+              ))}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      {/* Subject-by-Subject Pass Rate Analysis */}
+      <div>
+        <h3 className="font-moul text-xs text-indigo-950 mb-2">
+          ២. វិភាគលទ្ធផលជាប់-ធ្លាក់តាមមុខវិជ្ជានីមួយៗ
+        </h3>
+        <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="bg-slate-100">
+                <th className="p-2 border border-slate-300 text-left">មុខវិជ្ជា</th>
+                <th className="p-2 border border-slate-300">ពេញ</th>
+                <th className="p-2 border border-slate-300">ជាប់ (សរុប/ស្រី)</th>
+                <th className="p-2 border border-slate-300">ធ្លាក់ (សរុប/ស្រី)</th>
+                <th className="p-2 border border-slate-300">អត្រាជាប់</th>
+                <th className="p-2 border border-slate-300">ពិន្ទុមធ្យម</th>
+              </tr>
+            </thead>
+            <tbody>
+              {subjectAnalysis.map((s) => (
+                <tr key={s.subjectId}>
+                  <td className="p-1.5 border border-slate-200 font-semibold">{s.subjectName}</td>
+                  <td className="p-1.5 border border-slate-200 text-center">{s.maxScore}</td>
+                  <td className="p-1.5 border border-slate-200 text-center text-emerald-700 font-bold">
+                    {s.passedTotal} / {s.passedFemale}
+                  </td>
+                  <td className="p-1.5 border border-slate-200 text-center text-rose-700 font-bold">
+                    {s.failedTotal} / {s.failedFemale}
+                  </td>
+                  <td className="p-1.5 border border-slate-200 text-center font-extrabold">
+                    {s.passRate}%
+                  </td>
+                  <td className="p-1.5 border border-slate-200 text-center">{s.avgScore}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Promotion / Retention Official List */}
+      <div>
+        <h3 className="font-moul text-xs text-indigo-950 mb-2">
+          ៣. បញ្ជីឈ្មោះសិស្សឡើងថ្នាក់ និងត្រួតថ្នាក់ប្រចាំឆ្នាំ
+        </h3>
+        <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="bg-slate-100">
+                <th className="p-1.5 border border-slate-300">ល.រ</th>
+                <th className="p-1.5 border border-slate-300 text-left">គោត្តនាម-នាម</th>
+                <th className="p-1.5 border border-slate-300">ភេទ</th>
+                <th className="p-1.5 border border-slate-300">ឆមាស ១</th>
+                <th className="p-1.5 border border-slate-300">ឆមាស ២</th>
+                <th className="p-1.5 border border-slate-300">ប្រចាំឆ្នាំ</th>
+                <th className="p-1.5 border border-slate-300">លេខ</th>
+                <th className="p-1.5 border border-slate-300">និទ្ទេស</th>
+                <th className="p-1.5 border border-slate-300">សេចក្ដីសម្រេច</th>
+              </tr>
+            </thead>
+            <tbody>
+              {annualCalc.rows.map((r, i) => (
+                <tr key={r.student.id}>
+                  <td className="p-1.5 border border-slate-200 text-center">{i + 1}</td>
+                  <td className="p-1.5 border border-slate-200 font-bold">{r.student.fullNameKh}</td>
+                  <td className="p-1.5 border border-slate-200 text-center">{r.student.gender}</td>
+                  <td className="p-1.5 border border-slate-200 text-center">{r.sem1Average?.toFixed(2) ?? '—'}</td>
+                  <td className="p-1.5 border border-slate-200 text-center">{r.sem2Average?.toFixed(2) ?? '—'}</td>
+                  <td className="p-1.5 border border-slate-200 text-center font-extrabold text-indigo-900">
+                    {r.annualAverage?.toFixed(2) ?? '—'}
+                  </td>
+                  <td className="p-1.5 border border-slate-200 text-center font-bold">{r.rank ?? '—'}</td>
+                  <td className="p-1.5 border border-slate-200 text-center font-bold">
+                    {r.hasData ? r.grade.letter : '—'}
+                  </td>
+                  <td
+                    className={`p-1.5 border border-slate-200 text-center font-extrabold ${
+                      r.outcome === 'ឡើងថ្នាក់' ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {r.outcome}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderNarrativeBody = () => (
+    <div className="space-y-4">
+      <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <p>សិស្សដើមឆ្នាំ៖ <strong>{enrollmentStats.initialTotal} (ស្រី {enrollmentStats.initialFemale})</strong></p>
+        <p>កំពុងសិក្សា៖ <strong>{enrollmentStats.currentTotal} (ស្រី {enrollmentStats.currentFemale})</strong></p>
+        <p>អត្រាវត្តមាន៖ <strong>{attSummary.overallAttendanceRate}%</strong></p>
+        <p>អត្រាជាប់៖ <strong>{annualCalc.stats.passRate}%</strong></p>
+      </div>
+
+      <div className="space-y-3 text-xs sm:text-sm leading-relaxed">
+        <div>
+          <h4 className="font-moul text-xs text-indigo-950">១. សភាពការណ៍រួមរបស់ថ្នាក់</h4>
+          <p className="mt-1 text-slate-800 whitespace-pre-line">{narrativeForm.generalSituation}</p>
+        </div>
+        <div>
+          <h4 className="font-moul text-xs text-indigo-950">២. ការគ្រប់គ្រងវិន័យ និងអាកប្បកិរិយា</h4>
+          <p className="mt-1 text-slate-800 whitespace-pre-line">{narrativeForm.disciplineSummary}</p>
+        </div>
+        <div>
+          <h4 className="font-moul text-xs text-indigo-950">
+            ៣. ទំនាក់ទំនងអាណាព្យាបាល ({narrativeForm.parentMeetingsCount} ដង)
+          </h4>
+          <p className="mt-1 text-slate-800 whitespace-pre-line">{narrativeForm.parentMeetingsNote}</p>
+        </div>
+        <div>
+          <h4 className="font-moul text-xs text-indigo-950">៤. ការជួយបំប៉នសិស្សរៀនខ្សោយ</h4>
+          <p className="mt-1 text-slate-800 whitespace-pre-line">{narrativeForm.supportForWeakStudents}</p>
+        </div>
+        <div>
+          <h4 className="font-moul text-xs text-indigo-950">៥. បញ្ហាប្រឈម</h4>
+          <p className="mt-1 text-slate-800 whitespace-pre-line">{narrativeForm.challenges}</p>
+        </div>
+        <div>
+          <h4 className="font-moul text-xs text-indigo-950">៦. សំណូមពរ និងទិសដៅបន្ត</h4>
+          <p className="mt-1 text-slate-800 whitespace-pre-line">{narrativeForm.recommendations}</p>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderAgeSocialBody = () => (
+    <div className="space-y-5">
+      <div>
+        <h3 className="font-moul text-xs text-indigo-950 mb-2">១. ស្ថិតិសិស្សកំពុងសិក្សាតាមអាយុ</h3>
+        <table className="w-full text-xs border-collapse text-center">
+          <thead>
+            <tr className="bg-slate-100">
+              <th className="p-2 border border-slate-300 text-left">កម្រិតអាយុ</th>
+              <th className="p-2 border border-slate-300">សរុប</th>
+              <th className="p-2 border border-slate-300">ប្រុស</th>
+              <th className="p-2 border border-slate-300">ស្រី</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ageDistribution.map((row) => (
+              <tr key={row.ageLabel}>
+                <td className="p-2 border border-slate-200 text-left font-semibold">{row.ageLabel}</td>
+                <td className="p-2 border border-slate-200 font-bold">{row.total}</td>
+                <td className="p-2 border border-slate-200">{row.male}</td>
+                <td className="p-2 border border-slate-200">{row.female}</td>
+              </tr>
+            ))}
+            <tr className="bg-indigo-50 font-extrabold">
+              <td className="p-2 border border-slate-300 text-left">សរុបរួម</td>
+              <td className="p-2 border border-slate-300">{activeStudents.length}</td>
+              <td className="p-2 border border-slate-300">
+                {activeStudents.filter((s) => s.gender === 'ប្រុស').length}
+              </td>
+              <td className="p-2 border border-slate-300">
+                {activeStudents.filter((s) => s.gender === 'ស្រី').length}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div>
+        <h3 className="font-moul text-xs text-indigo-950 mb-2">
+          ២. ស្ថិតិសិស្សតាមស្ថានភាពសង្គម (ក្រីក្រ / អាហារូបករណ៍ / កំព្រា / ពិការភាព)
+        </h3>
+        <table className="w-full text-xs border-collapse text-center">
+          <thead>
+            <tr className="bg-slate-100">
+              <th className="p-2 border border-slate-300 text-left">ប្រភេទស្ថានភាពសង្គម</th>
+              <th className="p-2 border border-slate-300">សរុប</th>
+              <th className="p-2 border border-slate-300">ស្រី</th>
+            </tr>
+          </thead>
+          <tbody>
+            {SOCIAL_STATUS_OPTIONS.map((st) => {
+              const matched = activeStudents.filter((s) => (s.socialStatus || 'ធម្មតា') === st);
+              return (
+                <tr key={st}>
+                  <td className="p-2 border border-slate-200 text-left font-semibold">{st}</td>
+                  <td className="p-2 border border-slate-200 font-bold">{matched.length}</td>
+                  <td className="p-2 border border-slate-200">
+                    {matched.filter((s) => s.gender === 'ស្រី').length}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
 
   return (
     <div className="space-y-4">
@@ -1569,10 +1990,13 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                 <FileSpreadsheet className="h-3.5 w-3.5" /> Excel
               </button>
               <button
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white"
+                type="button"
+                onClick={() => setPrintModalTarget('enrollment')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-indigo-700"
               >
-                <Printer className="h-3.5 w-3.5" /> Print A4
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <Printer className="h-3.5 w-3.5" />
+                <span>កំណត់ & Print A4</span>
               </button>
             </div>
           </div>
@@ -1580,137 +2004,10 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-7 shadow-xs print-area space-y-5">
             <OfficialSchoolHeader
               settings={db.settings}
-              title="របាយការណ៍ស្ថានភាពចូលរៀន និងវត្តមានសិស្ស"
-              subtitle={`${activeClass.name} (${TRACK_LABEL_MAP[activeClass.track]}) • ${
-                monthFilter ? `ខែ ${monthFilter}` : `ឆ្នាំសិក្សា ${activeClass.academicYear}`
-              }`}
+              title={enrollmentPrintTitle}
+              subtitle={enrollmentPrintSubtitle}
             />
-
-            {/* Enrollment Movement Table */}
-            <div>
-              <h3 className="font-moul text-xs text-indigo-950 mb-2">
-                ១. ស្ថិតិចលនា និងស្ថានភាពសិស្ស
-              </h3>
-              <table className="w-full text-xs border-collapse">
-                <thead>
-                  <tr className="bg-slate-100 text-slate-700">
-                    <th className="p-2 border border-slate-300 text-left">បរិយាយស្ថានភាពសិស្ស</th>
-                    <th className="p-2 border border-slate-300 text-center w-20">សរុប</th>
-                    <th className="p-2 border border-slate-300 text-center w-20">ប្រុស</th>
-                    <th className="p-2 border border-slate-300 text-center w-20">ស្រី</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[
-                    { label: 'សិស្សដើមឆ្នាំ (សរុបក្នុងបញ្ជី)', t: enrollmentStats.initialTotal, f: enrollmentStats.initialFemale, bold: true },
-                    { label: '— សិស្សឡើងថ្នាក់', t: enrollmentStats.promotedInTotal, f: enrollmentStats.promotedInFemale },
-                    { label: '— សិស្សត្រួតថ្នាក់', t: enrollmentStats.repeatersTotal, f: enrollmentStats.repeatersFemale },
-                    { label: '— សិស្សផ្ទេរចូល', t: enrollmentStats.transferInTotal, f: enrollmentStats.transferInFemale },
-                    { label: 'សិស្សផ្ទេរចេញ', t: enrollmentStats.transferOutTotal, f: enrollmentStats.transferOutFemale },
-                    { label: 'សិស្សបោះបង់ការសិក្សា (ឈប់រៀន)', t: enrollmentStats.dropoutTotal, f: enrollmentStats.dropoutFemale, warn: true },
-                    { label: 'សិស្សកំពុងសិក្សាបច្ចុប្បន្ន (នៅសល់)', t: enrollmentStats.currentTotal, f: enrollmentStats.currentFemale, highlight: true },
-                  ].map((row) => (
-                    <tr
-                      key={row.label}
-                      className={
-                        row.highlight
-                          ? 'bg-emerald-50 font-extrabold'
-                          : row.warn
-                          ? 'bg-rose-50/60 text-rose-800'
-                          : row.bold
-                          ? 'font-bold bg-slate-50'
-                          : ''
-                      }
-                    >
-                      <td className="p-2 border border-slate-200">{row.label}</td>
-                      <td className="p-2 border border-slate-200 text-center">{row.t}</td>
-                      <td className="p-2 border border-slate-200 text-center">{row.t - row.f}</td>
-                      <td className="p-2 border border-slate-200 text-center">{row.f}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <p className="mt-2 text-xs text-slate-600">
-                អត្រាគង់វង្ស៖ <strong className="text-emerald-700">{enrollmentStats.retentionRate}%</strong> •
-                អត្រាបោះបង់ការសិក្សា៖ <strong className="text-rose-700">{enrollmentStats.dropoutRate}%</strong> •
-                អត្រាវត្តមានរួម៖ <strong className="text-indigo-800">{attSummary.overallAttendanceRate}%</strong>
-              </p>
-            </div>
-
-            {/* Transferred / Dropout Students Details */}
-            {allClassStudents.some((s) => s.status !== 'កំពុងសិក្សា') && (
-              <div>
-                <h3 className="font-moul text-xs text-rose-900 mb-2">
-                  ២. បញ្ជីឈ្មោះសិស្សផ្ទេរចេញ និងបោះបង់ការសិក្សា
-                </h3>
-                <table className="w-full text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-rose-50 text-rose-900">
-                      <th className="p-2 border border-slate-300">គោត្តនាម-នាម</th>
-                      <th className="p-2 border border-slate-300">ភេទ</th>
-                      <th className="p-2 border border-slate-300">ស្ថានភាព</th>
-                      <th className="p-2 border border-slate-300">កាលបរិច្ឆេទ</th>
-                      <th className="p-2 border border-slate-300 text-left">មូលហេតុ</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {allClassStudents
-                      .filter((s) => s.status !== 'កំពុងសិក្សា')
-                      .map((s) => (
-                        <tr key={s.id}>
-                          <td className="p-2 border border-slate-200 font-bold">{s.fullNameKh}</td>
-                          <td className="p-2 border border-slate-200 text-center">{s.gender}</td>
-                          <td className="p-2 border border-slate-200 text-center font-bold text-rose-700">
-                            {s.status}
-                          </td>
-                          <td className="p-2 border border-slate-200 text-center">{s.statusDate || '—'}</td>
-                          <td className="p-2 border border-slate-200">{s.statusReason || '—'}</td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {/* Attendance Summary Register */}
-            <div>
-              <h3 className="font-moul text-xs text-indigo-950 mb-2">
-                ៣. តារាងសង្ខេបវត្តមានសិស្ស ({attSummary.totalRecords} ដងស្រង់)
-              </h3>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-slate-100">
-                      <th className="p-1.5 border border-slate-300">ល.រ</th>
-                      <th className="p-1.5 border border-slate-300 text-left">គោត្តនាម-នាម</th>
-                      <th className="p-1.5 border border-slate-300">ភេទ</th>
-                      <th className="p-1.5 border border-slate-300">មករៀន</th>
-                      <th className="p-1.5 border border-slate-300">ច្បាប់ (P)</th>
-                      <th className="p-1.5 border border-slate-300">អត់ច្បាប់ (A)</th>
-                      <th className="p-1.5 border border-slate-300">អត្រា (%)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {attSummary.rows.map((r, i) => (
-                      <tr key={r.student.id}>
-                        <td className="p-1.5 border border-slate-200 text-center">{i + 1}</td>
-                        <td className="p-1.5 border border-slate-200 font-semibold">{r.student.fullNameKh}</td>
-                        <td className="p-1.5 border border-slate-200 text-center">{r.student.gender}</td>
-                        <td className="p-1.5 border border-slate-200 text-center">{r.present}</td>
-                        <td className="p-1.5 border border-slate-200 text-center">{r.permission}</td>
-                        <td className="p-1.5 border border-slate-200 text-center font-bold text-rose-700">
-                          {r.absent}
-                        </td>
-                        <td className="p-1.5 border border-slate-200 text-center font-bold">
-                          {r.attendanceRate}%
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
+            {renderEnrollmentBody(false)}
             <OfficialSignatureFooter
               settings={db.settings}
               homeroomTeacher={activeClass.homeroomTeacher}
@@ -1730,175 +2027,23 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
               <Download className="h-3.5 w-3.5" /> Excel ដំណាច់ឆ្នាំ
             </button>
             <button
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white"
+              type="button"
+              onClick={() => setPrintModalTarget('year_end')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-indigo-700"
             >
-              <Printer className="h-3.5 w-3.5" /> Print A4
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <Printer className="h-3.5 w-3.5" />
+              <span>កំណត់ & Print A4</span>
             </button>
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-7 shadow-xs print-area space-y-5">
             <OfficialSchoolHeader
               settings={db.settings}
-              title={`របាយការណ៍លទ្ធផលសិក្សាដំណាច់ឆ្នាំ ${activeClass.academicYear}`}
-              subtitle={`${activeClass.name} (${TRACK_LABEL_MAP[activeClass.track]})`}
+              title={yearEndPrintTitle}
+              subtitle={yearEndPrintSubtitle}
             />
-
-            {/* KPI Summary Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center text-xs">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <p className="text-slate-500">សិស្សប្រឡង/វាយតម្លៃ</p>
-                <p className="text-lg font-extrabold text-slate-900">
-                  {annualCalc.stats.gradedStudents} (ស្រី {annualCalc.stats.femaleStudents})
-                </p>
-              </div>
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-                <p className="text-emerald-700">ឡើងថ្នាក់ (ជាប់)</p>
-                <p className="text-lg font-extrabold text-emerald-800">
-                  {annualCalc.stats.passedTotal} ({annualCalc.stats.passRate}%)
-                </p>
-                <p className="text-[10px] text-emerald-700">ស្រី {annualCalc.stats.passedFemale} នាក់</p>
-              </div>
-              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3">
-                <p className="text-rose-700">ត្រួតថ្នាក់ (ធ្លាក់)</p>
-                <p className="text-lg font-extrabold text-rose-800">
-                  {annualCalc.stats.failedTotal} នាក់
-                </p>
-                <p className="text-[10px] text-rose-700">ស្រី {annualCalc.stats.failedFemale} នាក់</p>
-              </div>
-              <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3">
-                <p className="text-indigo-700">មធ្យមភាគប្រចាំឆ្នាំ</p>
-                <p className="text-lg font-extrabold text-indigo-900">
-                  {annualCalc.stats.classAverage.toFixed(2)} / {annualCalc.stats.scaleMax}
-                </p>
-              </div>
-            </div>
-
-            {/* Grade A-F Distribution Table */}
-            <div>
-              <h3 className="font-moul text-xs text-indigo-950 mb-2">
-                ១. ស្ថិតិចំណាត់ថ្នាក់និទ្ទេស (A – F) បំបែកតាមភេទ
-              </h3>
-              <table className="w-full text-xs border-collapse text-center">
-                <thead>
-                  <tr className="bg-slate-100">
-                    <th className="p-2 border border-slate-300">និទ្ទេស</th>
-                    {(['A', 'B', 'C', 'D', 'E', 'F'] as const).map((g) => (
-                      <th key={g} className="p-2 border border-slate-300 font-extrabold">
-                        {g}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td className="p-2 border border-slate-200 font-bold text-left">សរុប (នាក់)</td>
-                    {(['A', 'B', 'C', 'D', 'E', 'F'] as const).map((g) => (
-                      <td key={g} className="p-2 border border-slate-200 font-bold">
-                        {annualCalc.stats.gradeCounts[g]}
-                      </td>
-                    ))}
-                  </tr>
-                  <tr>
-                    <td className="p-2 border border-slate-200 text-left">ស្រី (នាក់)</td>
-                    {(['A', 'B', 'C', 'D', 'E', 'F'] as const).map((g) => (
-                      <td key={g} className="p-2 border border-slate-200">
-                        {annualCalc.stats.gradeCountsFemale[g]}
-                      </td>
-                    ))}
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            {/* Subject-by-Subject Pass Rate Analysis */}
-            <div>
-              <h3 className="font-moul text-xs text-indigo-950 mb-2">
-                ២. វិភាគលទ្ធផលជាប់-ធ្លាក់តាមមុខវិជ្ជានីមួយៗ
-              </h3>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-slate-100">
-                      <th className="p-2 border border-slate-300 text-left">មុខវិជ្ជា</th>
-                      <th className="p-2 border border-slate-300">ពេញ</th>
-                      <th className="p-2 border border-slate-300">ជាប់ (សរុប/ស្រី)</th>
-                      <th className="p-2 border border-slate-300">ធ្លាក់ (សរុប/ស្រី)</th>
-                      <th className="p-2 border border-slate-300">អត្រាជាប់</th>
-                      <th className="p-2 border border-slate-300">ពិន្ទុមធ្យម</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {subjectAnalysis.map((s) => (
-                      <tr key={s.subjectId}>
-                        <td className="p-1.5 border border-slate-200 font-semibold">{s.subjectName}</td>
-                        <td className="p-1.5 border border-slate-200 text-center">{s.maxScore}</td>
-                        <td className="p-1.5 border border-slate-200 text-center text-emerald-700 font-bold">
-                          {s.passedTotal} / {s.passedFemale}
-                        </td>
-                        <td className="p-1.5 border border-slate-200 text-center text-rose-700 font-bold">
-                          {s.failedTotal} / {s.failedFemale}
-                        </td>
-                        <td className="p-1.5 border border-slate-200 text-center font-extrabold">
-                          {s.passRate}%
-                        </td>
-                        <td className="p-1.5 border border-slate-200 text-center">{s.avgScore}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Promotion / Retention Official List */}
-            <div>
-              <h3 className="font-moul text-xs text-indigo-950 mb-2">
-                ៣. បញ្ជីឈ្មោះសិស្សឡើងថ្នាក់ និងត្រួតថ្នាក់ប្រចាំឆ្នាំ
-              </h3>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-slate-100">
-                      <th className="p-1.5 border border-slate-300">ល.រ</th>
-                      <th className="p-1.5 border border-slate-300 text-left">គោត្តនាម-នាម</th>
-                      <th className="p-1.5 border border-slate-300">ភេទ</th>
-                      <th className="p-1.5 border border-slate-300">ឆមាស ១</th>
-                      <th className="p-1.5 border border-slate-300">ឆមាស ២</th>
-                      <th className="p-1.5 border border-slate-300">ប្រចាំឆ្នាំ</th>
-                      <th className="p-1.5 border border-slate-300">លេខ</th>
-                      <th className="p-1.5 border border-slate-300">និទ្ទេស</th>
-                      <th className="p-1.5 border border-slate-300">សេចក្ដីសម្រេច</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {annualCalc.rows.map((r, i) => (
-                      <tr key={r.student.id}>
-                        <td className="p-1.5 border border-slate-200 text-center">{i + 1}</td>
-                        <td className="p-1.5 border border-slate-200 font-bold">{r.student.fullNameKh}</td>
-                        <td className="p-1.5 border border-slate-200 text-center">{r.student.gender}</td>
-                        <td className="p-1.5 border border-slate-200 text-center">{r.sem1Average?.toFixed(2) ?? '—'}</td>
-                        <td className="p-1.5 border border-slate-200 text-center">{r.sem2Average?.toFixed(2) ?? '—'}</td>
-                        <td className="p-1.5 border border-slate-200 text-center font-extrabold text-indigo-900">
-                          {r.annualAverage?.toFixed(2) ?? '—'}
-                        </td>
-                        <td className="p-1.5 border border-slate-200 text-center font-bold">{r.rank ?? '—'}</td>
-                        <td className="p-1.5 border border-slate-200 text-center font-bold">
-                          {r.hasData ? r.grade.letter : '—'}
-                        </td>
-                        <td
-                          className={`p-1.5 border border-slate-200 text-center font-extrabold ${
-                            r.outcome === 'ឡើងថ្នាក់' ? 'text-emerald-700' : 'text-rose-700'
-                          }`}
-                        >
-                          {r.outcome}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
+            {renderYearEndBody(false)}
             <OfficialSignatureFooter
               settings={db.settings}
               homeroomTeacher={activeClass.homeroomTeacher}
@@ -1913,35 +2058,41 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           {isReadOnlyViewer ? (
             <div className="flex justify-end no-print">
               <button
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white"
+                type="button"
+                onClick={() => setPrintModalTarget('homeroom_narrative')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-indigo-700"
               >
-                <Printer className="h-3.5 w-3.5" /> Print A4
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <Printer className="h-3.5 w-3.5" />
+                <span>កំណត់ & Print A4</span>
               </button>
             </div>
           ) : (
             /* Mobile Editable Form */
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3 no-print">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-extrabold text-slate-900">
                 កែសម្រួលខ្លឹមសាររបាយការណ៍ការងារគ្រូបន្ទុកថ្នាក់
               </h3>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
                   onClick={() => {
                     onSaveHomeroomReport({ ...narrativeForm, updatedAt: new Date().toISOString() });
                     setCopiedMsg('បានរក្សាទុករបាយការណ៍គ្រូបន្ទុកថ្នាក់រួចរាល់!');
                     setTimeout(() => setCopiedMsg(''), 2000);
                   }}
-                  className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white"
+                  className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white"
                 >
                   <Save className="h-3.5 w-3.5" /> រក្សាទុក
                 </button>
                 <button
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white"
+                  type="button"
+                  onClick={() => setPrintModalTarget('homeroom_narrative')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-indigo-700"
                 >
-                  <Printer className="h-3.5 w-3.5" /> Print A4
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>កំណត់ & Print A4</span>
                 </button>
               </div>
             </div>
@@ -2036,46 +2187,10 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs print-area space-y-4 text-sm leading-relaxed">
             <OfficialSchoolHeader
               settings={db.settings}
-              title={`របាយការណ៍ការងារគ្រូទទួលបន្ទុកថ្នាក់ — ${narrativeForm.periodLabel}`}
-              subtitle={`${activeClass.name} (${TRACK_LABEL_MAP[activeClass.track]}) • គ្រូទទួលបន្ទុក៖ ${activeClass.homeroomTeacher}`}
+              title={narrativePrintTitle}
+              subtitle={narrativePrintSubtitle}
             />
-
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <p>សិស្សដើមឆ្នាំ៖ <strong>{enrollmentStats.initialTotal} (ស្រី {enrollmentStats.initialFemale})</strong></p>
-              <p>កំពុងសិក្សា៖ <strong>{enrollmentStats.currentTotal} (ស្រី {enrollmentStats.currentFemale})</strong></p>
-              <p>អត្រាវត្តមាន៖ <strong>{attSummary.overallAttendanceRate}%</strong></p>
-              <p>អត្រាជាប់៖ <strong>{annualCalc.stats.passRate}%</strong></p>
-            </div>
-
-            <div className="space-y-3 text-xs sm:text-sm">
-              <div>
-                <h4 className="font-moul text-xs text-indigo-950">១. សភាពការណ៍រួមរបស់ថ្នាក់</h4>
-                <p className="mt-1 text-slate-800 whitespace-pre-line">{narrativeForm.generalSituation}</p>
-              </div>
-              <div>
-                <h4 className="font-moul text-xs text-indigo-950">២. ការគ្រប់គ្រងវិន័យ និងអាកប្បកិរិយា</h4>
-                <p className="mt-1 text-slate-800 whitespace-pre-line">{narrativeForm.disciplineSummary}</p>
-              </div>
-              <div>
-                <h4 className="font-moul text-xs text-indigo-950">
-                  ៣. ទំនាក់ទំនងអាណាព្យាបាល ({narrativeForm.parentMeetingsCount} ដង)
-                </h4>
-                <p className="mt-1 text-slate-800 whitespace-pre-line">{narrativeForm.parentMeetingsNote}</p>
-              </div>
-              <div>
-                <h4 className="font-moul text-xs text-indigo-950">៤. ការជួយបំប៉នសិស្សរៀនខ្សោយ</h4>
-                <p className="mt-1 text-slate-800 whitespace-pre-line">{narrativeForm.supportForWeakStudents}</p>
-              </div>
-              <div>
-                <h4 className="font-moul text-xs text-indigo-950">៥. បញ្ហាប្រឈម</h4>
-                <p className="mt-1 text-slate-800 whitespace-pre-line">{narrativeForm.challenges}</p>
-              </div>
-              <div>
-                <h4 className="font-moul text-xs text-indigo-950">៦. សំណូមពរ និងទិសដៅបន្ត</h4>
-                <p className="mt-1 text-slate-800 whitespace-pre-line">{narrativeForm.recommendations}</p>
-              </div>
-            </div>
-
+            {renderNarrativeBody()}
             <OfficialSignatureFooter
               settings={db.settings}
               homeroomTeacher={activeClass.homeroomTeacher}
@@ -2334,83 +2449,23 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
               <FileSpreadsheet className="h-3.5 w-3.5" /> Excel
             </button>
             <button
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white"
+              type="button"
+              onClick={() => setPrintModalTarget('age_social')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-indigo-700"
             >
-              <Printer className="h-3.5 w-3.5" /> Print A4
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <Printer className="h-3.5 w-3.5" />
+              <span>កំណត់ & Print A4</span>
             </button>
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-7 shadow-xs print-area space-y-5">
             <OfficialSchoolHeader
               settings={db.settings}
-              title="តារាងស្ថិតិសិស្សតាមកម្រិតអាយុ និងស្ថានភាពសង្គម"
-              subtitle={`${activeClass.name} (${TRACK_LABEL_MAP[activeClass.track]})`}
+              title={ageSocialPrintTitle}
+              subtitle={ageSocialPrintSubtitle}
             />
-
-            <div>
-              <h3 className="font-moul text-xs text-indigo-950 mb-2">១. ស្ថិតិសិស្សកំពុងសិក្សាតាមអាយុ</h3>
-              <table className="w-full text-xs border-collapse text-center">
-                <thead>
-                  <tr className="bg-slate-100">
-                    <th className="p-2 border border-slate-300 text-left">កម្រិតអាយុ</th>
-                    <th className="p-2 border border-slate-300">សរុប</th>
-                    <th className="p-2 border border-slate-300">ប្រុស</th>
-                    <th className="p-2 border border-slate-300">ស្រី</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {ageDistribution.map((row) => (
-                    <tr key={row.ageLabel}>
-                      <td className="p-2 border border-slate-200 text-left font-semibold">{row.ageLabel}</td>
-                      <td className="p-2 border border-slate-200 font-bold">{row.total}</td>
-                      <td className="p-2 border border-slate-200">{row.male}</td>
-                      <td className="p-2 border border-slate-200">{row.female}</td>
-                    </tr>
-                  ))}
-                  <tr className="bg-indigo-50 font-extrabold">
-                    <td className="p-2 border border-slate-300 text-left">សរុបរួម</td>
-                    <td className="p-2 border border-slate-300">{activeStudents.length}</td>
-                    <td className="p-2 border border-slate-300">
-                      {activeStudents.filter((s) => s.gender === 'ប្រុស').length}
-                    </td>
-                    <td className="p-2 border border-slate-300">
-                      {activeStudents.filter((s) => s.gender === 'ស្រី').length}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div>
-              <h3 className="font-moul text-xs text-indigo-950 mb-2">
-                ២. ស្ថិតិសិស្សតាមស្ថានភាពសង្គម (ក្រីក្រ / អាហារូបករណ៍ / កំព្រា / ពិការភាព)
-              </h3>
-              <table className="w-full text-xs border-collapse text-center">
-                <thead>
-                  <tr className="bg-slate-100">
-                    <th className="p-2 border border-slate-300 text-left">ប្រភេទស្ថានភាពសង្គម</th>
-                    <th className="p-2 border border-slate-300">សរុប</th>
-                    <th className="p-2 border border-slate-300">ស្រី</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {SOCIAL_STATUS_OPTIONS.map((st) => {
-                    const matched = activeStudents.filter((s) => (s.socialStatus || 'ធម្មតា') === st);
-                    return (
-                      <tr key={st}>
-                        <td className="p-2 border border-slate-200 text-left font-semibold">{st}</td>
-                        <td className="p-2 border border-slate-200 font-bold">{matched.length}</td>
-                        <td className="p-2 border border-slate-200">
-                          {matched.filter((s) => s.gender === 'ស្រី').length}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
+            {renderAgeSocialBody()}
             <OfficialSignatureFooter
               settings={db.settings}
               homeroomTeacher={activeClass.homeroomTeacher}
@@ -2418,6 +2473,75 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           </div>
         </div>
       )}
+
+      {printModalTarget && (() => {
+        const meta =
+          printModalTarget === 'enrollment'
+            ? {
+                title: enrollmentPrintTitle,
+                subtitle: enrollmentPrintSubtitle,
+                rowCount: attSummary.rows.length + 10,
+                exportFileName: `${activeClass.name}-enrollment`,
+                body: () => renderEnrollmentBody(true),
+              }
+            : printModalTarget === 'year_end'
+            ? {
+                title: yearEndPrintTitle,
+                subtitle: yearEndPrintSubtitle,
+                rowCount: annualCalc.rows.length + 12,
+                exportFileName: `${activeClass.name}-year-end`,
+                body: () => renderYearEndBody(true),
+              }
+            : printModalTarget === 'homeroom_narrative'
+            ? {
+                title: narrativePrintTitle,
+                subtitle: narrativePrintSubtitle,
+                rowCount: 16,
+                exportFileName: `${activeClass.name}-homeroom-narrative`,
+                body: () => renderNarrativeBody(),
+              }
+            : {
+                title: ageSocialPrintTitle,
+                subtitle: ageSocialPrintSubtitle,
+                rowCount: ageDistribution.length + SOCIAL_STATUS_OPTIONS.length + 4,
+                exportFileName: `${activeClass.name}-age-social`,
+                body: () => renderAgeSocialBody(),
+              };
+
+        return (
+          <GlobalPrintModal
+            open
+            onClose={() => setPrintModalTarget(null)}
+            settings={db.settings}
+            scope={`report_${printModalTarget}_${activeClass.id}`}
+            rowCount={meta.rowCount}
+            defaultTitle={meta.title}
+            defaultSubtitle={meta.subtitle}
+            defaultOrientation="portrait"
+            defaultColumnMode="single"
+            defaultVerticalHeaders={false}
+            hideColumnMode
+            homeroomTeacher={resolvedTeacherName}
+            teacherPhone={resolvedTeacherPhone}
+            exportFileName={meta.exportFileName}
+            renderContent={(cfg) => (
+              <div className="ks-print-body-styled">
+                <OfficialPrintHeader
+                  cfg={cfg}
+                  fallbackTitle={meta.title}
+                  fallbackSubtitle={meta.subtitle}
+                />
+                {meta.body()}
+                <OfficialPrintFooter
+                  cfg={cfg}
+                  fallbackTeacherName={resolvedTeacherName}
+                  fallbackTeacherPhone={resolvedTeacherPhone}
+                />
+              </div>
+            )}
+          />
+        );
+      })()}
     </div>
   );
 };

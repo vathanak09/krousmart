@@ -1,15 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   CheckCircle2,
   Database,
   SlidersHorizontal,
   Table2,
+  Trash2,
   X,
   XCircle,
 } from 'lucide-react';
-import { AppDatabase, Classroom, PeriodGradingConfig } from '../types';
+import { AppDatabase, Classroom, ClassScoreSheet, PeriodGradingConfig } from '../types';
 import {
   getScaleMaxNumber,
   getScorePeriodGroupLabel,
@@ -40,8 +42,39 @@ interface CoefficientMatrixModalProps {
     config: PeriodGradingConfig,
     targetClassId: string
   ) => void;
+  onDeleteScoreSheets?: (
+    target: { classId?: string; periodId?: string },
+    summaryLabel: string
+  ) => void;
   /** Optional initial class to jump straight into editing (still inside the same modal) */
   initialEditClass?: Classroom | null;
+}
+
+interface DeleteScoreTarget {
+  kind: 'cell' | 'period' | 'class';
+  classId?: string;
+  periodId?: string;
+  title: string;
+  summaryLabel: string;
+  affectedSheets: Array<{
+    sheetId: string;
+    className: string;
+    periodLabel: string;
+    gradedCount: number;
+  }>;
+  totalGradedEntries: number;
+}
+
+function countGradedStudentsInSheet(sheet?: ClassScoreSheet): number {
+  if (!sheet?.scores) return 0;
+  let count = 0;
+  for (const stuScores of Object.values(sheet.scores)) {
+    if (!stuScores) continue;
+    if (Object.values(stuScores).some((v) => typeof v === 'number' && !Number.isNaN(v))) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 const COMPACT_COL_HEADER: Record<string, string> = {
@@ -83,12 +116,15 @@ export const CoefficientMatrixModal: React.FC<CoefficientMatrixModalProps> = ({
   isPureAdmin,
   assignedClassIds,
   onSavePeriodConfig,
+  onDeleteScoreSheets,
   initialEditClass = null,
 }) => {
-  const [matrixMode, setMatrixMode] = useState<'live_month' | 'baseline'>('live_month');
+  const [matrixMode, setMatrixMode] = useState<'live_month' | 'baseline' | 'score_status'>('live_month');
   const [editingClass, setEditingClass] = useState<Classroom | null>(initialEditClass);
   const [draftConfig, setDraftConfig] = useState<PeriodGradingConfig | null>(() => null);
   const [savedNotice, setSavedNotice] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<DeleteScoreTarget | null>(null);
+  const [bulkDeleteConfirmed, setBulkDeleteConfirmed] = useState(false);
 
   // Synchronize initialEditClass if opened directly in edit mode
   const [lastOpenKey, setLastOpenKey] = useState('');
@@ -207,6 +243,105 @@ export const CoefficientMatrixModal: React.FC<CoefficientMatrixModalProps> = ({
     return { totalMax, divisor: totalMax > 0 ? round2(totalMax / scale) : 0 };
   }, [draftConfig, editingClass, editingRow]);
 
+  const sheetLookup = useMemo(() => {
+    const map = new Map<string, { sheet: ClassScoreSheet; gradedCount: number }>();
+    for (const sh of db.scoreSheets) {
+      map.set(`${sh.classId}::${sh.periodId}`, {
+        sheet: sh,
+        gradedCount: countGradedStudentsInSheet(sh),
+      });
+    }
+    return map;
+  }, [db.scoreSheets]);
+
+  const classById = useMemo(() => new Map(db.classes.map((c) => [c.id, c])), [db.classes]);
+  const periodById = useMemo(() => new Map(SCORE_PERIODS.map((p) => [p.id, p])), []);
+
+  const scoreStatusStats = useMemo(() => {
+    const perPeriod = new Map<string, { classesWithScores: number; totalSheets: number }>();
+    for (const p of SCORE_PERIODS) {
+      let classesWithScores = 0;
+      let totalSheets = 0;
+      for (const cls of scopedClasses) {
+        const entry = sheetLookup.get(`${cls.id}::${p.id}`);
+        if (entry) {
+          totalSheets += 1;
+          if (entry.gradedCount > 0) classesWithScores += 1;
+        }
+      }
+      perPeriod.set(p.id, { classesWithScores, totalSheets });
+    }
+    let totalScoredCells = 0;
+    for (const cls of scopedClasses) {
+      for (const p of SCORE_PERIODS) {
+        const entry = sheetLookup.get(`${cls.id}::${p.id}`);
+        if (entry && entry.gradedCount > 0) totalScoredCells += 1;
+      }
+    }
+    return { perPeriod, totalScoredCells };
+  }, [scopedClasses, sheetLookup]);
+
+  const openDeleteConfirm = (kind: 'cell' | 'period' | 'class', classId?: string, periodId?: string) => {
+    if (!isPureAdmin || !onDeleteScoreSheets) return;
+    const affectedSheets = db.scoreSheets
+      .filter((sh) => {
+        if (classId && sh.classId !== classId) return false;
+        if (periodId && sh.periodId !== periodId) return false;
+        return true;
+      })
+      .map((sh) => ({
+        sheetId: sh.id,
+        className: classById.get(sh.classId)?.name || sh.classId,
+        periodLabel: periodById.get(sh.periodId)?.label || sh.periodId,
+        gradedCount: countGradedStudentsInSheet(sh),
+      }))
+      .sort((a, b) => a.className.localeCompare(b.className) || a.periodLabel.localeCompare(b.periodLabel));
+
+    if (affectedSheets.length === 0) return;
+
+    const totalGradedEntries = affectedSheets.reduce((sum, s) => sum + s.gradedCount, 0);
+    const clsName = classId ? classById.get(classId)?.name || classId : '';
+    const pLabel = periodId ? periodById.get(periodId)?.label || periodId : '';
+    const pShort = periodId ? periodById.get(periodId)?.shortLabel || periodId : '';
+
+    const title =
+      kind === 'cell'
+        ? `លុបពិន្ទុថ្នាក់ ${clsName} — ${pLabel}`
+        : kind === 'period'
+        ? `លុបពិន្ទុគ្រប់ថ្នាក់ — ${pLabel}`
+        : `លុបពិន្ទុគ្រប់ខែ — ថ្នាក់ ${clsName}`;
+    const summaryLabel =
+      kind === 'cell'
+        ? `ពិន្ទុថ្នាក់ ${clsName} (${pShort})`
+        : kind === 'period'
+        ? `ពិន្ទុគ្រប់ថ្នាក់ (${pShort})`
+        : `ពិន្ទុគ្រប់ខែរបស់ថ្នាក់ ${clsName}`;
+
+    setBulkDeleteConfirmed(false);
+    setPendingDelete({
+      kind,
+      classId,
+      periodId,
+      title,
+      summaryLabel,
+      affectedSheets,
+      totalGradedEntries,
+    });
+  };
+
+  const handleConfirmDelete = () => {
+    if (!pendingDelete || !onDeleteScoreSheets) return;
+    if (pendingDelete.affectedSheets.length > 1 && !bulkDeleteConfirmed) return;
+    onDeleteScoreSheets(
+      { classId: pendingDelete.classId, periodId: pendingDelete.periodId },
+      pendingDelete.summaryLabel
+    );
+    setSavedNotice(`បានលុប${pendingDelete.summaryLabel}រួចរាល់!`);
+    setTimeout(() => setSavedNotice(''), 3000);
+    setPendingDelete(null);
+    setBulkDeleteConfirmed(false);
+  };
+
   if (!open) return null;
 
   const importedClassCount = liveRows.filter((r) => r.gradedCount > 0).length;
@@ -277,7 +412,7 @@ export const CoefficientMatrixModal: React.FC<CoefficientMatrixModalProps> = ({
                 />
 
                 {isPureAdmin && (
-                  <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 text-[11px] font-bold">
+                  <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-white p-0.5 text-[11px] font-bold">
                     <button
                       type="button"
                       onClick={() => setMatrixMode('live_month')}
@@ -288,6 +423,18 @@ export const CoefficientMatrixModal: React.FC<CoefficientMatrixModalProps> = ({
                       }`}
                     >
                       ជាក់ស្ដែង ({periodDef.shortLabel})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMatrixMode('score_status')}
+                      className={`rounded-lg px-2.5 py-1 transition inline-flex items-center gap-1 ${
+                        matrixMode === 'score_status'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Database className="h-3 w-3" />
+                      ស្ថានភាពពិន្ទុ ({scoreStatusStats.totalScoredCells})
                     </button>
                     <button
                       type="button"
@@ -347,6 +494,166 @@ export const CoefficientMatrixModal: React.FC<CoefficientMatrixModalProps> = ({
         {/* Scrollable Body */}
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3 sm:p-4 space-y-3">
           {!editingClass ? (
+            matrixMode === 'score_status' && isPureAdmin ? (
+              <>
+                <div className="rounded-2xl border border-emerald-200 bg-white overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-[11px]">
+                      <thead>
+                        <tr className="bg-emerald-700 text-white">
+                          <th className="sticky left-0 z-20 bg-emerald-700 border border-emerald-600/70 px-2.5 py-2 text-left font-extrabold whitespace-nowrap min-w-[116px]">
+                            ថ្នាក់ / ខែ
+                          </th>
+                          {SCORE_PERIODS.map((p) => {
+                            const stat = scoreStatusStats.perPeriod.get(p.id);
+                            const count = stat?.classesWithScores || 0;
+                            const totalSheets = stat?.totalSheets || 0;
+                            return (
+                              <th
+                                key={p.id}
+                                className={`border border-emerald-600/70 px-1.5 py-2 text-center font-bold whitespace-nowrap min-w-[68px] ${
+                                  p.id === selectedPeriodId ? 'bg-emerald-900' : ''
+                                }`}
+                              >
+                                <div className="flex flex-col items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => onChangePeriodId(p.id)}
+                                    className="text-[10.5px] font-extrabold hover:underline"
+                                    title={`ប្ដូរទៅ ${p.label}`}
+                                  >
+                                    {p.shortLabel}
+                                  </button>
+                                  <span
+                                    className={`rounded px-1 text-[9px] font-bold ${
+                                      count > 0
+                                        ? 'bg-emerald-100 text-emerald-900'
+                                        : 'bg-emerald-800/70 text-emerald-200'
+                                    }`}
+                                  >
+                                    {count}/{scopedClasses.length}
+                                  </span>
+                                  {onDeleteScoreSheets && totalSheets > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openDeleteConfirm('period', undefined, p.id)}
+                                      className="inline-flex items-center gap-0.5 rounded bg-rose-600 px-1.5 py-0.5 text-[9px] font-extrabold text-white hover:bg-rose-700"
+                                      title={`លុបពិន្ទុគ្រប់ថ្នាក់សម្រាប់ ${p.label}`}
+                                    >
+                                      <Trash2 className="h-2.5 w-2.5" />
+                                      លុបខែ
+                                    </button>
+                                  )}
+                                </div>
+                              </th>
+                            );
+                          })}
+                          <th className="border border-emerald-600/70 bg-emerald-800 px-2 py-2 text-center font-extrabold whitespace-nowrap min-w-[82px]">
+                            លុបថ្នាក់
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {scopedClasses.map((cls, idx) => {
+                          const rowBg =
+                            cls.id === activeClass.id
+                              ? 'bg-amber-50/90'
+                              : idx % 2 === 1
+                              ? 'bg-emerald-50/30'
+                              : 'bg-white';
+                          const classSheetsCount = SCORE_PERIODS.filter((p) =>
+                            sheetLookup.has(`${cls.id}::${p.id}`)
+                          ).length;
+                          const classScoredMonths = SCORE_PERIODS.filter((p) => {
+                            const entry = sheetLookup.get(`${cls.id}::${p.id}`);
+                            return entry && entry.gradedCount > 0;
+                          }).length;
+                          return (
+                            <tr key={cls.id} className={`${rowBg} hover:bg-emerald-50/70 transition`}>
+                              <td
+                                className={`sticky left-0 z-10 border border-slate-200 px-2.5 py-2 font-extrabold whitespace-nowrap ${rowBg}`}
+                              >
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span className="text-slate-900">{cls.name}</span>
+                                  <span className="rounded bg-slate-100 px-1 py-0.5 text-[9px] font-bold text-slate-600">
+                                    {classScoredMonths}/{SCORE_PERIODS.length}
+                                  </span>
+                                </div>
+                              </td>
+                              {SCORE_PERIODS.map((p) => {
+                                const entry = sheetLookup.get(`${cls.id}::${p.id}`);
+                                if (!entry) {
+                                  return (
+                                    <td
+                                      key={p.id}
+                                      className="border border-slate-200 px-1 py-1.5 text-center text-slate-300"
+                                    >
+                                      —
+                                    </td>
+                                  );
+                                }
+                                const hasScores = entry.gradedCount > 0;
+                                return (
+                                  <td
+                                    key={p.id}
+                                    className={`border border-slate-200 px-1 py-1.5 text-center ${
+                                      p.id === selectedPeriodId ? 'bg-amber-50/60' : ''
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={!onDeleteScoreSheets}
+                                      onClick={() => openDeleteConfirm('cell', cls.id, p.id)}
+                                      className={`inline-flex items-center justify-center gap-0.5 rounded-lg px-1.5 py-1 text-[9.5px] font-extrabold transition ${
+                                        hasScores
+                                          ? 'bg-emerald-100 text-emerald-900 hover:bg-rose-100 hover:text-rose-800 border border-emerald-200'
+                                          : 'bg-slate-100 text-slate-500 hover:bg-rose-50 hover:text-rose-700 border border-slate-200'
+                                      }`}
+                                      title={
+                                        hasScores
+                                          ? `${cls.name} • ${p.label} (${entry.gradedCount} នាក់) — ចុចដើម្បីលុប`
+                                          : `${cls.name} • ${p.label} (មានតែការកំណត់) — ចុចដើម្បីលុប`
+                                      }
+                                    >
+                                      <span>{hasScores ? `${entry.gradedCount}នាក់` : 'កំណត់'}</span>
+                                      {onDeleteScoreSheets && <Trash2 className="h-2.5 w-2.5 opacity-60 shrink-0" />}
+                                    </button>
+                                  </td>
+                                );
+                              })}
+                              <td className="border border-slate-200 px-2 py-1.5 text-center whitespace-nowrap">
+                                {onDeleteScoreSheets && classSheetsCount > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openDeleteConfirm('class', cls.id, undefined)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-extrabold text-rose-700 hover:bg-rose-600 hover:text-white transition"
+                                    title={`លុបពិន្ទុគ្រប់ខែរបស់ថ្នាក់ ${cls.name}`}
+                                  >
+                                    <Trash2 className="h-3 w-3 shrink-0" />
+                                    លុប ({classSheetsCount})
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px] text-slate-300">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-[11px] text-amber-950">
+                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="leading-relaxed">
+                    ចុចលើប្រអប់ពណ៌បៃតងដើម្បីលុបពិន្ទុ <strong>១ ថ្នាក់ × ១ ខែ</strong>, ចុច{' '}
+                    <strong>«លុបខែ»</strong> លើក្បាលតារាងដើម្បីលុបខែនោះគ្រប់ថ្នាក់ ឬចុច{' '}
+                    <strong>«លុប (X)»</strong> ចុងជួរដើម្បីលុបគ្រប់ខែរបស់ថ្នាក់នោះ។ ប្រព័ន្ធនឹងសួរបញ្ជាក់ជានិច្ចមុនលុប។
+                  </p>
+                </div>
+              </>
+            ) : (
             <>
               <div className="rounded-2xl border border-orange-200 bg-white overflow-hidden">
                 <div className="overflow-x-auto">
@@ -535,6 +842,17 @@ export const CoefficientMatrixModal: React.FC<CoefficientMatrixModalProps> = ({
                                       <SlidersHorizontal className="h-3 w-3 text-indigo-600" />
                                       កែ
                                     </button>
+                                    {isPureAdmin && onDeleteScoreSheets && row.sheet && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openDeleteConfirm('cell', row.cls.id, selectedPeriodId)}
+                                        className="inline-flex items-center gap-0.5 rounded-lg border border-rose-200 bg-rose-50 px-1.5 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-600 hover:text-white transition"
+                                        title={`លុបពិន្ទុ ${row.cls.name} (${periodDef.label})`}
+                                        aria-label={`លុបពិន្ទុ ${row.cls.name} (${periodDef.label})`}
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -594,6 +912,7 @@ export const CoefficientMatrixModal: React.FC<CoefficientMatrixModalProps> = ({
                 </p>
               </div>
             </>
+            )
           ) : (
             draftConfig && (
               <form id="ks-coeff-edit-form" onSubmit={handleSaveEditor} className="space-y-3.5 max-w-2xl mx-auto">
@@ -742,8 +1061,10 @@ export const CoefficientMatrixModal: React.FC<CoefficientMatrixModalProps> = ({
         <div className="shrink-0 border-t border-slate-200 bg-slate-50 px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2">
           {!editingClass ? (
             <>
-              <span className="text-[11px] text-slate-500 truncate">
-                ចុច «កែ» លើជួរថ្នាក់ ដើម្បីកំណត់ Auto/ដៃសម្រាប់ខែនោះ
+              <span className="text-[11px] text-slate-500 truncate min-w-0">
+                {matrixMode === 'score_status'
+                  ? 'ចុចលើប្រអប់ថ្នាក់/ខែ ដើម្បីលុបពិន្ទុ (មានផ្ទាំងបញ្ជាក់)'
+                  : 'ចុច «កែ» លើជួរថ្នាក់ ដើម្បីកំណត់ Auto/ដៃសម្រាប់ខែនោះ'}
               </span>
               <button
                 type="button"
@@ -776,6 +1097,108 @@ export const CoefficientMatrixModal: React.FC<CoefficientMatrixModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* Confirmation Dialog (z-[65] stacks cleanly above primary modal per AGENTS.md) */}
+      {pendingDelete && (
+        <div
+          className="ks-picker-backdrop no-print"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setPendingDelete(null);
+              setBulkDeleteConfirmed(false);
+            }
+          }}
+        >
+          <div className="ks-modal-sheet max-w-md w-full rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl p-4 sm:p-5 space-y-3.5">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-rose-100 text-rose-600 shrink-0">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h4 className="text-sm font-extrabold text-rose-900 leading-snug">
+                  បញ្ជាក់ការលុបពិន្ទុ
+                </h4>
+                <p className="text-xs font-bold text-slate-700 mt-0.5 break-words">
+                  {pendingDelete.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingDelete(null);
+                  setBulkDeleteConfirmed(false);
+                }}
+                aria-label="បិទ"
+                className="rounded-xl p-1 text-slate-400 hover:bg-slate-100 shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-rose-200 bg-rose-50/80 p-3 space-y-2 text-xs text-rose-950">
+              <p className="leading-relaxed">
+                តើអ្នកប្រាកដទេថាចង់លុប <strong>{pendingDelete.affectedSheets.length} តារាងពិន្ទុ</strong>{' '}
+                (សិស្សមានពិន្ទុសរុប <strong>{pendingDelete.totalGradedEntries}</strong> ជួរ)? ទិន្នន័យពិន្ទុ
+                និងមតិយោបល់នឹងត្រូវលុបជាអចិន្ត្រៃយ៍ចេញពី Database Supabase ហើយមិនអាចទាញមកវិញបានទេ!
+              </p>
+              <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto pt-0.5">
+                {pendingDelete.affectedSheets.map((item) => (
+                  <span
+                    key={item.sheetId}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[10px] font-bold text-rose-900"
+                  >
+                    <span className="truncate max-w-[160px]">
+                      {pendingDelete.kind === 'period'
+                        ? item.className
+                        : pendingDelete.kind === 'class'
+                        ? item.periodLabel
+                        : `${item.className} • ${item.periodLabel}`}
+                    </span>
+                    <span className="text-rose-500">({item.gradedCount}នាក់)</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {pendingDelete.affectedSheets.length > 1 && (
+              <label className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkDeleteConfirmed}
+                  onChange={(e) => setBulkDeleteConfirmed(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-rose-600 rounded shrink-0"
+                />
+                <span className="font-bold leading-snug">
+                  ខ្ញុំយល់ព្រម និងបញ្ជាក់ការលុបពិន្ទុទាំង {pendingDelete.affectedSheets.length}{' '}
+                  តារាងខាងលើជាអចិន្ត្រៃយ៍
+                </span>
+              </label>
+            )}
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingDelete(null);
+                  setBulkDeleteConfirmed(false);
+                }}
+                className="w-full sm:w-auto rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                បោះបង់
+              </button>
+              <button
+                type="button"
+                disabled={pendingDelete.affectedSheets.length > 1 && !bulkDeleteConfirmed}
+                onClick={handleConfirmDelete}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-rose-700 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                បញ្ជាក់លុបចោល
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

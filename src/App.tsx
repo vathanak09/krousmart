@@ -3022,6 +3022,42 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     });
   };
 
+  /** Admin-only: delete score sheets for one class/month cell, an entire month across classes, or all months for one class. */
+  const handleDeleteScoreSheets = (target: { classId?: string; periodId?: string }) => {
+    if (!isPureAdmin) return;
+    if (!guardEditableYear()) return;
+    if (!target.classId && !target.periodId) return;
+    const cur = dbRef.current;
+    if (!cur) return;
+
+    const matchedIds = cur.scoreSheets
+      .filter((sh) => {
+        if (target.classId && sh.classId !== target.classId) return false;
+        if (target.periodId && sh.periodId !== target.periodId) return false;
+        return true;
+      })
+      .map((sh) => sh.id);
+
+    if (matchedIds.length === 0) return;
+
+    if (cloudKey) {
+      enqueueCloudDeletes(cloudKey, cur.activeAcademicYearId, [
+        { table: 'class_score_sheets', ids: matchedIds },
+      ]);
+    }
+
+    const removeSet = new Set(matchedIds);
+    immediateFlushRef.current = true;
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            scoreSheets: prev.scoreSheets.filter((sh) => !removeSet.has(sh.id)),
+          }
+        : prev
+    );
+  };
+
   const handleUpdateStudentComment = (periodId: string, studentId: string, comment: string) => {
     if (!guardEditableYear()) return;
     if (!activeClass) return;
@@ -3998,6 +4034,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     onImportMultiClassPeriodScores={handleImportMultiClassPeriodScores}
                     onPullLatestFromDatabase={handlePullLatestFromDatabase}
                     onUpdatePeriodConfig={handleUpdatePeriodConfig}
+                    onDeleteScoreSheets={isPureAdmin ? handleDeleteScoreSheets : undefined}
                     onUpdateStudentComment={handleUpdateStudentComment}
                     onOpenReport={isManager ? handleOpenReport : undefined}
                   />

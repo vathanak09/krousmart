@@ -99,6 +99,7 @@ interface GradebookAndReportsViewProps {
     config: PeriodGradingConfig,
     targetClassId?: string
   ) => void;
+  onDeleteScoreSheets?: (target: { classId?: string; periodId?: string }) => void;
   onUpdateStudentComment: (
     periodId: string,
     studentId: string,
@@ -127,6 +128,7 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
   onImportMultiClassPeriodScores,
   onPullLatestFromDatabase,
   onUpdatePeriodConfig,
+  onDeleteScoreSheets,
   onUpdateStudentComment,
   onOpenReport,
 }) => {
@@ -2154,6 +2156,14 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
           onUpdatePeriodConfig(periodId, config, targetClassId);
           showToast(`បានរក្សាទុកការកំណត់មេគុណសម្រាប់${currentPeriodDef.label}!`);
         }}
+        onDeleteScoreSheets={
+          isPureAdmin && onDeleteScoreSheets
+            ? (target, summaryLabel) => {
+                onDeleteScoreSheets(target);
+                showToast(`បានលុប${summaryLabel}រួចរាល់!`);
+              }
+            : undefined
+        }
       />
     </div>
   );

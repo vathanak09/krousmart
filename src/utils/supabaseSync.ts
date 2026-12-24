@@ -1341,6 +1341,31 @@ export function seedCloudSyncBaseline(
   });
 }
 
+/** Keeps cached table array references aligned after `normalizeDatabase()` creates fresh array wrappers. */
+export function syncCloudBaselineRefs(userId: string, db: AppDatabase): void {
+  const yearId = normalizeAcademicYearId(db.activeAcademicYearId || db.settings.academicYear);
+  const state = lastSyncedStateByUser.get(getSnapshotKey(userId, yearId));
+  if (!state) return;
+  state.classesRef = db.classes;
+  state.studentsRef = db.students;
+  state.tableRefs = {
+    school_academic_years: db.academicYears,
+    classrooms: db.classes,
+    students: db.students,
+    assignments: db.assignments,
+    assignment_submissions: db.submissions,
+    teaching_logs: db.teachingLogs,
+    attendance_records: db.attendanceRecords,
+    class_score_sheets: db.scoreSheets,
+    school_teacher_accounts: db.teachers,
+    class_access_accounts: db.accessAccounts,
+    behavior_logs: db.behaviorLogs,
+    class_daily_logs: db.classDailyLogs,
+    student_prior_transcripts: db.priorTranscripts,
+    homeroom_narrative_reports: db.homeroomReports,
+  };
+}
+
 export function filterChangedItems<T extends { id: string }>(
   items: T[],
   nextSigs: Map<string, string>,
@@ -2592,11 +2617,12 @@ export async function fetchScopedClassUpdate(
 export async function syncDatabaseToCloud(
   userId: string,
   db: AppDatabase,
-  options?: { forceFull?: boolean }
+  options?: { forceFull?: boolean; onlyTables?: string[] }
 ): Promise<CloudSyncResult> {
   if (!supabase) {
     return { wroteAnything: false, cloudUpdatedAt: '', loadedTables: [] };
   }
+  const tStart = performance.now();
   const {
     data: { session },
   } = await supabase.auth.getSession();
@@ -2608,6 +2634,11 @@ export async function syncDatabaseToCloud(
   const yearId = normalizeAcademicYearId(db.activeAcademicYearId || db.settings.academicYear);
   const snapshotKey = getSnapshotKey(userId, yearId);
   const forceFull = Boolean(options?.forceFull);
+  const onlySet =
+    !forceFull && Array.isArray(options?.onlyTables) && options!.onlyTables!.length > 0
+      ? new Set(options!.onlyTables)
+      : null;
+  const shouldSyncTable = (tbl: string) => !onlySet || onlySet.has(tbl);
   const prevState = !forceFull ? lastSyncedStateByUser.get(snapshotKey) : undefined;
   const loadedSet = forceFull
     ? new Set<string>([...CORE_LOADED_TABLES, ...OPTIONAL_YEAR_TABLES])
@@ -2621,7 +2652,10 @@ export async function syncDatabaseToCloud(
   let wroteOtherTables = false;
 
   // 1. teacher_profiles (upsert only if settings/activeYear changed)
-  if (forceFull || !prevState || prevState.profileSig !== nextState.profileSig) {
+  if (
+    shouldSyncTable('teacher_profiles') &&
+    (forceFull || !prevState || prevState.profileSig !== nextState.profileSig)
+  ) {
     wroteProfile = true;
     const { error: profErr } = await supabase.from('teacher_profiles').upsert(
       {
@@ -2653,12 +2687,14 @@ export async function syncDatabaseToCloud(
   }
 
   // 2. school_academic_years (only changed year packs)
-  const changedYears = filterChangedItems(
-    slices.yearList,
-    nextState.tables.school_academic_years,
-    prevState?.tables.school_academic_years,
-    forceFull
-  );
+  const changedYears = shouldSyncTable('school_academic_years')
+    ? filterChangedItems(
+        slices.yearList,
+        nextState.tables.school_academic_years,
+        prevState?.tables.school_academic_years,
+        forceFull
+      )
+    : [];
   if (changedYears.length > 0) {
     const { error: yrErr } = await supabase.from('school_academic_years').upsert(
       changedYears.map((y) => ({
@@ -2678,12 +2714,14 @@ export async function syncDatabaseToCloud(
   }
 
   // 3. classrooms & students (must precede child tables referencing class_id / student_id)
-  const changedClasses = filterChangedItems(
-    slices.classes,
-    nextState.tables.classrooms,
-    prevState?.tables.classrooms,
-    forceFull
-  );
+  const changedClasses = shouldSyncTable('classrooms')
+    ? filterChangedItems(
+        slices.classes,
+        nextState.tables.classrooms,
+        prevState?.tables.classrooms,
+        forceFull
+      )
+    : [];
   await upsertItemsWithFallbacks('classrooms', changedClasses, yearId, [
     (c) => ({ ...classroomCoreRow(userId, c), updated_at: nowIso }),
     (c) => ({
@@ -2727,12 +2765,14 @@ export async function syncDatabaseToCloud(
     }),
   ]);
 
-  const changedStudents = filterChangedItems(
-    slices.validStudents,
-    nextState.tables.students,
-    prevState?.tables.students,
-    forceFull
-  );
+  const changedStudents = shouldSyncTable('students')
+    ? filterChangedItems(
+        slices.validStudents,
+        nextState.tables.students,
+        prevState?.tables.students,
+        forceFull
+      )
+    : [];
   await upsertItemsWithFallbacks('students', changedStudents, yearId, [
     (s) => ({ ...studentCoreRow(userId, s), updated_at: nowIso }),
     (s) => {
@@ -2766,72 +2806,21 @@ export async function syncDatabaseToCloud(
   ]);
 
   // 4. Child & independent tables (parallel, changed rows only)
-  const changedAssignments = filterChangedItems(
-    slices.validAssignments,
-    nextState.tables.assignments,
-    prevState?.tables.assignments,
-    forceFull
-  );
-  const changedSubmissions = filterChangedItems(
-    slices.validSubmissions,
-    nextState.tables.assignment_submissions,
-    prevState?.tables.assignment_submissions,
-    forceFull
-  );
-  const changedLogs = filterChangedItems(
-    slices.validLogs,
-    nextState.tables.teaching_logs,
-    prevState?.tables.teaching_logs,
-    forceFull
-  );
-  const changedAtt = filterChangedItems(
-    slices.validAtt,
-    nextState.tables.attendance_records,
-    prevState?.tables.attendance_records,
-    forceFull
-  );
-  const changedSheets = filterChangedItems(
-    slices.validSheets,
-    nextState.tables.class_score_sheets,
-    prevState?.tables.class_score_sheets,
-    forceFull
-  );
-  const changedTeachers = filterChangedItems(
-    slices.teachers,
-    nextState.tables.school_teacher_accounts,
-    prevState?.tables.school_teacher_accounts,
-    forceFull
-  );
-  const changedAccounts = filterChangedItems(
-    slices.validAccounts,
-    nextState.tables.class_access_accounts,
-    prevState?.tables.class_access_accounts,
-    forceFull
-  );
-  const changedBehavior = filterChangedItems(
-    slices.validBehavior,
-    nextState.tables.behavior_logs,
-    prevState?.tables.behavior_logs,
-    forceFull
-  );
-  const changedDaily = filterChangedItems(
-    slices.validDaily,
-    nextState.tables.class_daily_logs,
-    prevState?.tables.class_daily_logs,
-    forceFull
-  );
-  const changedPrior = filterChangedItems(
-    slices.validPrior,
-    nextState.tables.student_prior_transcripts,
-    prevState?.tables.student_prior_transcripts,
-    forceFull
-  );
-  const changedReports = filterChangedItems(
-    slices.validReports,
-    nextState.tables.homeroom_narrative_reports,
-    prevState?.tables.homeroom_narrative_reports,
-    forceFull
-  );
+  const pickChanged = <T extends { id: string }>(tbl: string, items: T[]) =>
+    shouldSyncTable(tbl)
+      ? filterChangedItems(items, nextState.tables[tbl], prevState?.tables[tbl], forceFull)
+      : [];
+  const changedAssignments = pickChanged('assignments', slices.validAssignments);
+  const changedSubmissions = pickChanged('assignment_submissions', slices.validSubmissions);
+  const changedLogs = pickChanged('teaching_logs', slices.validLogs);
+  const changedAtt = pickChanged('attendance_records', slices.validAtt);
+  const changedSheets = pickChanged('class_score_sheets', slices.validSheets);
+  const changedTeachers = pickChanged('school_teacher_accounts', slices.teachers);
+  const changedAccounts = pickChanged('class_access_accounts', slices.validAccounts);
+  const changedBehavior = pickChanged('behavior_logs', slices.validBehavior);
+  const changedDaily = pickChanged('class_daily_logs', slices.validDaily);
+  const changedPrior = pickChanged('student_prior_transcripts', slices.validPrior);
+  const changedReports = pickChanged('homeroom_narrative_reports', slices.validReports);
 
   const settledResults = await Promise.allSettled([
     upsertItemsWithFallbacks('assignments', changedAssignments, yearId, [
@@ -2995,11 +2984,35 @@ export async function syncDatabaseToCloud(
   const prevMeta = cloudMetaByUser.get(snapshotKey);
   const cloudUpdatedAt = wroteAnything ? nowIso : prevMeta?.cloudUpdatedAt || '';
 
-  recordSyncedState(userId, yearId, db, {
-    loadedTables: loadedSet,
-    cloudUpdatedAt,
-    precomputedState: nextState,
-  });
+  // Only update full signature baseline when we actually diffed all tables (not a scoped startup recovery)
+  if (!onlySet || prevState) {
+    recordSyncedState(userId, yearId, db, {
+      loadedTables: loadedSet,
+      cloudUpdatedAt,
+      precomputedState: nextState,
+    });
+  } else {
+    const prevLoaded = loadedTablesByUser.get(snapshotKey) || loadedSet;
+    cloudMetaByUser.set(snapshotKey, {
+      cloudUpdatedAt,
+      loadedTables: Array.from(prevLoaded),
+    });
+  }
+
+  const elapsedMs = Math.round(performance.now() - tStart);
+  if (elapsedMs > 2000) {
+    console.warn(`[sync] Slow cloud sync (${elapsedMs}ms)`, {
+      forceFull,
+      onlyTables: onlySet ? Array.from(onlySet) : 'all',
+      wroteProfile,
+      classes: changedClasses.length,
+      students: changedStudents.length,
+      att: changedAtt.length,
+      sheets: changedSheets.length,
+      teachers: changedTeachers.length,
+      deletedAny,
+    });
+  }
 
   return {
     wroteAnything,

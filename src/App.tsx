@@ -69,6 +69,7 @@ import {
   getCloudSessionMeta,
   hasQueuedCloudDeletes,
   seedCloudSyncBaseline,
+  syncCloudBaselineRefs,
   switchActiveCloudAcademicYear,
   syncDatabaseToCloud,
 } from './utils/supabaseSync';
@@ -82,6 +83,7 @@ import {
   getStaffSessionMeta,
   seedStaffSyncBaseline,
   StaffApiError,
+  syncStaffBaselineRefs,
   syncStaffDatabaseToCloud,
   toggleStaffClassLeaderEditLock,
 } from './utils/staffClient';
@@ -213,6 +215,47 @@ const getPendingSyncKey = (userId?: string | null, yearId?: string | null) =>
       : `krou_smart_pending_sync_${userId}`
     : '';
 
+const getPendingTablesKey = (userId?: string | null, yearId?: string | null) =>
+  userId && yearId ? `krou_smart_pending_tables_${userId}_y_${yearId}` : '';
+
+const readPendingTables = (userId?: string | null, yearId?: string | null): string[] => {
+  const key = getPendingTablesKey(userId, yearId);
+  if (!key) return [];
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && Boolean(x)) : [];
+  } catch {
+    return [];
+  }
+};
+
+const writePendingTables = (userId: string | null | undefined, yearId: string | null | undefined, tables: Iterable<string>) => {
+  const key = getPendingTablesKey(userId, yearId);
+  if (!key) return;
+  try {
+    const list = Array.from(new Set(tables));
+    if (list.length === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+};
+
+const clearPendingSyncFlags = (userId: string | null | undefined, yearId?: string | null) => {
+  try {
+    const pendingYearKey = getPendingSyncKey(userId, yearId);
+    const pendingLegacyKey = getPendingSyncKey(userId);
+    const tablesKey = getPendingTablesKey(userId, yearId);
+    if (pendingYearKey) localStorage.removeItem(pendingYearKey);
+    if (pendingLegacyKey) localStorage.removeItem(pendingLegacyKey);
+    if (tablesKey) localStorage.removeItem(tablesKey);
+  } catch {
+    // ignore
+  }
+};
+
 interface LocalCloudCacheMeta {
   cloudUpdatedAt: string;
   loadedTables: string[];
@@ -290,26 +333,27 @@ const clearCloudCacheMetaForUser = (userId?: string | null) => {
   }
 };
 
-function hasNonUiDatabaseChange(a: AppDatabase | null, b: AppDatabase): boolean {
-  if (!a) return true;
-  return (
-    a.activeAcademicYearId !== b.activeAcademicYearId ||
-    a.academicYears !== b.academicYears ||
-    a.settings !== b.settings ||
-    a.teachers !== b.teachers ||
-    a.classes !== b.classes ||
-    a.students !== b.students ||
-    a.teachingLogs !== b.teachingLogs ||
-    a.attendanceRecords !== b.attendanceRecords ||
-    a.assignments !== b.assignments ||
-    a.submissions !== b.submissions ||
-    a.scoreSheets !== b.scoreSheets ||
-    a.accessAccounts !== b.accessAccounts ||
-    a.behaviorLogs !== b.behaviorLogs ||
-    a.classDailyLogs !== b.classDailyLogs ||
-    a.priorTranscripts !== b.priorTranscripts ||
-    a.homeroomReports !== b.homeroomReports
-  );
+function getChangedDatabaseTables(a: AppDatabase | null, b: AppDatabase): string[] {
+  if (!a) return [];
+  const changed: string[] = [];
+  if (a.activeAcademicYearId !== b.activeAcademicYearId || a.settings !== b.settings) {
+    changed.push('teacher_profiles');
+  }
+  if (a.academicYears !== b.academicYears) changed.push('school_academic_years');
+  if (a.teachers !== b.teachers) changed.push('school_teacher_accounts');
+  if (a.classes !== b.classes) changed.push('classrooms');
+  if (a.students !== b.students) changed.push('students');
+  if (a.teachingLogs !== b.teachingLogs) changed.push('teaching_logs');
+  if (a.attendanceRecords !== b.attendanceRecords) changed.push('attendance_records');
+  if (a.assignments !== b.assignments) changed.push('assignments');
+  if (a.submissions !== b.submissions) changed.push('assignment_submissions');
+  if (a.scoreSheets !== b.scoreSheets) changed.push('class_score_sheets');
+  if (a.accessAccounts !== b.accessAccounts) changed.push('class_access_accounts');
+  if (a.behaviorLogs !== b.behaviorLogs) changed.push('behavior_logs');
+  if (a.classDailyLogs !== b.classDailyLogs) changed.push('class_daily_logs');
+  if (a.priorTranscripts !== b.priorTranscripts) changed.push('student_prior_transcripts');
+  if (a.homeroomReports !== b.homeroomReports) changed.push('homeroom_narrative_reports');
+  return changed;
 }
 
 interface WorkspaceProps {
@@ -545,6 +589,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const lastCloudBasisRef = useRef<AppDatabase | null>(null);
   const pendingCloudSnapshotRef = useRef<AppDatabase | null>(null);
   const pendingCloudOwnerRef = useRef<string | null>(null);
+  const pendingCloudTablesRef = useRef<Set<string>>(new Set());
   const syncRevisionRef = useRef(0);
   const immediateFlushRef = useRef(false);
   const isPushingCloudRef = useRef(false);
@@ -589,6 +634,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
     pendingCloudSnapshotRef.current = null;
     pendingCloudOwnerRef.current = null;
+    pendingCloudTablesRef.current.clear();
     lastHydratedRef.current = null;
     lastCloudBasisRef.current = null;
     dbRef.current = null;
@@ -603,11 +649,18 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     dbRef.current = normalized;
     setDb(normalized);
     setDbOwnerKey(userId || null);
+    if (userId) {
+      if (isStaffMode && staffSession) {
+        syncStaffBaselineRefs(staffSession, normalized);
+      } else {
+        syncCloudBaselineRefs(userId, normalized);
+      }
+    }
     applyTypographyCssVariables(normalized.settings.typography);
     setSavedActiveYearId(userId, normalized.activeAcademicYearId);
     persistDbToLocalStorage(userId, normalized);
     return normalized;
-  }, []);
+  }, [isStaffMode, staffSession]);
 
   useEffect(() => {
     if (db?.settings?.typography) {
@@ -637,13 +690,19 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     async (
       syncKey: string,
       snapshot: AppDatabase,
-      options?: { forceFull?: boolean }
+      options?: { forceFull?: boolean; onlyTables?: string[] }
     ): Promise<boolean> => {
       if (saveTimerRef.current) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
       const pushedRevision = syncRevisionRef.current;
+      const queuedTables =
+        !options?.forceFull && options?.onlyTables && options.onlyTables.length > 0
+          ? options.onlyTables
+          : !options?.forceFull && pendingCloudTablesRef.current.size > 0
+          ? Array.from(pendingCloudTablesRef.current)
+          : undefined;
       isPushingCloudRef.current = true;
       setCloudSyncing(true);
       setSaveStatus('saving');
@@ -652,7 +711,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         const res =
           isStaffMode && staffSession
             ? await syncStaffDatabaseToCloud(staffSession, snapshot, options)
-            : await syncDatabaseToCloud(syncKey, snapshot, options);
+            : await syncDatabaseToCloud(syncKey, snapshot, {
+                forceFull: options?.forceFull,
+                onlyTables: queuedTables,
+              });
         if (res.cloudUpdatedAt) {
           writeCloudCacheMeta(syncKey, snapshot.activeAcademicYearId, {
             cloudUpdatedAt: res.cloudUpdatedAt,
@@ -660,6 +722,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             verifiedAt: Date.now(),
           });
         }
+        lastHeaderCheckAtRef.current = Date.now();
         // Only mark fully saved if NO newer edits arrived while this upload was in flight
         const hasNewerPending =
           pushedRevision !== syncRevisionRef.current &&
@@ -670,14 +733,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         if (!hasNewerPending) {
           pendingCloudSnapshotRef.current = null;
           pendingCloudOwnerRef.current = null;
-          try {
-            const pendingYearKey = getPendingSyncKey(syncKey, snapshot.activeAcademicYearId);
-            const pendingLegacyKey = getPendingSyncKey(syncKey);
-            if (pendingYearKey) localStorage.removeItem(pendingYearKey);
-            if (pendingLegacyKey) localStorage.removeItem(pendingLegacyKey);
-          } catch {
-            // ignore
-          }
+          pendingCloudTablesRef.current.clear();
+          clearPendingSyncFlags(syncKey, snapshot.activeAcademicYearId);
           setCloudSyncError(null);
           setSaveStatus('saved');
           setLastRealtimeSyncAt(new Date().toISOString());
@@ -785,6 +842,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               0
             ) <= 1
         );
+        const pendingTablesOnBoot = localParsed
+          ? readPendingTables(cloudKey, localParsed.activeAcademicYearId)
+          : [];
         if (
           hasPendingLocalSync &&
           localParsed &&
@@ -792,13 +852,20 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           !suspectSanitizedTeachers &&
           (!isStaffMode || staffSession?.role === 'student')
         ) {
-          await pushDbToCloudNow(cloudKey, localParsed, { forceFull: true });
-          return;
+          if (pendingTablesOnBoot.length > 0) {
+            // Push ONLY the specific table(s) edited before reload — never blast forceFull across 1,028+ students!
+            await pushDbToCloudNow(cloudKey, localParsed, { onlyTables: pendingTablesOnBoot });
+            return;
+          } else {
+            // Legacy/stale pending flag without dirty-table metadata: clear it and run normal fast Delta/Cloud pull
+            clearPendingSyncFlags(cloudKey, localParsed.activeAcademicYearId);
+          }
         }
         if (hasPendingLocalSync && suspectSanitizedTeachers) {
           console.warn(
-            '[App] Skipped blind startup forceFull push because cached teacher rows look stripped; pulling Cloud instead.'
+            '[App] Skipped blind startup push because cached teacher rows look stripped; pulling Cloud instead.'
           );
+          if (localParsed) clearPendingSyncFlags(cloudKey, localParsed.activeAcademicYearId);
         }
 
         // Fast ~150-byte cloud version gate before pulling tables
@@ -1180,11 +1247,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       }
     }
 
-    if (!hasNonUiDatabaseChange(lastCloudBasisRef.current, db)) {
+    const changedTables = getChangedDatabaseTables(lastCloudBasisRef.current, db);
+    if (changedTables.length === 0) {
       lastCloudBasisRef.current = db;
       return;
     }
     lastCloudBasisRef.current = db;
+    changedTables.forEach((tbl) => pendingCloudTablesRef.current.add(tbl));
 
     const pendingKey = getPendingSyncKey(cloudKey, db.activeAcademicYearId);
     if (pendingKey) {
@@ -1194,6 +1263,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         // ignore
       }
     }
+    writePendingTables(cloudKey, db.activeAcademicYearId, pendingCloudTablesRef.current);
 
     syncRevisionRef.current += 1;
     pendingCloudSnapshotRef.current = db;
@@ -2514,6 +2584,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
     setDb((prev) => {
       if (!prev) return prev;
+      immediateFlushRef.current = true;
       const exists = prev.attendanceRecords.some((r) => r.id === record.id);
       return {
         ...prev,

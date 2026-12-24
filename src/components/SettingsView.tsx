@@ -2010,8 +2010,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <img
                             src={tch.photoUrl}
                             alt={tch.fullName}
-                            loading="lazy"
-                            decoding="async"
                             className="h-full w-full object-cover"
                           />
                         </button>

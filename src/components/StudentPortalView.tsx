@@ -37,7 +37,7 @@ import { AppCombobox, AppDatePicker, AppSelect } from './ui/SystemControls';
 interface StudentPortalViewProps {
   db: AppDatabase;
   studentId: string;
-  saveStatus: 'idle' | 'saving' | 'saved' | 'dirty' | 'error';
+  saveStatus: 'idle' | 'saving' | 'saved' | 'error';
   cloudSyncError: string | null;
   onUpdateOwnStudent: (updated: Student) => Promise<boolean> | void;
   onSignOut: () => Promise<void>;
@@ -369,8 +369,6 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                   ? 'border-rose-200 bg-rose-50 text-rose-700'
                   : saveStatus === 'saving' || savingProfile
                   ? 'border-amber-200 bg-amber-50 text-amber-800'
-                  : saveStatus === 'dirty'
-                  ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
                   : 'border-emerald-200 bg-emerald-50 text-emerald-800'
               }`}
             >
@@ -386,8 +384,6 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                   ? 'កំពុងរក្សាទុក...'
                   : saveStatus === 'error' || cloudSyncError
                   ? 'បរាជ័យ'
-                  : saveStatus === 'dirty'
-                  ? 'មិនទាន់រក្សាទុក'
                   : 'រួចរាល់'}
               </span>
             </span>

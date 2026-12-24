@@ -1026,9 +1026,6 @@ const ALLOWED_SELF_TEACHER_FIELDS = [
   'extra_hours',
 ] as const;
 
-const TABLES_WITHOUT_UPDATED_AT = new Set(['behavior_logs', 'class_daily_logs']);
-const UPSERT_CHUNK_SIZE = 250;
-
 async function upsertScopedRows(
   ctx: VerifiedStaffContext,
   table: string,
@@ -1037,45 +1034,36 @@ async function upsertScopedRows(
   nowIso: string
 ): Promise<number> {
   if (rows.length === 0) return 0;
-  const includeUpdatedAt = !TABLES_WITHOUT_UPDATED_AT.has(table);
   let rowsToWrite: Record<string, unknown>[] = rows.map((row) => ({
     ...row,
     teacher_id: ctx.payload.ownerTeacherId,
     academic_year_id: yearId,
-    ...(includeUpdatedAt ? { updated_at: nowIso } : {}),
+    updated_at: nowIso,
   }));
 
-  const upsertAllChunks = async (payload: Record<string, unknown>[]) => {
-    const chunks: Record<string, unknown>[][] = [];
-    for (let i = 0; i < payload.length; i += UPSERT_CHUNK_SIZE) {
-      chunks.push(payload.slice(i, i + UPSERT_CHUNK_SIZE));
-    }
-    const concurrency = 3;
-    for (let i = 0; i < chunks.length; i += concurrency) {
-      const batch = chunks.slice(i, i + concurrency);
-      const results = await Promise.all(
-        batch.map((chunk) =>
-          ctx.supabase.from(table).upsert(chunk, { onConflict: 'teacher_id,id' })
-        )
-      );
-      const hit = results.find((r) => r.error);
-      if (hit?.error) return hit.error;
-    }
-    return null;
-  };
-
-  let error = await upsertAllChunks(rowsToWrite);
+  let { error } = await ctx.supabase
+    .from(table)
+    .upsert(rowsToWrite, { onConflict: 'teacher_id,id' });
   if (error && isMissingYearColErr(error)) {
     rowsToWrite = rowsToWrite.map(({ academic_year_id: _yr, ...rest }) => rest);
-    error = await upsertAllChunks(rowsToWrite);
+    const retry = await ctx.supabase
+      .from(table)
+      .upsert(rowsToWrite, { onConflict: 'teacher_id,id' });
+    error = retry.error;
   }
-  if (error && includeUpdatedAt && String(error.message || '').toLowerCase().includes('updated_at')) {
+  if (error && String(error.message || '').toLowerCase().includes('updated_at')) {
     rowsToWrite = rowsToWrite.map(({ updated_at: _u, ...rest }) => rest);
-    error = await upsertAllChunks(rowsToWrite);
+    const retry = await ctx.supabase
+      .from(table)
+      .upsert(rowsToWrite, { onConflict: 'teacher_id,id' });
+    error = retry.error;
   }
   if (error && String(error.message || '').toLowerCase().includes('login_pin')) {
     rowsToWrite = rowsToWrite.map(({ login_pin: _lp, ...rest }) => rest);
-    error = await upsertAllChunks(rowsToWrite);
+    const retry = await ctx.supabase
+      .from(table)
+      .upsert(rowsToWrite, { onConflict: 'teacher_id,id' });
+    error = retry.error;
   }
   if (error && isMissingTableErr(error)) return 0;
   if (error) throw new Error(`${table}: ${error.message}`);

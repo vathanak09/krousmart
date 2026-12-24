@@ -414,8 +414,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           <img
                             src={tch.photoUrl}
                             alt={tch.fullName}
-                            loading="lazy"
-                            decoding="async"
                             className="h-8 w-8 rounded-xl object-cover border border-slate-200 shrink-0"
                           />
                         ) : (
@@ -735,8 +733,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <img
                       src={resolveStudentAvatarUrl(item.student.photoUrl, item.student.fullNameKh, item.student.gender)}
                       alt={item.student.fullNameKh}
-                      loading="lazy"
-                      decoding="async"
                       className="h-9 w-9 rounded-xl object-cover shrink-0"
                     />
                     <div className="min-w-0">
@@ -803,8 +799,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <img
                       src={resolveStudentAvatarUrl(r.student.photoUrl, r.student.fullNameKh, r.student.gender, r.rank)}
                       alt={r.student.fullNameKh}
-                      loading="lazy"
-                      decoding="async"
                       className="h-8 w-8 rounded-lg object-cover shrink-0"
                     />
                     <div className="min-w-0">

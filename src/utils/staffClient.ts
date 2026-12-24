@@ -188,49 +188,6 @@ export function seedStaffSyncBaseline(
   });
 }
 
-/** Keeps cached table array references aligned after `normalizeDatabase()` creates fresh array wrappers. */
-export function syncStaffBaselineRefs(session: StaffAuthSession, db: AppDatabase): void {
-  const cloudKey = getStaffCloudKey(session);
-  const yearId = normalizeAcademicYearId(db.activeAcademicYearId || db.settings.academicYear);
-  const state = staffSignaturesByKey.get(getSnapshotKey(cloudKey, yearId));
-  if (!state) return;
-  state.classesRef = db.classes;
-  state.studentsRef = db.students;
-  state.tableRefs = {
-    school_academic_years: db.academicYears,
-    classrooms: db.classes,
-    students: db.students,
-    assignments: db.assignments,
-    assignment_submissions: db.submissions,
-    teaching_logs: db.teachingLogs,
-    attendance_records: db.attendanceRecords,
-    class_score_sheets: db.scoreSheets,
-    school_teacher_accounts: db.teachers,
-    class_access_accounts: db.accessAccounts,
-    behavior_logs: db.behaviorLogs,
-    class_daily_logs: db.classDailyLogs,
-    student_prior_transcripts: db.priorTranscripts,
-    homeroom_narrative_reports: db.homeroomReports,
-  };
-}
-
-const STAFF_FETCH_TIMEOUT_MS = 12_000;
-
-async function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), STAFF_FETCH_TIMEOUT_MS);
-  try {
-    return await fetch(input, { ...init, signal: controller.signal });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new StaffApiError('ការភ្ជាប់ Server យឺតហួសកំណត់ (Timeout 20s)។ សូមសាកល្បងម្ដងទៀត។', 504);
-    }
-    throw err;
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
 async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | null> {
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.toLowerCase().includes('application/json')) return null;
@@ -382,7 +339,7 @@ export async function fetchStaffDatabase(
     qs.set('since', options.sinceUpdatedAt);
   }
   const url = `/api/staff/data${qs.toString() ? `?${qs.toString()}` : ''}`;
-  const res = await fetchWithTimeout(url, {
+  const res = await fetch(url, {
     method: 'GET',
     credentials: 'same-origin',
     headers: { Accept: 'application/json' },
@@ -1001,7 +958,7 @@ export async function syncStaffDatabaseToCloud(
     deletes,
     selfTeacher: selfTeacherPayload,
   });
-  const res = await fetchWithTimeout('/api/staff/data', {
+  const res = await fetch('/api/staff/data', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },

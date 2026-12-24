@@ -20,17 +20,4 @@ export default defineConfig({
       },
     },
   ],
-  build: {
-    rollupOptions: {
-      output: {
-        // Bundle all lucide-react icons into one shared chunk so Rollup never emits dozens of 400-byte
-        // icon micro-chunks (e.g. copy-*.js, download-*.js) that can be dropped or blocked individually.
-        manualChunks(id) {
-          if (/node_modules[\\/]lucide-react/.test(id)) {
-            return 'ui-icons';
-          }
-        },
-      },
-    },
-  },
 });

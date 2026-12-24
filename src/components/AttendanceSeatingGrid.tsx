@@ -293,8 +293,6 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
           <img
             src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, seed)}
             alt={stu.fullNameKh}
-            loading="lazy"
-            decoding="async"
             draggable={false}
             className="h-8 w-8 rounded-md object-cover mb-0.5 shrink-0 border border-slate-200 pointer-events-none"
           />

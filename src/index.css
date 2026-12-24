@@ -318,4 +318,108 @@ input[type="number"].no-spinner {
     size: A4 portrait;
     margin: 10mm;
   }
+
+  /* When GlobalPrintModal triggers print (portaled to document.body), hide #root and print only the A4 sheet cleanly. */
+  body.ks-printing-modal #root {
+    display: none !important;
+  }
+
+  body.ks-printing-modal .ks-print-modal-root {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+
+  body.ks-printing-modal .ks-print-modal-card {
+    display: block !important;
+    max-width: none !important;
+    max-height: none !important;
+    height: auto !important;
+    width: 100% !important;
+    overflow: visible !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  body.ks-printing-modal .ks-print-modal-canvas {
+    display: block !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  body.ks-printing-modal .ks-a4-paper {
+    width: 100% !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    transform: none !important;
+  }
+}
+
+/* Official Cambodian Result Sheet CSS-variable styling */
+.ks-official-sheet {
+  font-family: var(--kp-body-font, "Battambang", sans-serif);
+  font-size: var(--kp-body-size, 8.5pt);
+  font-weight: var(--kp-body-weight, 400);
+  line-height: var(--kp-line-height, 1.45);
+  letter-spacing: var(--kp-letter-spacing, 0px);
+  color: #0f172a;
+}
+
+.ks-official-title {
+  font-family: var(--kp-title-font, "Moul", serif);
+  font-size: var(--kp-title-size, 15pt);
+  color: var(--kp-title-color, #1d4ed8);
+  line-height: 1.75;
+}
+
+.ks-official-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: var(--kp-border-w, 1px) solid var(--kp-border-color, #000000);
+}
+
+.ks-official-table th {
+  font-family: var(--kp-header-font, "Kantumruy Pro", sans-serif);
+  font-size: var(--kp-header-size, 8.5pt);
+  border: var(--kp-border-w, 1px) solid var(--kp-border-color, #000000);
+  padding: var(--kp-pad-y, 2px) var(--kp-pad-x, 3px);
+  text-align: center;
+  vertical-align: middle;
+  font-weight: 700;
+  color: #000000;
+}
+
+.ks-official-table td {
+  border: var(--kp-border-w, 1px) solid var(--kp-border-color, #000000);
+  padding: var(--kp-pad-y, 2px) var(--kp-pad-x, 3px);
+  vertical-align: middle;
+  line-height: var(--kp-line-height, 1.45);
+}
+
+.ks-official-vhead {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  white-space: nowrap;
+  display: inline-block;
+  line-height: 1.15;
+  padding: 2px 0;
+}
+
+.ks-official-name {
+  min-width: var(--kp-name-min, 108px);
+  text-align: var(--kp-text-align, left);
+  white-space: nowrap;
 }

@@ -188,6 +188,23 @@ export function seedStaffSyncBaseline(
   });
 }
 
+const STAFF_FETCH_TIMEOUT_MS = 15_000;
+
+async function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), STAFF_FETCH_TIMEOUT_MS);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new StaffApiError('ការភ្ជាប់ Server យឺតហួសកំណត់ (Timeout 15s)។ សូមពិនិត្យអ៊ីនធឺណិត ឬសាកល្បងម្ដងទៀត។', 504);
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | null> {
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.toLowerCase().includes('application/json')) return null;
@@ -277,7 +294,7 @@ export async function staffLogout(): Promise<void> {
 
 export async function fetchStaffCloudHeader(): Promise<CloudSyncHeader | null> {
   try {
-    const res = await fetch('/api/staff/data?action=header', {
+    const res = await fetchWithTimeout('/api/staff/data?action=header', {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
@@ -339,7 +356,7 @@ export async function fetchStaffDatabase(
     qs.set('since', options.sinceUpdatedAt);
   }
   const url = `/api/staff/data${qs.toString() ? `?${qs.toString()}` : ''}`;
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method: 'GET',
     credentials: 'same-origin',
     headers: { Accept: 'application/json' },
@@ -573,7 +590,7 @@ export async function fetchStaffMissingTables(
     lazy: '1',
     tables: missing.join(','),
   });
-  const res = await fetch(`/api/staff/data?${qs.toString()}`, {
+  const res = await fetchWithTimeout(`/api/staff/data?${qs.toString()}`, {
     method: 'GET',
     credentials: 'same-origin',
     headers: { Accept: 'application/json' },
@@ -638,7 +655,7 @@ export async function fetchStaffScopedClass(
     classId,
     yearId: normalizeAcademicYearId(yearId),
   });
-  const res = await fetch(`/api/staff/data?${qs.toString()}`, {
+  const res = await fetchWithTimeout(`/api/staff/data?${qs.toString()}`, {
     method: 'GET',
     credentials: 'same-origin',
     headers: { Accept: 'application/json' },
@@ -777,7 +794,7 @@ export async function syncStaffDatabaseToCloud(
     };
 
     const bodyJson = JSON.stringify({ yearId, selfStudent: selfStudentPayload });
-    const res = await fetch('/api/staff/data', {
+    const res = await fetchWithTimeout('/api/staff/data', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
@@ -958,7 +975,7 @@ export async function syncStaffDatabaseToCloud(
     deletes,
     selfTeacher: selfTeacherPayload,
   });
-  const res = await fetch('/api/staff/data', {
+  const res = await fetchWithTimeout('/api/staff/data', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
@@ -1008,7 +1025,7 @@ export async function toggleStaffClassLeaderEditLock(
   classId: string,
   locked: boolean
 ): Promise<{ cloudUpdatedAt: string; editLocks?: unknown }> {
-  const res = await fetch('/api/staff/data', {
+  const res = await fetchWithTimeout('/api/staff/data', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },

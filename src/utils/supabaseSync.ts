@@ -244,14 +244,22 @@ function isTransientSupabaseError(error: { code?: string; message?: string; stat
   if (!error) return false;
   const msg = String(error.message || '').toLowerCase();
   const code = String(error.code || '');
+  // Never retry hard timeouts/aborts: fail immediately so the user sees the error toast instead of waiting 45s+.
+  if (
+    code === '57014' ||
+    msg.includes('signal is aborted') ||
+    msg.includes('aborterror') ||
+    msg.includes('statement timeout') ||
+    msg.includes('timeout 15s')
+  ) {
+    return false;
+  }
   return (
     (typeof error.status === 'number' && (error.status >= 500 || error.status === 429)) ||
-    code === '57014' ||
     code === '40P01' ||
     code === '40001' ||
     msg.includes('fetch') ||
     msg.includes('network') ||
-    msg.includes('timeout') ||
     msg.includes('gateway') ||
     msg.includes('502') ||
     msg.includes('503') ||

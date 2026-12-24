@@ -20,6 +20,7 @@ import {
   PanelLeft,
   PanelTop,
   RefreshCw,
+  Save,
   Settings,
   ShieldCheck,
   UserCheck,
@@ -59,6 +60,7 @@ import {
 import { ProtectedRoute, RoleRoute } from './components/auth/ProtectedRoute';
 import {
   clearCloudSyncMemory,
+  clearQueuedCloudDeletesForUser,
   CloudRealtimeStatus,
   enqueueCloudDeletes,
   fetchCloudDatabase,
@@ -468,7 +470,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const [attendanceTarget, setAttendanceTarget] = useState<AttendanceSlotTarget | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [roleModalOpen, setRoleModalOpen] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('saved');
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'dirty' | 'error'>('saved');
 
   useEffect(() => {
     if (currentPath !== '/login' && currentPath !== '/reset-password') {
@@ -579,6 +581,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   // Supabase Cloud Sync & Realtime state
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudPulling, setCloudPulling] = useState(false);
+  const [dirtyTablesCount, setDirtyTablesCount] = useState(0);
+  const [hasStaleBootDraft, setHasStaleBootDraft] = useState(false);
+  const [saveDoneToast, setSaveDoneToast] = useState('');
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [cloudRealtimeStatus, setCloudRealtimeStatus] =
     useState<CloudRealtimeStatus>('disconnected');
@@ -592,6 +598,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const pendingCloudTablesRef = useRef<Set<string>>(new Set());
   const syncRevisionRef = useRef(0);
   const immediateFlushRef = useRef(false);
+  const queuedImmediatePushRef = useRef(false);
+  const saveToastTimerRef = useRef<number | null>(null);
   const isPushingCloudRef = useRef(false);
   const hydratedUserIdRef = useRef<string | null>(null);
   const initialCloudHydratedRef = useRef(false);
@@ -623,6 +631,18 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const [yearSwitching, setYearSwitching] = useState(false);
   const [yearGuardToast, setYearGuardToast] = useState<string | null>(null);
 
+  const showSaveDoneToast = useCallback((msg = 'បានរក្សាទុកចូល Database រួចរាល់ ✓') => {
+    if (saveToastTimerRef.current) {
+      window.clearTimeout(saveToastTimerRef.current);
+      saveToastTimerRef.current = null;
+    }
+    setSaveDoneToast(msg);
+    saveToastTimerRef.current = window.setTimeout(() => {
+      setSaveDoneToast('');
+      saveToastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
   const resetAccountDbMemory = useCallback(() => {
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
@@ -632,12 +652,22 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       window.clearTimeout(localSaveTimerRef.current);
       localSaveTimerRef.current = null;
     }
+    if (saveToastTimerRef.current) {
+      window.clearTimeout(saveToastTimerRef.current);
+      saveToastTimerRef.current = null;
+    }
     pendingCloudSnapshotRef.current = null;
     pendingCloudOwnerRef.current = null;
     pendingCloudTablesRef.current.clear();
+    queuedImmediatePushRef.current = false;
     lastHydratedRef.current = null;
     lastCloudBasisRef.current = null;
     dbRef.current = null;
+    setDirtyTablesCount(0);
+    setHasStaleBootDraft(false);
+    setCloudSyncing(false);
+    setCloudPulling(false);
+    setSaveDoneToast('');
     setDb(null);
     setDbOwnerKey(null);
   }, []);
@@ -690,7 +720,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     async (
       syncKey: string,
       snapshot: AppDatabase,
-      options?: { forceFull?: boolean; onlyTables?: string[] }
+      options?: { forceFull?: boolean; onlyTables?: string[]; notifyOnSuccess?: boolean }
     ): Promise<boolean> => {
       if (saveTimerRef.current) {
         window.clearTimeout(saveTimerRef.current);
@@ -734,13 +764,24 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           pendingCloudSnapshotRef.current = null;
           pendingCloudOwnerRef.current = null;
           pendingCloudTablesRef.current.clear();
+          queuedImmediatePushRef.current = false;
+          setDirtyTablesCount(0);
+          setHasStaleBootDraft(false);
           clearPendingSyncFlags(syncKey, snapshot.activeAcademicYearId);
           setCloudSyncError(null);
           setSaveStatus('saved');
           setLastRealtimeSyncAt(new Date().toISOString());
-        } else {
-          // Chain-push the newest edits right away so reload/other devices never miss them
+          if (options?.notifyOnSuccess) {
+            showSaveDoneToast();
+          }
+        } else if (queuedImmediatePushRef.current) {
+          // Only chain-push when the newer change came from an explicit Save button action
           shouldFollowUp = true;
+        } else {
+          // Newer edits are unsaved inline drafts — keep them dirty until user presses Save
+          setDirtyTablesCount(pendingCloudTablesRef.current.size);
+          setCloudSyncError(null);
+          setSaveStatus('dirty');
         }
         return true;
       } catch (err) {
@@ -761,13 +802,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           pendingCloudOwnerRef.current === syncKey &&
           hydratedUserIdRef.current === syncKey
         ) {
-          void pushDbToCloudNow(syncKey, pendingCloudSnapshotRef.current);
+          queuedImmediatePushRef.current = false;
+          void pushDbToCloudNow(syncKey, pendingCloudSnapshotRef.current, {
+            notifyOnSuccess: true,
+          });
         } else {
           setCloudSyncing(false);
         }
       }
     },
-    [isStaffMode, staffSession, handleStaffAuthExpired]
+    [isStaffMode, staffSession, handleStaffAuthExpired, showSaveDoneToast]
   );
 
   // 1 & 2. Unified startup + Cache-Version-Gated Cloud hydration (0 data-table egress on unchanged F5 reloads)
@@ -819,7 +863,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
 
     (async () => {
-      setCloudSyncing(true);
+      setCloudPulling(true);
       try {
         const neededTablesForCurrentTab = TAB_REQUIRED_TABLES[activeTabRef.current] || [];
 
@@ -853,8 +897,15 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           (!isStaffMode || staffSession?.role === 'student')
         ) {
           if (pendingTablesOnBoot.length > 0) {
-            // Push ONLY the specific table(s) edited before reload — never blast forceFull across 1,028+ students!
-            await pushDbToCloudNow(cloudKey, localParsed, { onlyTables: pendingTablesOnBoot });
+            // Never auto-push cached edits on reload — keep the draft and ask user to Save or Discard & Pull Cloud
+            pendingCloudTablesRef.current.clear();
+            pendingTablesOnBoot.forEach((tbl) => pendingCloudTablesRef.current.add(tbl));
+            pendingCloudSnapshotRef.current = localParsed;
+            pendingCloudOwnerRef.current = cloudKey;
+            setDirtyTablesCount(pendingCloudTablesRef.current.size);
+            setHasStaleBootDraft(true);
+            setCloudSyncError(null);
+            setSaveStatus('dirty');
             return;
           } else {
             // Legacy/stale pending flag without dirty-table metadata: clear it and run normal fast Delta/Cloud pull
@@ -1029,7 +1080,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       } finally {
         if (active) {
           initialCloudHydratedRef.current = true;
-          setCloudSyncing(false);
+          setCloudPulling(false);
         }
       }
     })();
@@ -1105,7 +1156,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     const checkCloudUpdateOnFocus = async () => {
       if (!active || document.visibilityState !== 'visible') return;
       if (!initialCloudHydratedRef.current || !dbRef.current) return;
-      if (isPushingCloudRef.current || pendingCloudSnapshotRef.current) return;
+      if (
+        isPushingCloudRef.current ||
+        pendingCloudSnapshotRef.current ||
+        pendingCloudTablesRef.current.size > 0
+      ) {
+        return;
+      }
       if (Date.now() - lastHeaderCheckAtRef.current < 20_000) return;
 
       const curDb = dbRef.current;
@@ -1119,6 +1176,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       }
 
       lastHeaderCheckAtRef.current = Date.now();
+      let startedPull = false;
       try {
         const header =
           isStaffMode && staffSession
@@ -1134,6 +1192,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           return;
         }
 
+        startedPull = true;
+        setCloudPulling(true);
         const useFocusDelta = Boolean(
           localMeta?.cloudUpdatedAt &&
             Date.now() - localMeta.verifiedAt < 6 * 60 * 60 * 1000 &&
@@ -1198,6 +1258,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           await handleStaffAuthExpired();
         }
         // Ignore transient background focus checks
+      } finally {
+        if (startedPull && active) {
+          setCloudPulling(false);
+        }
       }
     };
 
@@ -1250,10 +1314,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     const changedTables = getChangedDatabaseTables(lastCloudBasisRef.current, db);
     if (changedTables.length === 0) {
       lastCloudBasisRef.current = db;
+      immediateFlushRef.current = false;
       return;
     }
     lastCloudBasisRef.current = db;
     changedTables.forEach((tbl) => pendingCloudTablesRef.current.add(tbl));
+    setDirtyTablesCount(pendingCloudTablesRef.current.size);
 
     const pendingKey = getPendingSyncKey(cloudKey, db.activeAcademicYearId);
     if (pendingKey) {
@@ -1268,87 +1334,99 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     syncRevisionRef.current += 1;
     pendingCloudSnapshotRef.current = db;
     pendingCloudOwnerRef.current = cloudKey;
-    setSaveStatus('saving');
 
-    // If an upload is already running, let its `finally` block chain-push immediately when done
-    if (isPushingCloudRef.current) {
+    const shouldFlushNow = immediateFlushRef.current;
+    immediateFlushRef.current = false;
+
+    if (shouldFlushNow) {
+      setSaveStatus('saving');
+      if (isPushingCloudRef.current) {
+        queuedImmediatePushRef.current = true;
+        return;
+      }
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      void pushDbToCloudNow(cloudKey, db, { notifyOnSuccess: true });
       return;
     }
 
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    const delayMs = immediateFlushRef.current ? 0 : 800;
-    immediateFlushRef.current = false;
-    saveTimerRef.current = window.setTimeout(() => {
-      if (
-        hydratedUserIdRef.current !== cloudKey ||
-        pendingCloudOwnerRef.current !== cloudKey ||
-        !pendingCloudSnapshotRef.current
-      ) {
-        return;
-      }
-      void pushDbToCloudNow(cloudKey, pendingCloudSnapshotRef.current);
-    }, delayMs);
+    // Inline / multi-step edit: keep safely in localStorage draft until user clicks Save
+    if (!isPushingCloudRef.current) {
+      setSaveStatus('dirty');
+    }
   }, [db, dbOwnerKey, cloudKey, isStaffMode, staffSession, pushDbToCloudNow]);
 
-  // Flush queued local cache & cloud save if user refreshes or closes tab right after clicking Save
+  // Flush localStorage cache on leave/reload (no silent background push) and warn if unsaved drafts exist
   useEffect(() => {
     if (!cloudKey) return;
-    const flushPending = () => {
+    const flushLocalDraft = () => {
       if (localSaveTimerRef.current && dbRef.current && dbOwnerKey === cloudKey) {
         window.clearTimeout(localSaveTimerRef.current);
         localSaveTimerRef.current = null;
         persistDbToLocalStorage(cloudKey, dbRef.current);
       }
-      if (
-        pendingCloudSnapshotRef.current &&
-        pendingCloudOwnerRef.current === cloudKey &&
-        hydratedUserIdRef.current === cloudKey &&
-        !isPushingCloudRef.current
-      ) {
-        if (saveTimerRef.current) {
-          window.clearTimeout(saveTimerRef.current);
-          saveTimerRef.current = null;
-        }
-        void pushDbToCloudNow(cloudKey, pendingCloudSnapshotRef.current);
+    };
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      flushLocalDraft();
+      if (pendingCloudTablesRef.current.size > 0 || isPushingCloudRef.current) {
+        e.preventDefault();
+        e.returnValue = '';
       }
     };
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') flushPending();
+      if (document.visibilityState === 'hidden') flushLocalDraft();
     };
-    window.addEventListener('beforeunload', flushPending);
-    window.addEventListener('pagehide', flushPending);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', flushLocalDraft);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
-      window.removeEventListener('beforeunload', flushPending);
-      window.removeEventListener('pagehide', flushPending);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', flushLocalDraft);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [cloudKey, dbOwnerKey, pushDbToCloudNow]);
+  }, [cloudKey, dbOwnerKey]);
 
   const handleManualCloudSync = async () => {
     if (!cloudKey || !db) return;
-    await pushDbToCloudNow(cloudKey, db, { forceFull: !isStaffMode });
+    await pushDbToCloudNow(cloudKey, db, { forceFull: !isStaffMode, notifyOnSuccess: true });
+  };
+
+  const handleSavePendingChanges = async () => {
+    if (!cloudKey || !dbRef.current) return;
+    if (localSaveTimerRef.current) {
+      window.clearTimeout(localSaveTimerRef.current);
+      localSaveTimerRef.current = null;
+      persistDbToLocalStorage(cloudKey, dbRef.current);
+    }
+    const tables = Array.from(pendingCloudTablesRef.current);
+    const ok = await pushDbToCloudNow(cloudKey, dbRef.current, {
+      onlyTables: tables.length > 0 ? tables : undefined,
+      forceFull: tables.length === 0 && !isStaffMode,
+      notifyOnSuccess: true,
+    });
+    if (ok) {
+      setHasStaleBootDraft(false);
+    }
   };
 
   const handleManualCloudPull = async () => {
     if (!cloudKey) return;
-    setCloudSyncing(true);
+    setCloudPulling(true);
     try {
       const remoteDb =
         isStaffMode && staffSession
           ? await fetchStaffDatabase(staffSession, dbRef.current?.activeAcademicYearId)
           : await fetchCloudDatabase(cloudKey, dbRef.current?.activeAcademicYearId);
       if (remoteDb) {
-        try {
-          const pendingYearKey = getPendingSyncKey(cloudKey, remoteDb.activeAcademicYearId);
-          const pendingLegacyKey = getPendingSyncKey(cloudKey);
-          if (pendingYearKey) localStorage.removeItem(pendingYearKey);
-          if (pendingLegacyKey) localStorage.removeItem(pendingLegacyKey);
-        } catch {
-          // ignore
-        }
+        clearPendingSyncFlags(cloudKey, remoteDb.activeAcademicYearId);
+        pendingCloudTablesRef.current.clear();
         pendingCloudSnapshotRef.current = null;
         pendingCloudOwnerRef.current = null;
+        queuedImmediatePushRef.current = false;
+        setDirtyTablesCount(0);
+        setHasStaleBootDraft(false);
         applyHydratedDb(remoteDb, cloudKey);
         const sessionMeta =
           isStaffMode && staffSession
@@ -1374,8 +1452,23 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       setCloudSyncError(msg);
       setSaveStatus('error');
     } finally {
-      setCloudSyncing(false);
+      setCloudPulling(false);
     }
+  };
+
+  const handleDiscardDraftAndPull = async () => {
+    if (!cloudKey) return;
+    const yearId = dbRef.current?.activeAcademicYearId;
+    clearPendingSyncFlags(cloudKey, yearId);
+    clearQueuedCloudDeletesForUser(cloudKey);
+    pendingCloudTablesRef.current.clear();
+    pendingCloudSnapshotRef.current = null;
+    pendingCloudOwnerRef.current = null;
+    queuedImmediatePushRef.current = false;
+    setDirtyTablesCount(0);
+    setHasStaleBootDraft(false);
+    setSaveStatus('saved');
+    await handleManualCloudPull();
   };
 
   const currentTeacher = useMemo(() => {
@@ -1825,6 +1918,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   // ==================== DATA MUTATION HANDLERS ====================
   const handleUpdateSettings = (settings: SchoolSettings) => {
     applyTypographyCssVariables(settings.typography);
+    immediateFlushRef.current = true;
     setDb((prev) =>
       prev
         ? {
@@ -1846,6 +1940,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleUpdateNavMenu = (nextNavMenu: NavMenuConfig) => {
     if (!isPureAdmin) return;
+    immediateFlushRef.current = true;
     setDb((prev) =>
       prev
         ? {
@@ -1862,6 +1957,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const handleUpdateEditLocks = (nextEditLocks: EditLocksConfig) => {
     if (!isPureAdmin) return;
     const normalized = normalizeEditLocksConfig(nextEditLocks);
+    immediateFlushRef.current = true;
     setDb((prev) =>
       prev
         ? {
@@ -1949,6 +2045,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       const nextMap = { ...curLocks.classLeadersLockedByClass };
       if (locked) nextMap[classId] = true;
       else delete nextMap[classId];
+      immediateFlushRef.current = true;
       setDb((prev) =>
         prev
           ? {
@@ -2245,6 +2342,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     student: Student | null
   ) => {
     if (!guardEditableYear()) return;
+    immediateFlushRef.current = true;
     const cur = dbRef.current;
     if (!student && cloudKey && cur) {
       const removedAccIds = cur.accessAccounts
@@ -2312,6 +2410,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleSaveAccessAccount = (account: ClassAccessAccount) => {
     if (!guardEditableYear()) return;
+    immediateFlushRef.current = true;
     const cur = dbRef.current;
     if (cloudKey && cur) {
       const conflictIds = cur.accessAccounts
@@ -2353,6 +2452,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       guardEditableYear();
       return;
     }
+    immediateFlushRef.current = true;
     const prevPhoto = db?.teachers.find((t) => t.id === teacher.id)?.photoUrl?.trim() || '';
     const nextPhoto = (teacher.photoUrl || '').trim();
     if (session.role === 'admin' && prevPhoto && prevPhoto !== nextPhoto) {
@@ -2414,6 +2514,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleSaveStudent = (student: Student) => {
     if (!guardEditableYear()) return;
+    immediateFlushRef.current = true;
     const prevPhoto = db?.students.find((s) => s.id === student.id)?.photoUrl?.trim() || '';
     const nextPhoto = (student.photoUrl || '').trim();
     if (session.role === 'admin' && prevPhoto && prevPhoto !== nextPhoto) {
@@ -2433,6 +2534,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleBulkAddStudents = (newStudents: Student[]) => {
     if (!guardEditableYear()) return;
+    immediateFlushRef.current = true;
     setDb((prev) => (prev ? { ...prev, students: [...prev.students, ...newStudents] } : prev));
   };
 
@@ -2533,6 +2635,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleSaveTeachingLog = (log: TeachingLog) => {
     if (!guardEditableYear()) return;
+    immediateFlushRef.current = true;
     setDb((prev) => {
       if (!prev) return prev;
       const exists = prev.teachingLogs.some((l) => l.id === log.id);
@@ -2612,6 +2715,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleSaveClassDailyLog = (log: ClassDailyLog) => {
     if (!guardEditableYear()) return;
+    immediateFlushRef.current = true;
     setDb((prev) => (prev ? { ...prev, classDailyLogs: [log, ...prev.classDailyLogs] } : prev));
   };
 
@@ -2630,6 +2734,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleSaveBehaviorLog = (log: BehaviorLog) => {
     if (!guardEditableYear()) return;
+    immediateFlushRef.current = true;
     setDb((prev) => (prev ? { ...prev, behaviorLogs: [log, ...prev.behaviorLogs] } : prev));
   };
 
@@ -2648,6 +2753,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleSavePriorTranscript = (transcript: PriorYearTranscript) => {
     if (!guardEditableYear()) return;
+    immediateFlushRef.current = true;
     setDb((prev) =>
       prev ? { ...prev, priorTranscripts: [...prev.priorTranscripts, transcript] } : prev
     );
@@ -2668,6 +2774,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleSaveHomeroomReport = (report: HomeroomNarrativeReport) => {
     if (!guardEditableYear()) return;
+    immediateFlushRef.current = true;
     setDb((prev) => {
       if (!prev) return prev;
       const exists = prev.homeroomReports.some((r) => r.id === report.id);
@@ -2942,6 +3049,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   ) => {
     if (!guardEditableYear()) return;
     if (updates.length === 0) return;
+    immediateFlushRef.current = true;
     const pinMap = new Map(updates.map((u) => [u.studentId, u.loginPin]));
     setDb((prev) =>
       prev
@@ -2977,13 +3085,19 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     lastCloudBasisRef.current = nextDb;
     setDb(nextDb);
     if (!cloudKey) return true;
+    pendingCloudTablesRef.current.add('students');
+    setDirtyTablesCount(pendingCloudTablesRef.current.size);
     try {
       const pendingKey = getPendingSyncKey(cloudKey, nextDb.activeAcademicYearId);
       if (pendingKey) localStorage.setItem(pendingKey, String(Date.now()));
     } catch {
       // ignore
     }
-    return await pushDbToCloudNow(cloudKey, nextDb);
+    writePendingTables(cloudKey, nextDb.activeAcademicYearId, pendingCloudTablesRef.current);
+    return await pushDbToCloudNow(cloudKey, nextDb, {
+      onlyTables: ['students'],
+      notifyOnSuccess: true,
+    });
   };
 
   const isSingleClassRole =
@@ -3134,10 +3248,14 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     className={`h-2 w-2 rounded-full shrink-0 ${
                       !cloudUser
                         ? 'bg-amber-400'
+                        : cloudPulling
+                        ? 'bg-sky-500 animate-pulse'
                         : saveStatus === 'error' || cloudSyncError
                         ? 'bg-rose-500'
                         : saveStatus === 'saving' || cloudSyncing
                         ? 'bg-amber-500 animate-pulse'
+                        : dirtyTablesCount > 0 || saveStatus === 'dirty'
+                        ? 'bg-indigo-500'
                         : 'bg-emerald-500'
                     }`}
                   />
@@ -3152,7 +3270,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               <button
                 type="button"
                 onClick={() => {
-                  if (isStaffMode) {
+                  if (pendingCloudTablesRef.current.size > 0) {
+                    void handleSavePendingChanges();
+                  } else if (isStaffMode) {
                     void handleManualCloudSync();
                   } else {
                     setCloudModalOpen(true);
@@ -3162,7 +3282,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               >
                 <AlertTriangle className="h-3 w-3 shrink-0" />
                 <span className="truncate">
-                  {isStaffMode ? 'បញ្ជូនម្ដងទៀត' : 'បរាជ័យ Sync (ចុចមើល)'}
+                  {pendingCloudTablesRef.current.size > 0 || isStaffMode
+                    ? 'រក្សាទុកម្ដងទៀត'
+                    : 'បរាជ័យ Sync (ចុចមើល)'}
                 </span>
               </button>
             )}
@@ -3348,43 +3470,61 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   )}
                   <span>{activeYearPack?.label || db.settings.academicYear}</span>
                 </button>
-                {isSupabaseConfigured && isManager && !isStaffMode && (
+                {cloudPulling ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-bold text-sky-800">
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    <span>កំពុងអាប់ដេត...</span>
+                  </span>
+                ) : saveStatus === 'saving' || cloudSyncing ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>កំពុងរក្សាទុក...</span>
+                  </span>
+                ) : saveStatus === 'error' || cloudSyncError ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (dirtyTablesCount > 0 || pendingCloudTablesRef.current.size > 0) {
+                        void handleSavePendingChanges();
+                      } else if (!isStaffMode) {
+                        setCloudModalOpen(true);
+                      } else {
+                        void handleManualCloudPull();
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100 transition"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    <span>បរាជ័យ • សាកល្បង</span>
+                  </button>
+                ) : dirtyTablesCount > 0 || saveStatus === 'dirty' ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleSavePendingChanges()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-700 bg-indigo-600 px-3 py-1 text-xs font-extrabold text-white shadow-xs hover:bg-indigo-700 active:scale-[0.98] transition"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>រក្សាទុក ({dirtyTablesCount || 1})</span>
+                  </button>
+                ) : isSupabaseConfigured && isManager && !isStaffMode ? (
                   <button
                     type="button"
                     onClick={() => setCloudModalOpen(true)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
-                      saveStatus === 'error' || cloudSyncError
-                        ? 'border-rose-300 bg-rose-50 text-rose-700'
-                        : saveStatus === 'saving' || cloudSyncing
-                        ? 'border-amber-200 bg-amber-50 text-amber-800'
-                        : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                    }`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700 hover:bg-emerald-100 transition"
                   >
-                    {saveStatus === 'saving' || cloudSyncing ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : saveStatus === 'error' || cloudSyncError ? (
-                      <AlertTriangle className="h-3.5 w-3.5" />
-                    ) : (
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                    )}
-                    <span>
-                      {saveStatus === 'error' || cloudSyncError
-                        ? 'ពិនិត្យ Cloud'
-                        : saveStatus === 'saving' || cloudSyncing
-                        ? 'កំពុងរក្សាទុក...'
-                        : 'Cloud រួច'}
-                    </span>
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>Cloud រួច</span>
                   </button>
-                )}
+                ) : null}
                 {isStaffMode && (
                   <button
                     type="button"
-                    disabled={cloudSyncing}
+                    disabled={cloudPulling}
                     onClick={() => void handleManualCloudPull()}
                     title="ទាញទិន្នន័យចុងក្រោយពី Cloud"
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`h-3.5 w-3.5 ${cloudPulling ? 'animate-spin' : ''}`} />
                     <span>ទាញថ្មី</span>
                   </button>
                 )}
@@ -3582,12 +3722,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               {isStaffMode && (
                 <button
                   type="button"
-                  disabled={cloudSyncing}
+                  disabled={cloudPulling}
                   onClick={() => void handleManualCloudPull()}
                   title="ទាញទិន្នន័យចុងក្រោយពី Cloud"
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`h-3.5 w-3.5 ${cloudPulling ? 'animate-spin' : ''}`} />
                   <span>ទាញថ្មី</span>
                 </button>
               )}
@@ -3612,6 +3752,77 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               )}
             </div>
           </header>
+
+          {/* Stale Boot Draft Recovery Banner (both mobile & desktop) */}
+          {hasStaleBootDraft && dirtyTablesCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-950">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                <span className="font-bold truncate">
+                  មានការកែមិនទាន់រក្សាទុកពីមុន ({dirtyTablesCount} ផ្នែក)
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  disabled={saveStatus === 'saving' || cloudSyncing}
+                  onClick={() => void handleSavePendingChanges()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  <Save className="h-3 w-3" /> រក្សាទុកឡើង Cloud
+                </button>
+                <button
+                  type="button"
+                  disabled={cloudPulling || saveStatus === 'saving' || cloudSyncing}
+                  onClick={() => void handleDiscardDraftAndPull()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-extrabold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${cloudPulling ? 'animate-spin' : ''}`} /> បោះបង់ & ទាញថ្មី
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Mobile Status / Unsaved Draft Strip (inside sticky top-0 z-30 — never collides with bottom bar) */}
+          {!hasStaleBootDraft && cloudPulling && (
+            <div className="flex items-center gap-1.5 border-b border-sky-200 bg-sky-50 px-3.5 py-1.5 text-[11px] font-bold text-sky-800 lg:hidden">
+              <RefreshCw className="h-3 w-3 animate-spin shrink-0" />
+              <span className="truncate">កំពុងអាប់ដេតទិន្នន័យពី Cloud...</span>
+            </div>
+          )}
+          {!hasStaleBootDraft && !cloudPulling && (saveStatus === 'saving' || cloudSyncing) && (
+            <div className="flex items-center gap-1.5 border-b border-amber-200 bg-amber-50 px-3.5 py-1.5 text-[11px] font-bold text-amber-900 lg:hidden">
+              <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+              <span className="truncate">កំពុងរក្សាទុកចូល Database...</span>
+            </div>
+          )}
+          {!hasStaleBootDraft &&
+            !cloudPulling &&
+            dirtyTablesCount > 0 &&
+            saveStatus !== 'saving' &&
+            !cloudSyncing && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-3.5 py-1.5 text-xs text-indigo-950 lg:hidden">
+                <span className="font-bold truncate min-w-0">
+                  មិនទាន់រក្សាទុក ({dirtyTablesCount} ផ្នែក)
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleSavePendingChanges()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-extrabold text-white active:scale-95"
+                  >
+                    <Save className="h-3 w-3" /> រក្សាទុក
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDiscardDraftAndPull()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-800 active:scale-95"
+                  >
+                    បោះបង់
+                  </button>
+                </div>
+              </div>
+            )}
         </div>
 
         <main className="flex-1 p-3.5 sm:p-5 lg:px-8 lg:py-6 pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1520px] w-full mx-auto">
@@ -3631,7 +3842,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               <button
                 type="button"
                 onClick={() => {
-                  if (isStaffMode) {
+                  if (pendingCloudTablesRef.current.size > 0) {
+                    void handleSavePendingChanges();
+                  } else if (isStaffMode) {
                     void handleManualCloudSync();
                   } else {
                     setCloudModalOpen(true);
@@ -3639,7 +3852,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 }}
                 className="rounded-xl bg-rose-600 px-3 py-1.5 text-[11px] font-extrabold text-white shrink-0"
               >
-                {isStaffMode ? 'បញ្ជូនម្ដងទៀត' : 'ពិនិត្យ & បញ្ជូនម្ដងទៀត'}
+                {pendingCloudTablesRef.current.size > 0 || isStaffMode
+                  ? 'រក្សាទុកម្ដងទៀត'
+                  : 'ពិនិត្យ & បញ្ជូនម្ដងទៀត'}
               </button>
             </div>
           )}
@@ -4026,6 +4241,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         />
       )}
 
+      {saveDoneToast && (
+        <div className="ks-toast flex items-center gap-2 rounded-2xl bg-emerald-800 px-4 py-2.5 text-xs font-bold text-white shadow-xl no-print">
+          <CheckCircle2 className="h-4 w-4 text-emerald-300 shrink-0" />
+          <span className="min-w-0 leading-snug">{saveDoneToast}</span>
+        </div>
+      )}
+
       {realtimeToastMsg && (
         <div className="ks-toast flex items-center gap-2 rounded-2xl bg-emerald-900 px-4 py-2.5 text-xs font-bold text-white shadow-xl no-print">
           <Cloud className="h-4 w-4 text-emerald-300 shrink-0" />
@@ -4062,7 +4284,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             open={cloudModalOpen}
             onClose={() => setCloudModalOpen(false)}
             user={cloudUser}
-            cloudSyncing={cloudSyncing}
+            cloudSyncing={cloudSyncing || cloudPulling}
             cloudSyncError={cloudSyncError}
             realtimeStatus={cloudRealtimeStatus}
             lastRealtimeSyncAt={lastRealtimeSyncAt}

@@ -90,7 +90,7 @@ interface StudentsViewProps {
   db: AppDatabase;
   activeClass?: Classroom;
   session: ActiveSession;
-  saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  saveStatus?: 'idle' | 'saving' | 'saved' | 'dirty' | 'error';
   cloudSyncError?: string | null;
   onUpdateOwnStudent?: (updated: Student) => Promise<boolean> | void;
   editLocked?: boolean;

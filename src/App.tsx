@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -94,23 +94,81 @@ import {
 import { applyTypographyCssVariables } from './utils/khmerFonts';
 import { applyPresetMaxScoresToSubjects, SUBJECT_PRESETS } from './utils/constants';
 import { deleteUploadedMediaUrls } from './utils/imageHelper';
-import { DashboardView } from './components/DashboardView';
-import { AttendanceSlotTarget, AttendanceView } from './components/AttendanceView';
-import { StudentsView } from './components/StudentsView';
-import { SeatingChartView } from './components/SeatingChartView';
-import { StudentPickerView } from './components/StudentPickerView';
-import {
-  TeachingAndAttendanceView,
-  TimetableViewRequest,
-} from './components/TeachingAndAttendanceView';
-import { GradebookAndReportsView } from './components/GradebookAndReportsView';
-import { ReportsHubView, ReportSectionKey } from './components/ReportsHubView';
-import { SettingsSubTabRequest, SettingsView } from './components/SettingsView';
-import { SupabaseCloudModal } from './components/SupabaseCloudModal';
+import type { AttendanceSlotTarget } from './components/AttendanceView';
+import type { TimetableViewRequest } from './components/TeachingAndAttendanceView';
+import type { ReportSectionKey } from './components/ReportsHubView';
+import type { SettingsSubTabRequest } from './components/SettingsView';
 import { RoleLoginPortal } from './components/RoleLoginPortal';
-import { AcademicYearModal } from './components/AcademicYearModal';
 import { FullScreenNavMenu, NavMenuItemDef } from './components/FullScreenNavMenu';
 import { AppSelect } from './components/ui/SystemControls';
+
+const DashboardView = React.lazy(() =>
+  import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const AttendanceView = React.lazy(() =>
+  import('./components/AttendanceView').then((m) => ({ default: m.AttendanceView }))
+);
+const StudentsView = React.lazy(() =>
+  import('./components/StudentsView').then((m) => ({ default: m.StudentsView }))
+);
+const SeatingChartView = React.lazy(() =>
+  import('./components/SeatingChartView').then((m) => ({ default: m.SeatingChartView }))
+);
+const StudentPickerView = React.lazy(() =>
+  import('./components/StudentPickerView').then((m) => ({ default: m.StudentPickerView }))
+);
+const TeachingAndAttendanceView = React.lazy(() =>
+  import('./components/TeachingAndAttendanceView').then((m) => ({
+    default: m.TeachingAndAttendanceView,
+  }))
+);
+const GradebookAndReportsView = React.lazy(() =>
+  import('./components/GradebookAndReportsView').then((m) => ({
+    default: m.GradebookAndReportsView,
+  }))
+);
+const ReportsHubView = React.lazy(() =>
+  import('./components/ReportsHubView').then((m) => ({ default: m.ReportsHubView }))
+);
+const SettingsView = React.lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const SupabaseCloudModal = React.lazy(() =>
+  import('./components/SupabaseCloudModal').then((m) => ({ default: m.SupabaseCloudModal }))
+);
+const AcademicYearModal = React.lazy(() =>
+  import('./components/AcademicYearModal').then((m) => ({ default: m.AcademicYearModal }))
+);
+
+const LazyViewFallback: React.FC = () => (
+  <div className="flex min-h-[260px] items-center justify-center">
+    <div className="flex items-center gap-2.5 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 shadow-xs">
+      <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+      <span className="text-xs font-bold text-slate-600">កំពុងបើកទំព័រ...</span>
+    </div>
+  </div>
+);
+
+/** Stores one single year-scoped copy of `db` in localStorage (halves storage usage to avoid 5MB quota errors). */
+function persistDbToLocalStorage(userId: string | null | undefined, snapshot: AppDatabase): void {
+  const yearKey = getDbStorageKey(userId, snapshot.activeAcademicYearId);
+  const legacyKey = getDbStorageKey(userId);
+  try {
+    const serialized = JSON.stringify(snapshot);
+    localStorage.setItem(yearKey, serialized);
+    if (legacyKey !== yearKey && localStorage.getItem(legacyKey) !== null) {
+      localStorage.removeItem(legacyKey);
+    }
+  } catch (err) {
+    // Free legacy duplicate copy and retry once if browser quota was full
+    try {
+      if (legacyKey !== yearKey) localStorage.removeItem(legacyKey);
+      localStorage.setItem(yearKey, JSON.stringify(snapshot));
+    } catch {
+      console.warn('[App] localStorage quota exceeded while caching database:', err);
+    }
+  }
+}
 import { applyNavMenuOrderAndVisibility } from './utils/navMenuConfig';
 import { Calendar, Lock, Unlock } from 'lucide-react';
 import {
@@ -547,16 +605,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     setDbOwnerKey(userId || null);
     applyTypographyCssVariables(normalized.settings.typography);
     setSavedActiveYearId(userId, normalized.activeAcademicYearId);
-    try {
-      const serialized = JSON.stringify(normalized);
-      localStorage.setItem(
-        getDbStorageKey(userId, normalized.activeAcademicYearId),
-        serialized
-      );
-      localStorage.setItem(getDbStorageKey(userId), serialized);
-    } catch {
-      // ignore
-    }
+    persistDbToLocalStorage(userId, normalized);
     return normalized;
   }, []);
 
@@ -1098,20 +1147,11 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     if (!db || !cloudKey || dbOwnerKey !== cloudKey || !initialCloudHydratedRef.current) return;
 
     setSavedActiveYearId(cloudKey, db.activeAcademicYearId);
-    // Debounce localStorage serialization (single JSON.stringify) so rapid score/student edits never freeze the UI
+    // Debounce localStorage serialization (single year-scoped copy) so rapid edits never freeze the UI or exhaust 5MB quota
     if (localSaveTimerRef.current) window.clearTimeout(localSaveTimerRef.current);
     const dbToPersist = db;
     localSaveTimerRef.current = window.setTimeout(() => {
-      try {
-        const serialized = JSON.stringify(dbToPersist);
-        localStorage.setItem(
-          getDbStorageKey(cloudKey, dbToPersist.activeAcademicYearId),
-          serialized
-        );
-        localStorage.setItem(getDbStorageKey(cloudKey), serialized);
-      } catch {
-        // ignore
-      }
+      persistDbToLocalStorage(cloudKey, dbToPersist);
       localSaveTimerRef.current = null;
     }, 250);
 
@@ -1187,16 +1227,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       if (localSaveTimerRef.current && dbRef.current && dbOwnerKey === cloudKey) {
         window.clearTimeout(localSaveTimerRef.current);
         localSaveTimerRef.current = null;
-        try {
-          const serialized = JSON.stringify(dbRef.current);
-          localStorage.setItem(
-            getDbStorageKey(cloudKey, dbRef.current.activeAcademicYearId),
-            serialized
-          );
-          localStorage.setItem(getDbStorageKey(cloudKey), serialized);
-        } catch {
-          // ignore
-        }
+        persistDbToLocalStorage(cloudKey, dbRef.current);
       }
       if (
         pendingCloudSnapshotRef.current &&
@@ -3610,7 +3641,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               </div>
             </div>
           ) : (
-            <>
+            <Suspense fallback={<LazyViewFallback />}>
               {activeTab === 'dashboard' && activeClass && (
                 <DashboardView
                   db={db}
@@ -3852,7 +3883,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   />
                 </RoleRoute>
               )}
-            </>
+            </Suspense>
           )}
         </main>
 
@@ -3938,31 +3969,37 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         </div>
       )}
 
-      <AcademicYearModal
-        open={yearModalOpen}
-        db={db}
-        isAdmin={session.role === 'admin'}
-        switching={yearSwitching}
-        onClose={() => setYearModalOpen(false)}
-        onSwitchYear={handleSwitchAcademicYear}
-        onToggleYearLock={handleToggleYearLock}
-        onCreateNewYear={handleCreateNewYear}
-      />
+      {yearModalOpen && (
+        <Suspense fallback={null}>
+          <AcademicYearModal
+            open={yearModalOpen}
+            db={db}
+            isAdmin={session.role === 'admin'}
+            switching={yearSwitching}
+            onClose={() => setYearModalOpen(false)}
+            onSwitchYear={handleSwitchAcademicYear}
+            onToggleYearLock={handleToggleYearLock}
+            onCreateNewYear={handleCreateNewYear}
+          />
+        </Suspense>
+      )}
 
       {/* Supabase Cloud Sync Modal (Admin Supabase Auth session only) */}
-      {!isStaffMode && (
-        <SupabaseCloudModal
-          open={cloudModalOpen}
-          onClose={() => setCloudModalOpen(false)}
-          user={cloudUser}
-          cloudSyncing={cloudSyncing}
-          cloudSyncError={cloudSyncError}
-          realtimeStatus={cloudRealtimeStatus}
-          lastRealtimeSyncAt={lastRealtimeSyncAt}
-          onManualSyncNow={handleManualCloudSync}
-          onManualPullNow={handleManualCloudPull}
-          onSignedOut={performSignOut}
-        />
+      {!isStaffMode && cloudModalOpen && (
+        <Suspense fallback={null}>
+          <SupabaseCloudModal
+            open={cloudModalOpen}
+            onClose={() => setCloudModalOpen(false)}
+            user={cloudUser}
+            cloudSyncing={cloudSyncing}
+            cloudSyncError={cloudSyncError}
+            realtimeStatus={cloudRealtimeStatus}
+            lastRealtimeSyncAt={lastRealtimeSyncAt}
+            onManualSyncNow={handleManualCloudSync}
+            onManualPullNow={handleManualCloudPull}
+            onSignedOut={performSignOut}
+          />
+        </Suspense>
       )}
     </div>
   );

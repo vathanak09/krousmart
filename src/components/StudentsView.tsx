@@ -208,6 +208,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
   // Seating chart selection
   const [selectedSeatKey, setSelectedSeatKey] = useState<string | null>(null);
+  // Pagination for large all-school lists (1,000+ students) so mobile DOM stays fast
+  const [studentPage, setStudentPage] = useState(1);
+  const [studentPageSize, setStudentPageSize] = useState<number>(100);
 
   const classMap = useMemo(
     () => new Map(db.classes.map((c) => [c.id, c])),
@@ -1119,7 +1122,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             </div>
           ) : displayMode === 'cards' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-              {filteredStudents.map((stu, idx) => {
+              {(() => {
+                const effSize = studentPageSize <= 0 ? filteredStudents.length || 1 : studentPageSize;
+                const totalPages = Math.max(1, Math.ceil(filteredStudents.length / effSize));
+                const safePage = Math.min(studentPage, totalPages);
+                const start = studentPageSize <= 0 ? 0 : (safePage - 1) * effSize;
+                const pageItems =
+                  studentPageSize <= 0 ? filteredStudents : filteredStudents.slice(start, start + effSize);
+                return pageItems.map((stu, localIdx) => {
+                const idx = start + localIdx;
                 const age = calculateAgeFromDob(stu.dob);
                 const stuClassName = classMap.get(stu.classId)?.name || '—';
                 return (
@@ -1148,6 +1159,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         <img
                           src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, idx)}
                           alt={stu.fullNameKh}
+                          loading="lazy"
+                          decoding="async"
                           className="h-full w-full object-cover"
                         />
                       </button>
@@ -1249,7 +1262,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     </div>
                   </div>
                 );
-              })}
+                });
+              })()}
             </div>
           ) : (
             /* Table View (PC Ergonomic Sticky Header Table) */
@@ -1364,7 +1378,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredStudents.map((stu, idx) => {
+                    {(() => {
+                      const effSize = studentPageSize <= 0 ? filteredStudents.length || 1 : studentPageSize;
+                      const totalPages = Math.max(1, Math.ceil(filteredStudents.length / effSize));
+                      const safePage = Math.min(studentPage, totalPages);
+                      const start = studentPageSize <= 0 ? 0 : (safePage - 1) * effSize;
+                      const pageItems =
+                        studentPageSize <= 0 ? filteredStudents : filteredStudents.slice(start, start + effSize);
+                      return pageItems.map((stu, localIdx) => {
+                      const idx = start + localIdx;
                       const clsName = classMap.get(stu.classId)?.name || '—';
                       return (
                         <tr
@@ -1402,6 +1424,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                 <img
                                   src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, idx)}
                                   alt={stu.fullNameKh}
+                                  loading="lazy"
+                                  decoding="async"
                                   className="h-full w-full object-cover"
                                 />
                               </button>
@@ -1492,12 +1516,79 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           </td>
                         </tr>
                       );
-                    })}
+                      });
+                    })()}
                   </tbody>
                 </table>
               </div>
             </div>
           )}
+
+          {filteredStudents.length > 50 && (() => {
+            const effSize = studentPageSize <= 0 ? filteredStudents.length || 1 : studentPageSize;
+            const totalPages = Math.max(1, Math.ceil(filteredStudents.length / effSize));
+            const safePage = Math.min(studentPage, totalPages);
+            const fromNum = studentPageSize <= 0 ? 1 : (safePage - 1) * effSize + 1;
+            const toNum = studentPageSize <= 0
+              ? filteredStudents.length
+              : Math.min(safePage * effSize, filteredStudents.length);
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-slate-600 font-semibold">
+                  <span>
+                    បង្ហាញ <strong>{fromNum}–{toNum}</strong> នៃ <strong>{filteredStudents.length}</strong> នាក់
+                  </span>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                    {[
+                      { val: 50, label: '50' },
+                      { val: 100, label: '100' },
+                      { val: 200, label: '200' },
+                      { val: 0, label: 'ទាំងអស់' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.val}
+                        type="button"
+                        onClick={() => {
+                          setStudentPageSize(opt.val);
+                          setStudentPage(1);
+                        }}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-bold transition ${
+                          studentPageSize === opt.val
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-600 hover:bg-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {studentPageSize > 0 && totalPages > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setStudentPage((p) => Math.max(1, p - 1))}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-700 disabled:opacity-40"
+                    >
+                      ‹ មុន
+                    </button>
+                    <span className="text-[11px] font-extrabold text-slate-700 px-1">
+                      {safePage} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setStudentPage((p) => Math.min(totalPages, p + 1))}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-700 disabled:opacity-40"
+                    >
+                      បន្ទាប់ ›
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 

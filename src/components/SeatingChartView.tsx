@@ -898,6 +898,8 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
               <img
                 src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, seed)}
                 alt={stu.fullNameKh}
+                loading="lazy"
+                decoding="async"
                 draggable={false}
                 className={`${compact3d ? 'h-6 w-6' : 'h-7 w-7'} rounded-md object-cover mb-0.5 shrink-0 border border-slate-200 pointer-events-none`}
               />
@@ -2007,6 +2009,8 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                       <img
                         src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, idx)}
                         alt={stu.fullNameKh}
+                        loading="lazy"
+                        decoding="async"
                         className="h-9 w-9 rounded-xl object-cover border border-slate-200 shrink-0 bg-white"
                       />
                       <div className="flex-1 min-w-0">

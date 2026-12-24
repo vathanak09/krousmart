@@ -103,7 +103,8 @@ import {
   isChunkLoadError,
   triggerOneShotChunkReload,
 } from './utils/chunkRecovery';
-import type { AttendanceSlotTarget } from './components/AttendanceView';
+import { DashboardView } from './components/DashboardView';
+import { AttendanceView, type AttendanceSlotTarget } from './components/AttendanceView';
 import type { TimetableViewRequest } from './components/TeachingAndAttendanceView';
 import type { ReportSectionKey } from './components/ReportsHubView';
 import type { SettingsSubTabRequest } from './components/SettingsView';
@@ -132,12 +133,6 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
   });
 }
 
-const DashboardView = lazyWithRetry(() =>
-  import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
-);
-const AttendanceView = lazyWithRetry(() =>
-  import('./components/AttendanceView').then((m) => ({ default: m.AttendanceView }))
-);
 const StudentsView = lazyWithRetry(() =>
   import('./components/StudentsView').then((m) => ({ default: m.StudentsView }))
 );

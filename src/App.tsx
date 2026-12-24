@@ -486,6 +486,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const lastCloudBasisRef = useRef<AppDatabase | null>(null);
   const pendingCloudSnapshotRef = useRef<AppDatabase | null>(null);
   const pendingCloudOwnerRef = useRef<string | null>(null);
+  const syncRevisionRef = useRef(0);
   const isPushingCloudRef = useRef(false);
   const hydratedUserIdRef = useRef<string | null>(null);
   const initialCloudHydratedRef = useRef(false);
@@ -493,6 +494,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const activeTabRef = useRef<ActiveTab>(activeTab);
   const dbRef = useRef<AppDatabase | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const localSaveTimerRef = useRef<number | null>(null);
   const [dbOwnerKey, setDbOwnerKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -521,6 +523,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
+    if (localSaveTimerRef.current) {
+      window.clearTimeout(localSaveTimerRef.current);
+      localSaveTimerRef.current = null;
+    }
     pendingCloudSnapshotRef.current = null;
     pendingCloudOwnerRef.current = null;
     lastHydratedRef.current = null;
@@ -540,11 +546,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     applyTypographyCssVariables(normalized.settings.typography);
     setSavedActiveYearId(userId, normalized.activeAcademicYearId);
     try {
+      const serialized = JSON.stringify(normalized);
       localStorage.setItem(
         getDbStorageKey(userId, normalized.activeAcademicYearId),
-        JSON.stringify(normalized)
+        serialized
       );
-      localStorage.setItem(getDbStorageKey(userId), JSON.stringify(normalized));
+      localStorage.setItem(getDbStorageKey(userId), serialized);
     } catch {
       // ignore
     }
@@ -585,16 +592,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
+      const pushedRevision = syncRevisionRef.current;
       isPushingCloudRef.current = true;
       setCloudSyncing(true);
       setSaveStatus('saving');
+      let shouldFollowUp = false;
       try {
         const res =
           isStaffMode && staffSession
             ? await syncStaffDatabaseToCloud(staffSession, snapshot, options)
             : await syncDatabaseToCloud(syncKey, snapshot, options);
-        pendingCloudSnapshotRef.current = null;
-        pendingCloudOwnerRef.current = null;
         if (res.cloudUpdatedAt) {
           writeCloudCacheMeta(syncKey, snapshot.activeAcademicYearId, {
             cloudUpdatedAt: res.cloudUpdatedAt,
@@ -602,17 +609,31 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             verifiedAt: Date.now(),
           });
         }
-        try {
-          const pendingYearKey = getPendingSyncKey(syncKey, snapshot.activeAcademicYearId);
-          const pendingLegacyKey = getPendingSyncKey(syncKey);
-          if (pendingYearKey) localStorage.removeItem(pendingYearKey);
-          if (pendingLegacyKey) localStorage.removeItem(pendingLegacyKey);
-        } catch {
-          // ignore
+        // Only mark fully saved if NO newer edits arrived while this upload was in flight
+        const hasNewerPending =
+          pushedRevision !== syncRevisionRef.current &&
+          pendingCloudSnapshotRef.current !== null &&
+          pendingCloudOwnerRef.current === syncKey &&
+          hydratedUserIdRef.current === syncKey;
+
+        if (!hasNewerPending) {
+          pendingCloudSnapshotRef.current = null;
+          pendingCloudOwnerRef.current = null;
+          try {
+            const pendingYearKey = getPendingSyncKey(syncKey, snapshot.activeAcademicYearId);
+            const pendingLegacyKey = getPendingSyncKey(syncKey);
+            if (pendingYearKey) localStorage.removeItem(pendingYearKey);
+            if (pendingLegacyKey) localStorage.removeItem(pendingLegacyKey);
+          } catch {
+            // ignore
+          }
+          setCloudSyncError(null);
+          setSaveStatus('saved');
+          setLastRealtimeSyncAt(new Date().toISOString());
+        } else {
+          // Chain-push the newest edits right away so reload/other devices never miss them
+          shouldFollowUp = true;
         }
-        setCloudSyncError(null);
-        setSaveStatus('saved');
-        setLastRealtimeSyncAt(new Date().toISOString());
         return true;
       } catch (err) {
         if (err instanceof StaffApiError && err.status === 401) {
@@ -626,7 +647,16 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         return false;
       } finally {
         isPushingCloudRef.current = false;
-        setCloudSyncing(false);
+        if (
+          shouldFollowUp &&
+          pendingCloudSnapshotRef.current &&
+          pendingCloudOwnerRef.current === syncKey &&
+          hydratedUserIdRef.current === syncKey
+        ) {
+          void pushDbToCloudNow(syncKey, pendingCloudSnapshotRef.current);
+        } else {
+          setCloudSyncing(false);
+        }
       }
     },
     [isStaffMode, staffSession, handleStaffAuthExpired]
@@ -1014,15 +1044,22 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     if (!db || !cloudKey || dbOwnerKey !== cloudKey || !initialCloudHydratedRef.current) return;
 
     setSavedActiveYearId(cloudKey, db.activeAcademicYearId);
-    try {
-      localStorage.setItem(
-        getDbStorageKey(cloudKey, db.activeAcademicYearId),
-        JSON.stringify(db)
-      );
-      localStorage.setItem(getDbStorageKey(cloudKey), JSON.stringify(db));
-    } catch {
-      // ignore
-    }
+    // Debounce localStorage serialization (single JSON.stringify) so rapid score/student edits never freeze the UI
+    if (localSaveTimerRef.current) window.clearTimeout(localSaveTimerRef.current);
+    const dbToPersist = db;
+    localSaveTimerRef.current = window.setTimeout(() => {
+      try {
+        const serialized = JSON.stringify(dbToPersist);
+        localStorage.setItem(
+          getDbStorageKey(cloudKey, dbToPersist.activeAcademicYearId),
+          serialized
+        );
+        localStorage.setItem(getDbStorageKey(cloudKey), serialized);
+      } catch {
+        // ignore
+      }
+      localSaveTimerRef.current = null;
+    }, 250);
 
     if (db === lastHydratedRef.current) {
       return;
@@ -1064,26 +1101,47 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       }
     }
 
+    syncRevisionRef.current += 1;
     pendingCloudSnapshotRef.current = db;
     pendingCloudOwnerRef.current = cloudKey;
     setSaveStatus('saving');
+
+    // If an upload is already running, let its `finally` block chain-push immediately when done
+    if (isPushingCloudRef.current) {
+      return;
+    }
 
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       if (
         hydratedUserIdRef.current !== cloudKey ||
-        pendingCloudOwnerRef.current !== cloudKey
+        pendingCloudOwnerRef.current !== cloudKey ||
+        !pendingCloudSnapshotRef.current
       ) {
         return;
       }
-      void pushDbToCloudNow(cloudKey, db);
-    }, 1500);
+      void pushDbToCloudNow(cloudKey, pendingCloudSnapshotRef.current);
+    }, 800);
   }, [db, dbOwnerKey, cloudKey, isStaffMode, staffSession, pushDbToCloudNow]);
 
-  // Flush queued cloud save if user refreshes or closes tab right after clicking Save
+  // Flush queued local cache & cloud save if user refreshes or closes tab right after clicking Save
   useEffect(() => {
     if (!cloudKey) return;
     const flushPending = () => {
+      if (localSaveTimerRef.current && dbRef.current && dbOwnerKey === cloudKey) {
+        window.clearTimeout(localSaveTimerRef.current);
+        localSaveTimerRef.current = null;
+        try {
+          const serialized = JSON.stringify(dbRef.current);
+          localStorage.setItem(
+            getDbStorageKey(cloudKey, dbRef.current.activeAcademicYearId),
+            serialized
+          );
+          localStorage.setItem(getDbStorageKey(cloudKey), serialized);
+        } catch {
+          // ignore
+        }
+      }
       if (
         pendingCloudSnapshotRef.current &&
         pendingCloudOwnerRef.current === cloudKey &&
@@ -1108,7 +1166,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       window.removeEventListener('pagehide', flushPending);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [cloudKey, pushDbToCloudNow]);
+  }, [cloudKey, dbOwnerKey, pushDbToCloudNow]);
 
   const handleManualCloudSync = async () => {
     if (!cloudKey || !db) return;

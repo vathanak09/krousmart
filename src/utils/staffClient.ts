@@ -54,7 +54,6 @@ import {
   removeQueuedCloudDeletes,
   SAFE_DELETE_ORDER,
   scoreSheetCoreRow,
-  snapshotDatabaseCloudIds,
   studentCoreRow,
   SyncSignatureState,
   teachingLogCoreRow,
@@ -102,7 +101,6 @@ export class StaffApiError extends Error {
   }
 }
 
-const staffCloudIdsByKey = new Map<string, Record<string, Set<string>>>();
 const staffSignaturesByKey = new Map<string, SyncSignatureState>();
 const staffLoadedTablesByKey = new Map<string, Set<string>>();
 const staffMetaByKey = new Map<string, CloudSessionMeta>();
@@ -121,16 +119,12 @@ export function getStaffSessionMeta(cloudKey: string, yearId: string): CloudSess
 
 export function clearStaffSyncMemory(cloudKey?: string): void {
   if (!cloudKey) {
-    staffCloudIdsByKey.clear();
     staffSignaturesByKey.clear();
     staffLoadedTablesByKey.clear();
     staffMetaByKey.clear();
     return;
   }
   const prefix = `${cloudKey}::`;
-  for (const k of Array.from(staffCloudIdsByKey.keys())) {
-    if (k.startsWith(prefix)) staffCloudIdsByKey.delete(k);
-  }
   for (const k of Array.from(staffSignaturesByKey.keys())) {
     if (k.startsWith(prefix)) staffSignaturesByKey.delete(k);
   }
@@ -146,12 +140,20 @@ function recordStaffSyncedState(
   session: StaffAuthSession,
   yearId: string,
   db: AppDatabase,
-  options?: { loadedTables?: Iterable<string>; cloudUpdatedAt?: string }
+  options?: {
+    loadedTables?: Iterable<string>;
+    cloudUpdatedAt?: string;
+    precomputedState?: SyncSignatureState;
+  }
 ): void {
   const cloudKey = getStaffCloudKey(session);
   const key = getSnapshotKey(cloudKey, yearId);
-  staffCloudIdsByKey.set(key, snapshotDatabaseCloudIds(db, yearId));
-  staffSignaturesByKey.set(key, buildSyncSignatureState(session.ownerTeacherId, yearId, db));
+  const prevState = staffSignaturesByKey.get(key);
+  staffSignaturesByKey.set(
+    key,
+    options?.precomputedState ||
+      buildSyncSignatureState(session.ownerTeacherId, yearId, db, prevState)
+  );
 
   let loadedSet = staffLoadedTablesByKey.get(key);
   if (options?.loadedTables) {
@@ -628,8 +630,8 @@ export async function syncStaffDatabaseToCloud(
   const forceFull = Boolean(options?.forceFull || !prevState);
   const nowIso = new Date().toISOString();
 
-  const nextState = buildSyncSignatureState(ownerId, yearId, db);
   const slices = getDedupedValidSlices(db, yearId, nowIso);
+  const nextState = buildSyncSignatureState(ownerId, yearId, db, prevState, slices);
   const queuedDeletes = getQueuedCloudDeletes(cloudKey, yearId);
 
   const allowedSet = new Set(session.assignedClassIds);
@@ -721,6 +723,7 @@ export async function syncStaffDatabaseToCloud(
     recordStaffSyncedState(session, yearId, db, {
       loadedTables: loadedSet,
       cloudUpdatedAt,
+      precomputedState: nextState,
     });
     return {
       wroteAnything,
@@ -872,16 +875,18 @@ export async function syncStaffDatabaseToCloud(
     };
   }
 
+  const bodyJson = JSON.stringify({
+    yearId,
+    changes,
+    deletes,
+    selfTeacher: selfTeacherPayload,
+  });
   const res = await fetch('/api/staff/data', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      yearId,
-      changes,
-      deletes,
-      selfTeacher: selfTeacherPayload,
-    }),
+    body: bodyJson,
+    keepalive: bodyJson.length < 60_000,
   });
 
   const payload = await parseJsonSafe(res);

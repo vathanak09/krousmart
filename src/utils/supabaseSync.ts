@@ -282,9 +282,11 @@ async function runWithTransientRetry<T extends { error: { message: string; code?
 export interface SyncSignatureState {
   profileSig: string;
   tables: Record<string, Map<string, string>>;
+  tableRefs?: Record<string, readonly unknown[]>;
+  classesRef?: readonly unknown[];
+  studentsRef?: readonly unknown[];
 }
 
-const lastCloudIdsByUser = new Map<string, Record<string, Set<string>>>();
 const lastSyncedStateByUser = new Map<string, SyncSignatureState>();
 const loadedTablesByUser = new Map<string, Set<string>>();
 const cloudMetaByUser = new Map<string, CloudSessionMeta>();
@@ -295,14 +297,13 @@ export function getCloudSessionMeta(userId: string, yearId: string): CloudSessio
 
 export function clearCloudSyncMemory(userId?: string): void {
   if (!userId) {
-    lastCloudIdsByUser.clear();
     lastSyncedStateByUser.clear();
     loadedTablesByUser.clear();
     cloudMetaByUser.clear();
     return;
   }
   const prefix = `${userId}::`;
-  for (const map of [lastCloudIdsByUser, lastSyncedStateByUser, loadedTablesByUser, cloudMetaByUser]) {
+  for (const map of [lastSyncedStateByUser, loadedTablesByUser, cloudMetaByUser]) {
     for (const k of Array.from(map.keys())) {
       if (k.startsWith(prefix)) map.delete(k);
     }
@@ -400,22 +401,33 @@ async function upsertChunks(
   yearId: string | null
 ) {
   if (!supabase || rows.length === 0) return null;
-  const chunkSize = 200;
+  const chunkSize = 250;
+  const chunks: Record<string, unknown>[][] = [];
   for (let i = 0; i < rows.length; i += chunkSize) {
-    const chunk = rows.slice(i, i + chunkSize);
-    const payload = yearId ? chunk.map((r) => ({ ...r, academic_year_id: yearId })) : chunk;
-    const res = await runWithTransientRetry(() =>
-      supabase!.from(table).upsert(payload, { onConflict: 'teacher_id,id' })
+    chunks.push(rows.slice(i, i + chunkSize));
+  }
+  // Upload up to 3 chunks concurrently so large student/score imports finish much faster
+  const concurrency = 3;
+  for (let i = 0; i < chunks.length; i += concurrency) {
+    const batch = chunks.slice(i, i + concurrency);
+    const results = await Promise.all(
+      batch.map(async (chunk) => {
+        const payload = yearId ? chunk.map((r) => ({ ...r, academic_year_id: yearId })) : chunk;
+        const res = await runWithTransientRetry(() =>
+          supabase!.from(table).upsert(payload, { onConflict: 'teacher_id,id' })
+        );
+        if (!res.error) return null;
+        if (yearId && isMissingYearColumnError(res.error)) {
+          const fallback = await runWithTransientRetry(() =>
+            supabase!.from(table).upsert(chunk, { onConflict: 'teacher_id,id' })
+          );
+          return fallback.error || null;
+        }
+        return res.error;
+      })
     );
-    if (!res.error) continue;
-    if (yearId && isMissingYearColumnError(res.error)) {
-      const fallback = await runWithTransientRetry(() =>
-        supabase!.from(table).upsert(chunk, { onConflict: 'teacher_id,id' })
-      );
-      if (fallback.error) return fallback.error;
-      continue;
-    }
-    return res.error;
+    const firstErr = results.find(Boolean);
+    if (firstErr) return firstErr;
   }
   return null;
 }
@@ -1123,29 +1135,70 @@ export function getDedupedValidSlices(db: AppDatabase, yearId: string, nowIso = 
   };
 }
 
-export function buildSyncSignatureState(userId: string, yearId: string, db: AppDatabase): SyncSignatureState {
-  const s = getDedupedValidSlices(db, yearId);
+export function buildSyncSignatureState(
+  userId: string,
+  yearId: string,
+  db: AppDatabase,
+  prevState?: SyncSignatureState,
+  precomputedSlices?: ReturnType<typeof getDedupedValidSlices>
+): SyncSignatureState {
+  const s = precomputedSlices || getDedupedValidSlices(db, yearId);
+  const prevRefs = prevState?.tableRefs;
+  const classesUnchanged = Boolean(prevState && prevState.classesRef === db.classes);
+  const studentsUnchanged = Boolean(prevState && prevState.studentsRef === db.students);
+
+  const reuseOrBuild = <T extends { id: string }>(
+    table: string,
+    rawRef: readonly unknown[],
+    items: T[],
+    depsOk: boolean,
+    toCore: (item: T) => Record<string, unknown>
+  ): Map<string, string> => {
+    if (prevState && depsOk && prevRefs && prevRefs[table] === rawRef && prevState.tables[table]) {
+      return prevState.tables[table];
+    }
+    return buildYearSignatures(items, toCore);
+  };
+
   return {
     profileSig: stableStringify(buildProfileCore(db, yearId)),
+    classesRef: db.classes,
+    studentsRef: db.students,
+    tableRefs: {
+      school_academic_years: db.academicYears,
+      classrooms: db.classes,
+      students: db.students,
+      assignments: db.assignments,
+      assignment_submissions: db.submissions,
+      teaching_logs: db.teachingLogs,
+      attendance_records: db.attendanceRecords,
+      class_score_sheets: db.scoreSheets,
+      school_teacher_accounts: db.teachers,
+      class_access_accounts: db.accessAccounts,
+      behavior_logs: db.behaviorLogs,
+      class_daily_logs: db.classDailyLogs,
+      student_prior_transcripts: db.priorTranscripts,
+      homeroom_narrative_reports: db.homeroomReports,
+    },
     tables: {
-      school_academic_years: buildYearSignatures(s.yearList, (y) => ({
+      school_academic_years: reuseOrBuild('school_academic_years', db.academicYears, s.yearList, true, (y) => ({
         id: y.id,
         label: y.label,
         locked: Boolean(y.locked),
       })),
-      classrooms: buildYearSignatures(s.classes, (c) => classroomCoreRow(userId, c)),
-      students: buildYearSignatures(s.validStudents, (st) => studentCoreRow(userId, st)),
-      assignments: buildYearSignatures(s.validAssignments, (a) => assignmentCoreRow(userId, a)),
-      assignment_submissions: buildYearSignatures(s.validSubmissions, (sub) => submissionCoreRow(userId, sub)),
-      teaching_logs: buildYearSignatures(s.validLogs, (l) => teachingLogCoreRow(userId, l)),
-      attendance_records: buildYearSignatures(s.validAtt, (r) => attendanceCoreRow(userId, r)),
-      class_score_sheets: buildYearSignatures(s.validSheets, (sh) => scoreSheetCoreRow(userId, sh)),
-      school_teacher_accounts: buildYearSignatures(s.teachers, (t) => teacherCoreRow(userId, t)),
-      class_access_accounts: buildYearSignatures(s.validAccounts, (a) => accessAccountCoreRow(userId, a)),
-      behavior_logs: buildYearSignatures(s.validBehavior, (b) => behaviorLogCoreRow(userId, b)),
-      class_daily_logs: buildYearSignatures(s.validDaily, (d) => classDailyLogCoreRow(userId, d)),
-      student_prior_transcripts: buildYearSignatures(s.validPrior, (p) => priorTranscriptCoreRow(userId, p)),
-      homeroom_narrative_reports: buildYearSignatures(s.validReports, (r) => homeroomReportCoreRow(userId, r)),
+      classrooms: reuseOrBuild('classrooms', db.classes, s.classes, true, (c) => classroomCoreRow(userId, c)),
+      students: reuseOrBuild('students', db.students, s.validStudents, classesUnchanged, (st) => studentCoreRow(userId, st)),
+      assignments: reuseOrBuild('assignments', db.assignments, s.validAssignments, classesUnchanged, (a) => assignmentCoreRow(userId, a)),
+      assignment_submissions: reuseOrBuild('assignment_submissions', db.submissions, s.validSubmissions, classesUnchanged && studentsUnchanged, (sub) => submissionCoreRow(userId, sub)),
+      teaching_logs: reuseOrBuild('teaching_logs', db.teachingLogs, s.validLogs, classesUnchanged, (l) => teachingLogCoreRow(userId, l)),
+      attendance_records: reuseOrBuild('attendance_records', db.attendanceRecords, s.validAtt, classesUnchanged, (r) => attendanceCoreRow(userId, r)),
+      class_score_sheets: reuseOrBuild('class_score_sheets', db.scoreSheets, s.validSheets, classesUnchanged, (sh) => scoreSheetCoreRow(userId, sh)),
+      school_teacher_accounts: reuseOrBuild('school_teacher_accounts', db.teachers, s.teachers, true, (t) => teacherCoreRow(userId, t)),
+      class_access_accounts: reuseOrBuild('class_access_accounts', db.accessAccounts, s.validAccounts, classesUnchanged, (a) => accessAccountCoreRow(userId, a)),
+      behavior_logs: reuseOrBuild('behavior_logs', db.behaviorLogs, s.validBehavior, classesUnchanged && studentsUnchanged, (b) => behaviorLogCoreRow(userId, b)),
+      class_daily_logs: reuseOrBuild('class_daily_logs', db.classDailyLogs, s.validDaily, classesUnchanged, (d) => classDailyLogCoreRow(userId, d)),
+      student_prior_transcripts: reuseOrBuild('student_prior_transcripts', db.priorTranscripts, s.validPrior, classesUnchanged && studentsUnchanged, (p) => priorTranscriptCoreRow(userId, p)),
+      homeroom_narrative_reports: reuseOrBuild('homeroom_narrative_reports', db.homeroomReports, s.validReports, classesUnchanged, (r) => homeroomReportCoreRow(userId, r)),
     },
   };
 }
@@ -1174,11 +1227,18 @@ function recordSyncedState(
   userId: string,
   yearId: string,
   db: AppDatabase,
-  options?: { loadedTables?: Iterable<string>; cloudUpdatedAt?: string }
+  options?: {
+    loadedTables?: Iterable<string>;
+    cloudUpdatedAt?: string;
+    precomputedState?: SyncSignatureState;
+  }
 ): void {
   const key = getSnapshotKey(userId, yearId);
-  lastCloudIdsByUser.set(key, snapshotDatabaseCloudIds(db, yearId));
-  lastSyncedStateByUser.set(key, buildSyncSignatureState(userId, yearId, db));
+  const prevState = lastSyncedStateByUser.get(key);
+  lastSyncedStateByUser.set(
+    key,
+    options?.precomputedState || buildSyncSignatureState(userId, yearId, db, prevState)
+  );
 
   let loadedSet = loadedTablesByUser.get(key);
   if (options?.loadedTables) {
@@ -2235,8 +2295,8 @@ export async function syncDatabaseToCloud(
     : new Set<string>(
         loadedTablesByUser.get(snapshotKey) || [...CORE_LOADED_TABLES, ...OPTIONAL_YEAR_TABLES]
       );
-  const nextState = buildSyncSignatureState(userId, yearId, db);
   const slices = getDedupedValidSlices(db, yearId, nowIso);
+  const nextState = buildSyncSignatureState(userId, yearId, db, prevState, slices);
 
   let wroteProfile = false;
   let wroteOtherTables = false;
@@ -2619,6 +2679,7 @@ export async function syncDatabaseToCloud(
   recordSyncedState(userId, yearId, db, {
     loadedTables: loadedSet,
     cloudUpdatedAt,
+    precomputedState: nextState,
   });
 
   return {

@@ -257,6 +257,7 @@ async function queryScopedYearRows(
     orderCol?: string;
     ascending?: boolean;
     idFilterCol?: 'id' | 'class_id' | 'student_id';
+    sinceUpdatedAt?: string;
   }
 ): Promise<Record<string, unknown>[]> {
   const idCol = options.idFilterCol || 'class_id';
@@ -264,7 +265,7 @@ async function queryScopedYearRows(
   if (targetIds.length === 0) return [];
 
   const pageSize = 1000;
-  const runAllPages = async (withYearFilter: boolean) => {
+  const runAllPages = async (withYearFilter: boolean, withSince: boolean) => {
     const allRows: Record<string, unknown>[] = [];
     for (let page = 0; page < 50; page++) {
       const from = page * pageSize;
@@ -276,6 +277,9 @@ async function queryScopedYearRows(
         .in(idCol, targetIds);
       if (withYearFilter) {
         q = q.eq('academic_year_id', options.yearId);
+      }
+      if (withSince && options.sinceUpdatedAt) {
+        q = q.gte('updated_at', options.sinceUpdatedAt);
       }
       if (options.orderCol) {
         q = q.order(options.orderCol, { ascending: options.ascending ?? true });
@@ -294,16 +298,44 @@ async function queryScopedYearRows(
     return { data: allRows, error: null };
   };
 
-  let res = await runAllPages(true);
+  const useSince = Boolean(options.sinceUpdatedAt);
+  let res = await runAllPages(true, useSince);
   if (res.error && isMissingYearColErr(res.error)) {
-    res = await runAllPages(false);
+    res = await runAllPages(false, useSince);
     if (!res.error && Array.isArray(res.data)) {
       return filterByYear(res.data, options.yearId);
     }
   }
+  if (res.error && useSince && String(res.error.code || '') === '42703') {
+    res = await runAllPages(true, false);
+  }
   if (res.error && isMissingTableErr(res.error)) return [];
   if (res.error) throw new Error(`${table}: ${res.error.message}`);
   return filterByYear(res.data || [], options.yearId);
+}
+
+async function countScopedYearRows(
+  ctx: VerifiedStaffContext,
+  table: string,
+  yearId: string,
+  classIds: string[]
+): Promise<number | null> {
+  if (classIds.length === 0) return 0;
+  const runCount = async (withYearFilter: boolean) => {
+    let q = ctx.supabase
+      .from(table)
+      .select('id', { count: 'exact', head: true })
+      .eq('teacher_id', ctx.payload.ownerTeacherId)
+      .in('class_id', classIds);
+    if (withYearFilter) q = q.eq('academic_year_id', yearId);
+    return await q;
+  };
+  let res = await runCount(true);
+  if (res.error && isMissingYearColErr(res.error)) {
+    res = await runCount(false);
+  }
+  if (res.error || typeof res.count !== 'number') return null;
+  return res.count;
 }
 
 async function queryHomeroomStudentIds(ctx: VerifiedStaffContext): Promise<Set<string>> {
@@ -657,6 +689,12 @@ export async function GET(request: Request): Promise<Response> {
             .map((t) => t.trim())
             .filter(Boolean);
     const lazyOnly = url.searchParams.get('lazy') === '1';
+    const rawSince = url.searchParams.get('since') || '';
+    const parsedSinceMs = rawSince ? Date.parse(rawSince) : NaN;
+    const deltaSinceIso =
+      !lazyOnly && Number.isFinite(parsedSinceMs) && parsedSinceMs > 0
+        ? new Date(Math.max(0, parsedSinceMs - 120_000)).toISOString()
+        : undefined;
     const allowedOptional = getAllowedReadTables(ctx, requestedTables);
     const allowedClassIdsList = Array.from(ctx.allowedClassIds);
 
@@ -667,9 +705,10 @@ export async function GET(request: Request): Promise<Response> {
     let students: Record<string, unknown>[] = [];
     let accessAccounts: Record<string, unknown>[] = [];
     let allowedStudentIds: string[] = [];
+    let counts: { students?: number | null; attendance_records?: number | null; class_score_sheets?: number | null } | undefined;
 
     if (!lazyOnly) {
-      const [profRes, yearsRes, teachersRes, classRows, studentRows, accRows] =
+      const [profRes, yearsRes, teachersRes, classRows, studentRows, accRows, stuCount, attCount, sheetCount] =
         await Promise.all([
           ctx.supabase
             .from('teacher_profiles')
@@ -697,6 +736,7 @@ export async function GET(request: Request): Promise<Response> {
             classIds: allowedClassIdsList,
             orderCol: 'created_at',
             ascending: true,
+            sinceUpdatedAt: deltaSinceIso,
           }),
           ctx.payload.role === 'class_leader'
             ? ctx.supabase
@@ -708,7 +748,21 @@ export async function GET(request: Request): Promise<Response> {
                 yearId,
                 classIds: allowedClassIdsList,
               }).then((rows) => ({ data: rows, error: null })),
+          deltaSinceIso ? countScopedYearRows(ctx, 'students', yearId, allowedClassIdsList) : Promise.resolve(null),
+          deltaSinceIso && allowedOptional.has('attendance_records')
+            ? countScopedYearRows(ctx, 'attendance_records', yearId, allowedClassIdsList)
+            : Promise.resolve(null),
+          deltaSinceIso && allowedOptional.has('class_score_sheets')
+            ? countScopedYearRows(ctx, 'class_score_sheets', yearId, allowedClassIdsList)
+            : Promise.resolve(null),
         ]);
+      if (deltaSinceIso) {
+        counts = {
+          students: stuCount,
+          attendance_records: attCount,
+          class_score_sheets: sheetCount,
+        };
+      }
 
       if (profRes.error && profRes.error.code !== 'PGRST116') {
         throw new Error(`teacher_profiles: ${profRes.error.message}`);
@@ -731,7 +785,16 @@ export async function GET(request: Request): Promise<Response> {
             )
           : [];
       classrooms = classRows;
-      allowedStudentIds = studentRows.map((s) => String(s.id));
+      // In delta mode, studentRows only holds recently modified students; fetch full ID list only if child-by-student tables are requested
+      if (
+        deltaSinceIso &&
+        (allowedOptional.has('student_prior_transcripts') ||
+          allowedOptional.has('assignment_submissions'))
+      ) {
+        allowedStudentIds = await queryAllowedStudentIds(ctx);
+      } else {
+        allowedStudentIds = studentRows.map((s) => String(s.id));
+      }
       students =
         ctx.payload.role === 'class_leader'
           ? studentRows.map(stripStudentForLeader)
@@ -769,6 +832,7 @@ export async function GET(request: Request): Promise<Response> {
             classIds: allowedClassIdsList,
             orderCol: 'taught_date',
             ascending: false,
+            sinceUpdatedAt: deltaSinceIso,
           })
         : Promise.resolve(undefined),
       allowedOptional.has('attendance_records')
@@ -777,6 +841,7 @@ export async function GET(request: Request): Promise<Response> {
             classIds: allowedClassIdsList,
             orderCol: 'att_date',
             ascending: false,
+            sinceUpdatedAt: deltaSinceIso,
           })
         : Promise.resolve(undefined),
       allowedOptional.has('assignments')
@@ -785,12 +850,14 @@ export async function GET(request: Request): Promise<Response> {
             classIds: allowedClassIdsList,
             orderCol: 'due_date',
             ascending: false,
+            sinceUpdatedAt: deltaSinceIso,
           })
         : Promise.resolve(undefined),
       allowedOptional.has('class_score_sheets')
         ? queryScopedYearRows(ctx, 'class_score_sheets', {
             yearId,
             classIds: allowedClassIdsList,
+            sinceUpdatedAt: deltaSinceIso,
           })
         : Promise.resolve(undefined),
       allowedOptional.has('behavior_logs')
@@ -874,6 +941,8 @@ export async function GET(request: Request): Promise<Response> {
         : {
             ok: true,
             activeAcademicYearId: yearId,
+            deltaMode: Boolean(deltaSinceIso),
+            ...(counts ? { counts } : {}),
             profile,
             academicYears,
             teachers,

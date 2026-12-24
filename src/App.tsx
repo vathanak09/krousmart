@@ -62,6 +62,7 @@ import {
   CloudRealtimeStatus,
   enqueueCloudDeletes,
   fetchCloudDatabase,
+  fetchCloudDeltaUpdate,
   fetchCloudSyncHeader,
   fetchMissingCloudTables,
   fetchScopedClassUpdate,
@@ -487,6 +488,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const pendingCloudSnapshotRef = useRef<AppDatabase | null>(null);
   const pendingCloudOwnerRef = useRef<string | null>(null);
   const syncRevisionRef = useRef(0);
+  const immediateFlushRef = useRef(false);
   const isPushingCloudRef = useRef(false);
   const hydratedUserIdRef = useRef<string | null>(null);
   const initialCloudHydratedRef = useRef(false);
@@ -750,26 +752,37 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           );
         }
 
-        // Fast ~150-byte cloud version gate before pulling full tables
+        // Fast ~150-byte cloud version gate before pulling tables
         const cacheMeta = localParsed
           ? readCloudCacheMeta(cloudKey, localParsed.activeAcademicYearId)
           : null;
-        if (
+        const canUseCacheMeta = Boolean(
           localParsed &&
-          cacheMeta?.cloudUpdatedAt &&
-          cacheMeta.loadedTables.length > 0 &&
-          Date.now() - cacheMeta.verifiedAt < CLOUD_CACHE_TTL_MS
-        ) {
-          const header =
+            cacheMeta?.cloudUpdatedAt &&
+            cacheMeta.loadedTables.length > 0 &&
+            Date.now() - cacheMeta.verifiedAt < CLOUD_CACHE_TTL_MS
+        );
+        const canUseDeltaSync = Boolean(
+          canUseCacheMeta &&
+            cacheMeta &&
+            Date.now() - cacheMeta.verifiedAt < 6 * 60 * 60 * 1000 &&
+            (!isStaffMode ||
+              staffSession?.role === 'teacher' ||
+              staffSession?.role === 'class_leader')
+        );
+        let checkedHeader: { updatedAt: string; activeAcademicYearId: string } | null = null;
+        if (canUseCacheMeta && cacheMeta && localParsed) {
+          checkedHeader =
             isStaffMode && staffSession
               ? await fetchStaffCloudHeader()
               : await fetchCloudSyncHeader(cloudKey);
           if (!active) return;
-          const headerYear = header?.activeAcademicYearId || localParsed.activeAcademicYearId;
+          const headerYear =
+            checkedHeader?.activeAcademicYearId || localParsed.activeAcademicYearId;
           if (
-            header &&
-            header.updatedAt &&
-            header.updatedAt === cacheMeta.cloudUpdatedAt &&
+            checkedHeader &&
+            checkedHeader.updatedAt &&
+            checkedHeader.updatedAt === cacheMeta.cloudUpdatedAt &&
             headerYear === localParsed.activeAcademicYearId
           ) {
             if (isStaffMode && staffSession) {
@@ -777,7 +790,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 staffSession,
                 localParsed.activeAcademicYearId,
                 localParsed,
-                header.updatedAt,
+                checkedHeader.updatedAt,
                 cacheMeta.loadedTables
               );
             } else {
@@ -785,7 +798,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 cloudKey,
                 localParsed.activeAcademicYearId,
                 localParsed,
-                header.updatedAt,
+                checkedHeader.updatedAt,
                 cacheMeta.loadedTables
               );
             }
@@ -810,7 +823,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                 ? getStaffSessionMeta(cloudKey, localParsed.activeAcademicYearId)
                 : getCloudSessionMeta(cloudKey, localParsed.activeAcademicYearId);
             writeCloudCacheMeta(cloudKey, localParsed.activeAcademicYearId, {
-              cloudUpdatedAt: header.updatedAt,
+              cloudUpdatedAt: checkedHeader.updatedAt,
               loadedTables: nextMeta?.loadedTables || cacheMeta.loadedTables,
               verifiedAt: Date.now(),
             });
@@ -822,9 +835,27 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           }
         }
 
-        // Cloud version changed or cache cold: fetch ONLY core + active tab's tables
+        // Cloud version changed (within 6h): run fast Delta Sync (only changed rows) instead of re-downloading all tables
         const cloudDb =
-          isStaffMode && staffSession
+          canUseDeltaSync &&
+          cacheMeta &&
+          localParsed &&
+          (!checkedHeader?.activeAcademicYearId ||
+            checkedHeader.activeAcademicYearId === localParsed.activeAcademicYearId)
+            ? isStaffMode && staffSession
+              ? await fetchStaffDatabase(staffSession, undefined, {
+                  tables: neededTablesForCurrentTab,
+                  fallbackBaseDb: localParsed,
+                  sinceUpdatedAt: cacheMeta.cloudUpdatedAt,
+                })
+              : await fetchCloudDeltaUpdate(
+                  cloudKey,
+                  localParsed,
+                  cacheMeta.cloudUpdatedAt,
+                  neededTablesForCurrentTab,
+                  cacheMeta.loadedTables
+                )
+            : isStaffMode && staffSession
             ? await fetchStaffDatabase(staffSession, undefined, {
                 tables: neededTablesForCurrentTab,
                 fallbackBaseDb: localParsed,
@@ -959,7 +990,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       if (!active || document.visibilityState !== 'visible') return;
       if (!initialCloudHydratedRef.current || !dbRef.current) return;
       if (isPushingCloudRef.current || pendingCloudSnapshotRef.current) return;
-      if (Date.now() - lastHeaderCheckAtRef.current < 90_000) return;
+      if (Date.now() - lastHeaderCheckAtRef.current < 20_000) return;
 
       const curDb = dbRef.current;
       const pendingYearKey = getPendingSyncKey(cloudKey, curDb.activeAcademicYearId);
@@ -987,8 +1018,31 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           return;
         }
 
+        const useFocusDelta = Boolean(
+          localMeta?.cloudUpdatedAt &&
+            Date.now() - localMeta.verifiedAt < 6 * 60 * 60 * 1000 &&
+            (!header.activeAcademicYearId ||
+              header.activeAcademicYearId === curDb.activeAcademicYearId) &&
+            (!isStaffMode ||
+              staffSession?.role === 'teacher' ||
+              staffSession?.role === 'class_leader')
+        );
         const remoteDb =
-          isStaffMode && staffSession
+          useFocusDelta && localMeta
+            ? isStaffMode && staffSession
+              ? await fetchStaffDatabase(staffSession, curDb.activeAcademicYearId, {
+                  tables: TAB_REQUIRED_TABLES[activeTabRef.current],
+                  fallbackBaseDb: curDb,
+                  sinceUpdatedAt: localMeta.cloudUpdatedAt,
+                })
+              : await fetchCloudDeltaUpdate(
+                  cloudKey,
+                  curDb,
+                  localMeta.cloudUpdatedAt,
+                  TAB_REQUIRED_TABLES[activeTabRef.current],
+                  localMeta.loadedTables
+                )
+            : isStaffMode && staffSession
             ? await fetchStaffDatabase(staffSession, curDb.activeAcademicYearId, {
                 tables: TAB_REQUIRED_TABLES[activeTabRef.current],
                 fallbackBaseDb: curDb,
@@ -1112,6 +1166,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
 
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    const delayMs = immediateFlushRef.current ? 0 : 800;
+    immediateFlushRef.current = false;
     saveTimerRef.current = window.setTimeout(() => {
       if (
         hydratedUserIdRef.current !== cloudKey ||
@@ -1121,7 +1177,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         return;
       }
       void pushDbToCloudNow(cloudKey, pendingCloudSnapshotRef.current);
-    }, 800);
+    }, delayMs);
   }, [db, dbOwnerKey, cloudKey, isStaffMode, staffSession, pushDbToCloudNow]);
 
   // Flush queued local cache & cloud save if user refreshes or closes tab right after clicking Save
@@ -2285,6 +2341,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     updatedStudents: Student[] = []
   ) => {
     if (!guardEditableYear()) return;
+    immediateFlushRef.current = true;
     const newClassIds = newClasses.map((c) => c.id);
     const updatedClassIds = updatedStudents.map((s) => s.classId);
     const updatedById = new Map(updatedStudents.map((s) => [s.id, s]));
@@ -2582,6 +2639,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       const alignMap = new Map<string, { suggestedTrack: 'science' | 'social'; suggestedPresetId: string }>();
       if (trackAlign) alignMap.set(resolvedClassId, trackAlign);
 
+      immediateFlushRef.current = true;
       return {
         ...prev,
         classes: applyTrackAlignmentsToClasses(prev.classes, alignMap),
@@ -2637,6 +2695,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         });
       });
 
+      immediateFlushRef.current = true;
       return {
         ...prev,
         classes: applyTrackAlignmentsToClasses(prev.classes, alignMap),

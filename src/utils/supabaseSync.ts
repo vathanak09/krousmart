@@ -345,12 +345,13 @@ async function fetchYearRows(
   userId: string,
   yearId: string,
   orderCol?: string,
-  ascending = true
+  ascending = true,
+  sinceUpdatedAt?: string
 ): Promise<{ data: Record<string, unknown>[]; error: { message: string; code?: string } | null }> {
   if (!supabase) return { data: [], error: null };
   const pageSize = 1000;
 
-  const fetchAllPages = async (filterByYear: boolean) => {
+  const fetchAllPages = async (filterByYear: boolean, filterSince: boolean) => {
     const allRows: Record<string, unknown>[] = [];
     for (let page = 0; page < 50; page++) {
       const from = page * pageSize;
@@ -358,6 +359,7 @@ async function fetchYearRows(
       const res = await runWithTransientRetry(() => {
         let q = supabase!.from(table).select('*').eq('teacher_id', userId);
         if (filterByYear) q = q.eq('academic_year_id', yearId);
+        if (filterSince && sinceUpdatedAt) q = q.gte('updated_at', sinceUpdatedAt);
         if (orderCol) q = q.order(orderCol, { ascending });
         // Ensure deterministic pagination when ordering column has ties
         if (orderCol !== 'id') q = q.order('id', { ascending: true });
@@ -374,11 +376,73 @@ async function fetchYearRows(
     return { data: allRows, error: null };
   };
 
-  const res = await fetchAllPages(true);
-  if (!res.error || !isMissingYearColumnError(res.error)) {
-    return res;
+  const useSince = Boolean(sinceUpdatedAt);
+  const res = await fetchAllPages(true, useSince);
+  if (!res.error) return res;
+  if (isMissingYearColumnError(res.error)) {
+    const noYear = await fetchAllPages(false, useSince);
+    if (!noYear.error || !useSince || !isSchemaColumnMismatchError(noYear.error)) {
+      return noYear;
+    }
+    return await fetchAllPages(false, false);
   }
-  return await fetchAllPages(false);
+  if (useSince && isSchemaColumnMismatchError(res.error)) {
+    return await fetchAllPages(true, false);
+  }
+  return res;
+}
+
+/**
+ * 0-byte-row HEAD count check to detect remote deletions during Delta Sync.
+ */
+async function fetchYearCount(
+  table: string,
+  userId: string,
+  yearId: string
+): Promise<number | null> {
+  if (!supabase) return null;
+  const runCount = async (filterByYear: boolean) => {
+    let q = supabase!
+      .from(table)
+      .select('id', { count: 'exact', head: true })
+      .eq('teacher_id', userId);
+    if (filterByYear) q = q.eq('academic_year_id', yearId);
+    return await q;
+  };
+  let res = await runCount(true);
+  if (res.error && isMissingYearColumnError(res.error)) {
+    res = await runCount(false);
+  }
+  if (res.error || typeof res.count !== 'number') return null;
+  return res.count;
+}
+
+const DELTA_CLOCK_SKEW_MS = 120_000;
+
+function computeSafeSinceIso(sinceIso?: string): string | null {
+  if (!sinceIso) return null;
+  const ms = Date.parse(sinceIso);
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  return new Date(Math.max(0, ms - DELTA_CLOCK_SKEW_MS)).toISOString();
+}
+
+function mergeById<T extends { id: string }>(base: T[], incoming: T[]): T[] {
+  if (incoming.length === 0) return base;
+  const next = [...base];
+  const idxMap = new Map<string, number>();
+  for (let i = 0; i < next.length; i++) {
+    idxMap.set(next[i].id, i);
+  }
+  for (const item of incoming) {
+    const existingIdx = idxMap.get(item.id);
+    if (existingIdx !== undefined) {
+      next[existingIdx] = item;
+    } else {
+      idxMap.set(item.id, next.length);
+      next.push(item);
+    }
+  }
+  return next;
 }
 
 function isSchemaColumnMismatchError(
@@ -1937,6 +2001,7 @@ export async function fetchCloudDatabase(
   const shouldLoad = (table: string) => !requestedSet || requestedSet.has(table);
   const emptyRes = { data: [] as Record<string, unknown>[], error: null };
 
+  // Merged Wave 2 + Wave 3 into ONE single parallel round-trip
   const [
     classesRes,
     studentsRes,
@@ -1945,6 +2010,11 @@ export async function fetchCloudDatabase(
     asgRes,
     subRes,
     sheetsRes,
+    accRes,
+    behRes,
+    dailyRes,
+    priorRes,
+    hrRes,
   ] = await Promise.all([
     fetchYearRows('classrooms', userId, resolvedActiveYearId, 'created_at', true),
     fetchYearRows('students', userId, resolvedActiveYearId, 'created_at', true),
@@ -1963,9 +2033,6 @@ export async function fetchCloudDatabase(
     shouldLoad('class_score_sheets')
       ? fetchYearRows('class_score_sheets', userId, resolvedActiveYearId)
       : Promise.resolve(emptyRes),
-  ]);
-
-  const [accRes, behRes, dailyRes, priorRes, hrRes] = await Promise.all([
     fetchYearRows('class_access_accounts', userId, resolvedActiveYearId),
     shouldLoad('behavior_logs')
       ? fetchYearRows('behavior_logs', userId, resolvedActiveYearId, 'log_date', false)
@@ -2112,6 +2179,258 @@ export async function fetchCloudDatabase(
     cloudUpdatedAt: String(prof?.updated_at || ''),
   });
   return result;
+}
+
+/**
+ * Single-wave Delta Sync for fast reloads & focus refreshes:
+ * Fetches small structural tables + ONLY rows modified since `sinceUpdatedAt` (minus 2m clock cushion),
+ * using 0-byte HEAD count checks on heavy tables to detect remote deletions automatically.
+ */
+export async function fetchCloudDeltaUpdate(
+  userId: string,
+  baseDb: AppDatabase,
+  sinceUpdatedAt: string,
+  requiredTables: string[] = [],
+  knownLoadedTables: string[] = []
+): Promise<AppDatabase | null> {
+  if (!supabase) return null;
+  const safeSinceIso = computeSafeSinceIso(sinceUpdatedAt);
+  if (!safeSinceIso) {
+    return fetchCloudDatabase(userId, baseDb.activeAcademicYearId, {
+      tables: requiredTables,
+      fallbackBaseDb: baseDb,
+    });
+  }
+
+  const yearId = normalizeAcademicYearId(
+    baseDb.activeAcademicYearId || baseDb.settings.academicYear
+  );
+  const loadedBefore = new Set<string>([...CORE_LOADED_TABLES, ...knownLoadedTables]);
+  const targetOptional = new Set<string>([
+    ...knownLoadedTables.filter((t) => (OPTIONAL_YEAR_TABLES as readonly string[]).includes(t)),
+    ...requiredTables.filter((t) => (OPTIONAL_YEAR_TABLES as readonly string[]).includes(t)),
+  ]);
+  const emptyRes = { data: [] as Record<string, unknown>[], error: null };
+
+  const shouldDelta = (tbl: string) => targetOptional.has(tbl) && loadedBefore.has(tbl);
+  const shouldFullOptional = (tbl: string) => targetOptional.has(tbl) && !loadedBefore.has(tbl);
+  const loadOpt = (tbl: string, orderCol?: string, ascending = true) =>
+    shouldDelta(tbl)
+      ? fetchYearRows(tbl, userId, yearId, orderCol, ascending, safeSinceIso)
+      : shouldFullOptional(tbl)
+      ? fetchYearRows(tbl, userId, yearId, orderCol, ascending)
+      : Promise.resolve(emptyRes);
+
+  const [
+    profileRes,
+    yearsRes,
+    teachersRes,
+    classesRes,
+    accRes,
+    studentsDeltaRes,
+    studentsCount,
+    attRes,
+    attCount,
+    sheetsRes,
+    sheetsCount,
+    logsRes,
+    asgRes,
+    subRes,
+    behRes,
+    dailyRes,
+    priorRes,
+    hrRes,
+  ] = await Promise.all([
+    runWithTransientRetry(() =>
+      supabase!.from('teacher_profiles').select('*').eq('teacher_id', userId).maybeSingle()
+    ),
+    runWithTransientRetry(() =>
+      supabase!.from('school_academic_years').select('*').eq('teacher_id', userId).order('created_at')
+    ),
+    runWithTransientRetry(() =>
+      supabase!.from('school_teacher_accounts').select('*').eq('teacher_id', userId)
+    ),
+    fetchYearRows('classrooms', userId, yearId, 'created_at', true),
+    fetchYearRows('class_access_accounts', userId, yearId),
+    fetchYearRows('students', userId, yearId, 'created_at', true, safeSinceIso),
+    fetchYearCount('students', userId, yearId),
+    loadOpt('attendance_records', 'att_date', false),
+    shouldDelta('attendance_records')
+      ? fetchYearCount('attendance_records', userId, yearId)
+      : Promise.resolve(null),
+    loadOpt('class_score_sheets'),
+    shouldDelta('class_score_sheets')
+      ? fetchYearCount('class_score_sheets', userId, yearId)
+      : Promise.resolve(null),
+    loadOpt('teaching_logs', 'taught_date', false),
+    loadOpt('assignments', 'due_date', false),
+    loadOpt('assignment_submissions'),
+    // behavior_logs & class_daily_logs have no updated_at column -> fetch directly when loaded/needed
+    targetOptional.has('behavior_logs')
+      ? fetchYearRows('behavior_logs', userId, yearId, 'log_date', false)
+      : Promise.resolve(emptyRes),
+    targetOptional.has('class_daily_logs')
+      ? fetchYearRows('class_daily_logs', userId, yearId, 'log_date', false)
+      : Promise.resolve(emptyRes),
+    loadOpt('student_prior_transcripts'),
+    loadOpt('homeroom_narrative_reports'),
+  ]);
+
+  if (profileRes.error && profileRes.error.code !== 'PGRST116') {
+    assertNoSupabaseError(profileRes.error, 'teacher_profiles');
+  }
+  const prof = profileRes.data;
+  const remoteActiveYearId = normalizeAcademicYearId(
+    String(prof?.active_academic_year_id || yearId)
+  );
+  // If Admin switched the active academic year from another device, run a clean full load
+  if (remoteActiveYearId !== yearId) {
+    return fetchCloudDatabase(userId, remoteActiveYearId, {
+      tables: requiredTables,
+    });
+  }
+
+  assertNoSupabaseError(classesRes.error, 'classrooms');
+  assertNoSupabaseError(studentsDeltaRes.error, 'students');
+
+  // If 0-byte count checks reveal remote deletions on heavy tables, refetch ONLY those tables in full
+  const needFullStudents =
+    typeof studentsCount === 'number' && studentsCount < baseDb.students.length;
+  const needFullAtt =
+    shouldDelta('attendance_records') &&
+    typeof attCount === 'number' &&
+    attCount < baseDb.attendanceRecords.length;
+  const needFullSheets =
+    shouldDelta('class_score_sheets') &&
+    typeof sheetsCount === 'number' &&
+    sheetsCount < baseDb.scoreSheets.length;
+
+  const [fullStudentsRes, fullAttRes, fullSheetsRes] = await Promise.all([
+    needFullStudents
+      ? fetchYearRows('students', userId, yearId, 'created_at', true)
+      : Promise.resolve(null),
+    needFullAtt
+      ? fetchYearRows('attendance_records', userId, yearId, 'att_date', false)
+      : Promise.resolve(null),
+    needFullSheets
+      ? fetchYearRows('class_score_sheets', userId, yearId)
+      : Promise.resolve(null),
+  ]);
+
+  const rawYearRows = !yearsRes.error && Array.isArray(yearsRes.data) ? yearsRes.data : [];
+  const academicYears: AcademicYearPack[] =
+    rawYearRows.length > 0 ? rawYearRows.map(mapAcademicYearRow) : baseDb.academicYears;
+  const classes: Classroom[] = (classesRes.data || []).map((row, idx) => mapClassroomRow(row, idx));
+  const validClassIdSet = new Set(classes.map((c) => c.id));
+  const teachers: TeacherAccount[] =
+    !teachersRes.error && Array.isArray(teachersRes.data)
+      ? teachersRes.data.map((row) => mapTeacherRow(row, validClassIdSet, yearId))
+      : baseDb.teachers;
+  const accessAccounts: ClassAccessAccount[] =
+    !accRes.error && Array.isArray(accRes.data)
+      ? accRes.data.map(mapAccessAccountRow)
+      : baseDb.accessAccounts;
+
+  const students: Student[] = fullStudentsRes
+    ? (fullStudentsRes.data || []).map(mapStudentRow)
+    : mergeById(baseDb.students, (studentsDeltaRes.data || []).map(mapStudentRow));
+
+  const mergeOpt = <T extends { id: string }>(
+    tbl: string,
+    base: T[],
+    rows: Record<string, unknown>[],
+    mapper: (row: Record<string, unknown>) => T
+  ): T[] => {
+    if (!targetOptional.has(tbl)) return base;
+    const mapped = rows.map(mapper);
+    return loadedBefore.has(tbl) ? mergeById(base, mapped) : mapped;
+  };
+
+  const attendanceRecords: AttendanceRecord[] = fullAttRes
+    ? (fullAttRes.data || []).map(mapAttendanceRow)
+    : mergeOpt('attendance_records', baseDb.attendanceRecords, attRes.data || [], mapAttendanceRow);
+
+  const scoreSheets: ClassScoreSheet[] = fullSheetsRes
+    ? (fullSheetsRes.data || []).map(mapScoreSheetRow)
+    : mergeOpt('class_score_sheets', baseDb.scoreSheets, sheetsRes.data || [], mapScoreSheetRow);
+
+  const teachingLogs = mergeOpt('teaching_logs', baseDb.teachingLogs, logsRes.data || [], mapTeachingLogRow);
+  const assignments = mergeOpt('assignments', baseDb.assignments, asgRes.data || [], mapAssignmentRow);
+  const submissions = mergeOpt(
+    'assignment_submissions',
+    baseDb.submissions,
+    subRes.data || [],
+    mapSubmissionRow
+  );
+  const behaviorLogs = targetOptional.has('behavior_logs') && !behRes.error
+    ? (behRes.data || []).map(mapBehaviorLogRow)
+    : baseDb.behaviorLogs;
+  const classDailyLogs = targetOptional.has('class_daily_logs') && !dailyRes.error
+    ? (dailyRes.data || []).map(mapClassDailyLogRow)
+    : baseDb.classDailyLogs;
+  const priorTranscripts = mergeOpt(
+    'student_prior_transcripts',
+    baseDb.priorTranscripts,
+    priorRes.data || [],
+    mapPriorTranscriptRow
+  );
+  const homeroomReports = mergeOpt(
+    'homeroom_narrative_reports',
+    baseDb.homeroomReports,
+    hrRes.data || [],
+    mapHomeroomReportRow
+  );
+
+  const activeYearMeta = academicYears.find((y) => y.id === yearId);
+  const activeClassId =
+    baseDb.activeClassId && classes.some((c) => c.id === baseDb.activeClassId)
+      ? baseDb.activeClassId
+      : classes[0]?.id || '';
+
+  const merged: AppDatabase = {
+    activeAcademicYearId: yearId,
+    academicYears: academicYears.map((y) =>
+      y.id === yearId ? { ...y, activeClassId } : y
+    ),
+    settings: prof
+      ? {
+          schoolName: String(prof.school_name || ''),
+          departmentName: String(prof.department_name || ''),
+          teacherName: String(prof.teacher_name || ''),
+          teacherPhone: String(prof.teacher_phone || ''),
+          principalName: String(prof.principal_name || ''),
+          academicYear:
+            activeYearMeta?.label || String(prof.academic_year || toKhmerYearDigits(yearId)),
+          provinceOrCity: String(prof.province_or_city || ''),
+          typography: normalizeAppTypography(
+            prof.typography_settings as AppDatabase['settings']['typography']
+          ),
+          navMenu: extractNavMenuFromProfileJson(prof.typography_settings),
+          editLocks: extractEditLocksFromProfileJson(prof.typography_settings),
+        }
+      : baseDb.settings,
+    activeClassId,
+    teachers,
+    classes,
+    students,
+    teachingLogs,
+    attendanceRecords,
+    assignments,
+    submissions,
+    scoreSheets,
+    accessAccounts,
+    behaviorLogs,
+    classDailyLogs,
+    priorTranscripts,
+    homeroomReports,
+  };
+
+  const nextLoaded = Array.from(new Set([...loadedBefore, ...targetOptional]));
+  recordSyncedState(userId, yearId, merged, {
+    loadedTables: nextLoaded,
+    cloudUpdatedAt: String(prof?.updated_at || sinceUpdatedAt),
+  });
+  return merged;
 }
 
 /**

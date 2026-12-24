@@ -301,6 +301,24 @@ export async function fetchStaffCloudHeader(): Promise<CloudSyncHeader | null> {
 export interface FetchStaffDatabaseOptions {
   tables?: string[];
   fallbackBaseDb?: AppDatabase | null;
+  /** Optional ISO timestamp to trigger server-side Delta Sync (only rows modified since then). */
+  sinceUpdatedAt?: string;
+}
+
+function mergeRowsById<T extends { id: string }>(base: T[], incoming: T[]): T[] {
+  if (incoming.length === 0) return base;
+  const next = [...base];
+  const idxMap = new Map<string, number>();
+  for (let i = 0; i < next.length; i++) idxMap.set(next[i].id, i);
+  for (const item of incoming) {
+    const existing = idxMap.get(item.id);
+    if (existing !== undefined) next[existing] = item;
+    else {
+      idxMap.set(item.id, next.length);
+      next.push(item);
+    }
+  }
+  return next;
 }
 
 export async function fetchStaffDatabase(
@@ -311,6 +329,14 @@ export async function fetchStaffDatabase(
   const qs = new URLSearchParams();
   if (options?.tables) {
     qs.set('tables', options.tables.join(','));
+  }
+  const canTryDelta = Boolean(
+    options?.sinceUpdatedAt &&
+      options?.fallbackBaseDb &&
+      (session.role === 'teacher' || session.role === 'class_leader')
+  );
+  if (canTryDelta && options?.sinceUpdatedAt) {
+    qs.set('since', options.sinceUpdatedAt);
   }
   const url = `/api/staff/data${qs.toString() ? `?${qs.toString()}` : ''}`;
   const res = await fetch(url, {
@@ -373,25 +399,76 @@ export async function fetchStaffDatabase(
     mapTeacherRow(row, validClassIdSet, resolvedActiveYearId, true)
   );
 
-  const students: Student[] = Array.isArray(payload.students)
+  const isDelta = Boolean(payload.deltaMode && fb);
+  const counts = (payload.counts || null) as {
+    students?: number | null;
+    attendance_records?: number | null;
+    class_score_sheets?: number | null;
+  } | null;
+
+  // If 0-byte count checks reveal remote deletions on heavy tables, transparently rerun a clean full fetch
+  if (isDelta && counts && fb) {
+    const stuDeleted = typeof counts.students === 'number' && counts.students < fb.students.length;
+    const attDeleted =
+      hasLoaded('attendance_records') &&
+      typeof counts.attendance_records === 'number' &&
+      counts.attendance_records < fb.attendanceRecords.length;
+    const sheetDeleted =
+      hasLoaded('class_score_sheets') &&
+      typeof counts.class_score_sheets === 'number' &&
+      counts.class_score_sheets < fb.scoreSheets.length;
+    if (stuDeleted || attDeleted || sheetDeleted) {
+      return fetchStaffDatabase(session, _requestedYearId, {
+        tables: options?.tables,
+        fallbackBaseDb: fb,
+      });
+    }
+  }
+
+  const incomingStudents: Student[] = Array.isArray(payload.students)
     ? (payload.students as Record<string, unknown>[]).map(mapStudentRow)
     : [];
+  const students: Student[] =
+    isDelta && fb ? mergeRowsById(fb.students, incomingStudents) : incomingStudents;
 
-  const teachingLogs: TeachingLog[] = hasLoaded('teaching_logs')
-    ? ((payload.teaching_logs || []) as Record<string, unknown>[]).map(mapTeachingLogRow)
-    : fb?.teachingLogs || [];
-  const attendanceRecords: AttendanceRecord[] = hasLoaded('attendance_records')
-    ? ((payload.attendance_records || []) as Record<string, unknown>[]).map(mapAttendanceRow)
-    : fb?.attendanceRecords || [];
-  const assignments: Assignment[] = hasLoaded('assignments')
-    ? ((payload.assignments || []) as Record<string, unknown>[]).map(mapAssignmentRow)
-    : fb?.assignments || [];
+  const mergeOpt = <T extends { id: string }>(
+    tbl: string,
+    rawKey: string,
+    base: T[],
+    mapper: (row: Record<string, unknown>) => T
+  ): T[] => {
+    if (!hasLoaded(tbl)) return base;
+    const incoming = ((payload[rawKey] || []) as Record<string, unknown>[]).map(mapper);
+    return isDelta && fb ? mergeRowsById(base, incoming) : incoming;
+  };
+
+  const teachingLogs: TeachingLog[] = mergeOpt(
+    'teaching_logs',
+    'teaching_logs',
+    fb?.teachingLogs || [],
+    mapTeachingLogRow
+  );
+  const attendanceRecords: AttendanceRecord[] = mergeOpt(
+    'attendance_records',
+    'attendance_records',
+    fb?.attendanceRecords || [],
+    mapAttendanceRow
+  );
+  const assignments: Assignment[] = mergeOpt(
+    'assignments',
+    'assignments',
+    fb?.assignments || [],
+    mapAssignmentRow
+  );
   const submissions: AssignmentSubmission[] = hasLoaded('assignment_submissions')
     ? ((payload.assignment_submissions || []) as Record<string, unknown>[]).map(mapSubmissionRow)
     : fb?.submissions || [];
-  const scoreSheets: ClassScoreSheet[] = hasLoaded('class_score_sheets')
-    ? ((payload.class_score_sheets || []) as Record<string, unknown>[]).map(mapScoreSheetRow)
-    : fb?.scoreSheets || [];
+  const scoreSheets: ClassScoreSheet[] = mergeOpt(
+    'class_score_sheets',
+    'class_score_sheets',
+    fb?.scoreSheets || [],
+    mapScoreSheetRow
+  );
   const accessAccounts: ClassAccessAccount[] = Array.isArray(payload.accessAccounts)
     ? (payload.accessAccounts as Record<string, unknown>[]).map(mapAccessAccountRow)
     : [];

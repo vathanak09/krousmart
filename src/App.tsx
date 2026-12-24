@@ -98,6 +98,11 @@ import {
 import { applyTypographyCssVariables } from './utils/khmerFonts';
 import { applyPresetMaxScoresToSubjects, SUBJECT_PRESETS } from './utils/constants';
 import { deleteUploadedMediaUrls } from './utils/imageHelper';
+import {
+  clearAppCachesAndReload,
+  isChunkLoadError,
+  triggerOneShotChunkReload,
+} from './utils/chunkRecovery';
 import type { AttendanceSlotTarget } from './components/AttendanceView';
 import type { TimetableViewRequest } from './components/TeachingAndAttendanceView';
 import type { ReportSectionKey } from './components/ReportsHubView';
@@ -106,41 +111,62 @@ import { RoleLoginPortal } from './components/RoleLoginPortal';
 import { FullScreenNavMenu, NavMenuItemDef } from './components/FullScreenNavMenu';
 import { AppSelect } from './components/ui/SystemControls';
 
-const DashboardView = React.lazy(() =>
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+): React.LazyExoticComponent<T> {
+  return React.lazy(async () => {
+    try {
+      return await factory();
+    } catch (firstErr) {
+      if (!isChunkLoadError(firstErr)) throw firstErr;
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+      try {
+        return await factory();
+      } catch (secondErr) {
+        if (isChunkLoadError(secondErr) && triggerOneShotChunkReload()) {
+          return await new Promise<{ default: T }>(() => {});
+        }
+        throw secondErr;
+      }
+    }
+  });
+}
+
+const DashboardView = lazyWithRetry(() =>
   import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
 );
-const AttendanceView = React.lazy(() =>
+const AttendanceView = lazyWithRetry(() =>
   import('./components/AttendanceView').then((m) => ({ default: m.AttendanceView }))
 );
-const StudentsView = React.lazy(() =>
+const StudentsView = lazyWithRetry(() =>
   import('./components/StudentsView').then((m) => ({ default: m.StudentsView }))
 );
-const SeatingChartView = React.lazy(() =>
+const SeatingChartView = lazyWithRetry(() =>
   import('./components/SeatingChartView').then((m) => ({ default: m.SeatingChartView }))
 );
-const StudentPickerView = React.lazy(() =>
+const StudentPickerView = lazyWithRetry(() =>
   import('./components/StudentPickerView').then((m) => ({ default: m.StudentPickerView }))
 );
-const TeachingAndAttendanceView = React.lazy(() =>
+const TeachingAndAttendanceView = lazyWithRetry(() =>
   import('./components/TeachingAndAttendanceView').then((m) => ({
     default: m.TeachingAndAttendanceView,
   }))
 );
-const GradebookAndReportsView = React.lazy(() =>
+const GradebookAndReportsView = lazyWithRetry(() =>
   import('./components/GradebookAndReportsView').then((m) => ({
     default: m.GradebookAndReportsView,
   }))
 );
-const ReportsHubView = React.lazy(() =>
+const ReportsHubView = lazyWithRetry(() =>
   import('./components/ReportsHubView').then((m) => ({ default: m.ReportsHubView }))
 );
-const SettingsView = React.lazy(() =>
+const SettingsView = lazyWithRetry(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
-const SupabaseCloudModal = React.lazy(() =>
+const SupabaseCloudModal = lazyWithRetry(() =>
   import('./components/SupabaseCloudModal').then((m) => ({ default: m.SupabaseCloudModal }))
 );
-const AcademicYearModal = React.lazy(() =>
+const AcademicYearModal = lazyWithRetry(() =>
   import('./components/AcademicYearModal').then((m) => ({ default: m.AcademicYearModal }))
 );
 
@@ -382,19 +408,81 @@ class WorkspaceErrorBoundary extends React.Component<
 
   render() {
     if (this.state.error) {
+      const chunkError = isChunkLoadError(this.state.error);
       return (
-        <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
-          <div className="max-w-md w-full rounded-2xl border border-rose-200 bg-white p-6 shadow-md space-y-3 text-center">
-            <h2 className="text-base font-extrabold text-rose-700">
-              មានបញ្ហាក្នុងការបង្ហាញទំព័រ (Render Error)
+        <div
+          className="flex min-h-screen items-center justify-center bg-slate-50 p-4"
+          style={{
+            display: 'flex',
+            minHeight: '100vh',
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: '#f8fafc',
+            padding: '16px',
+            fontFamily: "'Kantumruy Pro', 'Battambang', system-ui, sans-serif",
+          }}
+        >
+          <div
+            className="max-w-md w-full rounded-2xl border border-rose-200 bg-white p-6 shadow-md space-y-3 text-center"
+            style={{
+              maxWidth: '28rem',
+              width: '100%',
+              borderRadius: '16px',
+              border: '1px solid #fecdd3',
+              backgroundColor: '#ffffff',
+              padding: '24px',
+              boxShadow: '0 4px 12px rgba(15,23,42,0.08)',
+              textAlign: 'center',
+            }}
+          >
+            <h2
+              className="text-base font-extrabold text-rose-700"
+              style={{ fontSize: '16px', fontWeight: 800, color: '#be123c', margin: '0 0 8px' }}
+            >
+              {chunkError
+                ? 'ប្រព័ន្ធទើបអាប់ដេតកំណែថ្មី'
+                : 'មានបញ្ហាក្នុងការបង្ហាញទំព័រ (Render Error)'}
             </h2>
-            <p className="text-xs text-slate-600 break-words bg-slate-50 rounded-xl p-3 border border-slate-200 font-mono text-left">
+            {chunkError && (
+              <p
+                className="text-xs text-slate-600"
+                style={{ fontSize: '12px', color: '#475569', margin: '0 0 10px' }}
+              >
+                សូមចុចប៊ូតុងខាងក្រោមដើម្បីសម្អាត cache ចាស់ និងផ្ទុកទំព័រកំណែថ្មី។
+              </p>
+            )}
+            <p
+              className="text-xs text-slate-600 break-words bg-slate-50 rounded-xl p-3 border border-slate-200 font-mono text-left"
+              style={{
+                fontSize: '11px',
+                color: '#475569',
+                wordBreak: 'break-word',
+                backgroundColor: '#f8fafc',
+                borderRadius: '12px',
+                padding: '12px',
+                border: '1px solid #e2e8f0',
+                fontFamily: 'ui-monospace, monospace',
+                textAlign: 'left',
+                margin: '0 0 12px',
+              }}
+            >
               {this.state.error.message || 'Unknown error'}
             </p>
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => clearAppCachesAndReload()}
               className="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-indigo-700"
+              style={{
+                width: '100%',
+                borderRadius: '12px',
+                backgroundColor: '#4f46e5',
+                color: '#ffffff',
+                padding: '10px 16px',
+                fontSize: '12px',
+                fontWeight: 800,
+                border: 'none',
+                cursor: 'pointer',
+              }}
             >
               ផ្ទុកទំព័រឡើងវិញ (Reload)
             </button>

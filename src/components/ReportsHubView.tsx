@@ -8,6 +8,7 @@ import {
   CalendarCheck,
   CheckCircle2,
   ChevronRight,
+  ClipboardList,
   Copy,
   Crown,
   Download,
@@ -15,12 +16,17 @@ import {
   FileText,
   GraduationCap,
   ImageDown,
+  ListOrdered,
   Lock,
+  Network,
+  Package,
   Plus,
   Printer,
   Save,
   Settings,
+  Sparkles,
   Star,
+  Table2,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -65,10 +71,28 @@ import {
   OfficialSignatureFooter,
 } from './OfficialSchoolHeader';
 import { AttendanceReportPanel } from './AttendanceReportPanel';
+import {
+  HomeroomDocKey,
+  HomeroomDocsView,
+  isInternalHomeroomDocRecord,
+} from './HomeroomDocsView';
+import { ScoreReportSheetMode, ScoreReportSheets } from './ScoreReportSheets';
 
 export type ReportSectionKey =
+  | 'student_list'
+  | 'cleaning_roster'
+  | 'class_structure'
+  | 'inventory'
+  | 'ssc_committee'
+  | 'teacher_plan'
+  | 'monthly_result'
+  | 'monthly_breakdown'
   | 'attendance_report'
   | 'tracking_book'
+  | 'semester_exam'
+  | 'semester_breakdown'
+  | 'semester_summary'
+  | 'honor_roll_sem'
   | 'sikkha_karik'
   | 'enrollment'
   | 'year_end'
@@ -226,9 +250,12 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
     [allClassStudents]
   );
 
-  // Homeroom Narrative Report editable state
+  // Homeroom Narrative Report editable state (exclude internal __doc_ templates)
   const existingNarrative = useMemo(
-    () => db.homeroomReports.find((r) => r.classId === activeClass.id),
+    () =>
+      db.homeroomReports.find(
+        (r) => r.classId === activeClass.id && !isInternalHomeroomDocRecord(r)
+      ),
     [db.homeroomReports, activeClass.id]
   );
 
@@ -395,14 +422,26 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   };
 
   const reportItems: Array<{ key: ReportSectionKey; label: string; icon: React.ReactNode }> = [
-    { key: 'attendance_report', label: 'របាយការណ៍វត្តមាន', icon: <CalendarCheck className="h-4 w-4" /> },
+    { key: 'student_list', label: 'បញ្ជីរាយនាមសិស្ស', icon: <ListOrdered className="h-4 w-4" /> },
+    { key: 'cleaning_roster', label: 'វេនសម្អាត', icon: <Sparkles className="h-4 w-4" /> },
+    { key: 'class_structure', label: 'រចនាសម្ព័ន្ធ', icon: <Network className="h-4 w-4" /> },
+    { key: 'inventory', label: 'បញ្ជីសារពើភ័ណ្ឌ', icon: <Package className="h-4 w-4" /> },
+    { key: 'ssc_committee', label: 'គគស', icon: <Users className="h-4 w-4" /> },
+    { key: 'teacher_plan', label: 'ផែនការគ្រូ', icon: <ClipboardList className="h-4 w-4" /> },
+    { key: 'monthly_result', label: 'លទ្ធផល', icon: <BarChart3 className="h-4 w-4" /> },
+    { key: 'monthly_breakdown', label: 'លទ្ធផលរាយពិន្ទុ', icon: <Table2 className="h-4 w-4" /> },
+    { key: 'honor_roll', label: 'តារាងកិត្តិយស', icon: <Crown className="h-4 w-4" /> },
     { key: 'tracking_book', label: 'សៀវភៅតាមដាន', icon: <BookOpen className="h-4 w-4" /> },
-    { key: 'sikkha_karik', label: 'សិក្ខាគារិក', icon: <GraduationCap className="h-4 w-4" /> },
+    { key: 'attendance_report', label: 'បញ្ជីស្រង់វត្តមាន', icon: <CalendarCheck className="h-4 w-4" /> },
+    { key: 'semester_exam', label: 'ប្រឡងឆមាស', icon: <Award className="h-4 w-4" /> },
+    { key: 'semester_breakdown', label: 'លទ្ធផលរាយពិន្ទុ', icon: <Table2 className="h-4 w-4" /> },
+    { key: 'semester_summary', label: 'ប្រចាំឆមាស', icon: <BarChart3 className="h-4 w-4" /> },
+    { key: 'honor_roll_sem', label: 'តារាងកិត្តិយស ប្រឡង និងប្រចាំ', icon: <Crown className="h-4 w-4" /> },
+    { key: 'year_end', label: 'លទ្ធផលប្រចាំឆ្នាំ', icon: <BarChart3 className="h-4 w-4" /> },
+    { key: 'sikkha_karik', label: 'សៀវភៅសិក្ខាគារិក', icon: <GraduationCap className="h-4 w-4" /> },
     { key: 'enrollment', label: 'ស្ថានភាពចូលរៀន', icon: <CalendarCheck className="h-4 w-4" /> },
-    { key: 'year_end', label: 'ដំណាច់ឆ្នាំ', icon: <BarChart3 className="h-4 w-4" /> },
-    { key: 'homeroom_narrative', label: 'របាយការណ៍បន្ទុកថ្នាក់', icon: <FileText className="h-4 w-4" /> },
-    { key: 'honor_roll', label: 'កិត្តិយស & ប័ណ្ណសរសើរ', icon: <Crown className="h-4 w-4" /> },
     { key: 'age_social', label: 'ស្ថិតិអាយុ & សង្គម', icon: <Users className="h-4 w-4" /> },
+    { key: 'homeroom_narrative', label: 'របាយការណ៍បន្ទុកថ្នាក់', icon: <FileText className="h-4 w-4" /> },
   ];
 
   const periodLabel = SCORE_PERIODS.find((p) => p.id === selectedPeriodId)?.label || '';
@@ -415,7 +454,10 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
     [db.priorTranscripts, allClassStudents]
   );
   const homeroomReportCount = useMemo(
-    () => db.homeroomReports.filter((r) => r.classId === activeClass.id).length,
+    () =>
+      db.homeroomReports.filter(
+        (r) => r.classId === activeClass.id && !isInternalHomeroomDocRecord(r)
+      ).length,
     [db.homeroomReports, activeClass.id]
   );
 
@@ -441,8 +483,8 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
     {
       id: 'start_of_year',
       num: '១',
-      title: 'ឯកសារដើមឆ្នាំ',
-      subtitle: 'ទិន្នន័យសិស្ស ស្ថិតិ និងប្រវត្តិសិក្សាមុនចូលឆ្នាំសិក្សាថ្មី',
+      title: 'ដើមឆ្នាំ',
+      subtitle: 'ឯកសាររៀបចំថ្នាក់ និងស្ថិតិសិស្សដើមឆ្នាំសិក្សា',
       badgeCls: 'bg-indigo-600 text-white',
       headerBg: 'bg-indigo-50/70 border-indigo-200/80',
       borderCls: 'border-indigo-200/80 hover:border-indigo-400 hover:bg-indigo-50/30',
@@ -450,25 +492,60 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       iconBoxCls: 'bg-indigo-100 text-indigo-700',
       items: [
         {
+          key: 'student_list',
+          label: 'បញ្ជីរាយនាមសិស្ស',
+          desc: 'បញ្ជីឈ្មោះសិស្សពេញលេញ (អត្តលេខ ភេទ ថ្ងៃកំណើត ទូរស័ព្ទ)',
+          stat: `សិស្ស ${activeStudents.length} នាក់`,
+          icon: <ListOrdered className="h-5 w-5" />,
+        },
+        {
+          key: 'cleaning_roster',
+          label: 'វេនសម្អាត',
+          desc: 'តារាងវេនសម្អាត ចន្ទ–សៅរ៍ (អាចចែកវេនស្វ័យប្រវត្តិ)',
+          stat: 'ចន្ទ – សៅរ៍',
+          icon: <Sparkles className="h-5 w-5" />,
+        },
+        {
+          key: 'class_structure',
+          label: 'រចនាសម្ព័ន្ធ',
+          desc: 'តារាងរចនាសម្ព័ន្ធគ្រប់គ្រងថ្នាក់ (គ្រូ ប្រធាន អនុ ក្រុម)',
+          stat: 'អាចបោះពុម្ព A4',
+          icon: <Network className="h-5 w-5" />,
+        },
+        {
+          key: 'inventory',
+          label: 'បញ្ជីសារពើភ័ណ្ឌ',
+          desc: 'តុ កៅអី ក្ដារខៀន កង្ហារ និងសម្ភារៈក្នុងថ្នាក់ (ល្អ / ខូច)',
+          stat: 'រក្សាទុក Cloud',
+          icon: <Package className="h-5 w-5" />,
+        },
+        {
+          key: 'ssc_committee',
+          label: 'គគស',
+          desc: 'បញ្ជីសមាជិកគណៈកម្មការគ្រប់គ្រងសាលារៀន / គាំទ្រថ្នាក់',
+          stat: 'រក្សាទុក Cloud',
+          icon: <Users className="h-5 w-5" />,
+        },
+        {
+          key: 'teacher_plan',
+          label: 'ផែនការគ្រូ',
+          desc: 'ផែនការការងារគ្រូបន្ទុកថ្នាក់ប្រចាំខែ / ប្រចាំឆ្នាំ',
+          stat: 'រក្សាទុក Cloud',
+          icon: <ClipboardList className="h-5 w-5" />,
+        },
+        {
           key: 'enrollment',
           label: 'ស្ថានភាពចូលរៀន',
-          desc: 'ចំនួនសិស្សចូលរៀន បោះបង់ ផ្ទេរចេញ-ចូល និងអវត្តមានដើមឆ្នាំ',
-          stat: `សិស្ស ${activeStudents.length} នាក់`,
+          desc: 'ចំនួនសិស្សចូលរៀន បោះបង់ ផ្ទេរចេញ-ចូល',
+          stat: `${allClassStudents.length} នាក់សរុប`,
           icon: <CalendarCheck className="h-5 w-5" />,
         },
         {
           key: 'age_social',
           label: 'ស្ថិតិអាយុ & សង្គម',
           desc: 'បែងចែកសិស្សតាមក្រុមអាយុ ភេទ និងស្ថានភាពសង្គម',
-          stat: `${allClassStudents.length} នាក់សរុប`,
+          stat: `${activeStudents.length} នាក់`,
           icon: <Users className="h-5 w-5" />,
-        },
-        {
-          key: 'sikkha_karik',
-          label: 'សៀវភៅសិក្ខាគារិក',
-          desc: 'ប្រវត្តិសិក្សា និងលទ្ធផលឆ្នាំសិក្សាកន្លងមករបស់សិស្ស',
-          stat: `ប្រវត្តិ ${priorTranscriptCount} កំណត់ត្រា`,
-          icon: <GraduationCap className="h-5 w-5" />,
         },
       ],
     },
@@ -476,7 +553,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       id: 'monthly',
       num: '២',
       title: 'លទ្ធផលប្រចាំខែ',
-      subtitle: 'វត្តមាន សៀវភៅតាមដាន និងតារាងកិត្តិយសប្រចាំខែ',
+      subtitle: 'លទ្ធផលសិក្សា ពិន្ទុ តារាងកិត្តិយស សៀវភៅតាមដាន និងវត្តមាន',
       badgeCls: 'bg-emerald-600 text-white',
       headerBg: 'bg-emerald-50/70 border-emerald-200/80',
       borderCls: 'border-emerald-200/80 hover:border-emerald-400 hover:bg-emerald-50/30',
@@ -484,11 +561,25 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       iconBoxCls: 'bg-emerald-100 text-emerald-700',
       items: [
         {
-          key: 'attendance_report',
-          label: 'របាយការណ៍វត្តមាន',
-          desc: 'ស្រង់វត្តមានប្រចាំថ្ងៃ សប្ដាហ៍ និងខែ ទាំងបញ្ជី និងប្លង់តុ',
-          stat: `វត្តមាន ${attSummary.overallAttendanceRate}%`,
-          icon: <CalendarCheck className="h-5 w-5" />,
+          key: 'monthly_result',
+          label: 'លទ្ធផល',
+          desc: 'តារាងលទ្ធផល និងចំណាត់ថ្នាក់ប្រចាំខែ (ជាប់ / ធ្លាក់)',
+          stat: periodLabel || 'តាមខែ',
+          icon: <BarChart3 className="h-5 w-5" />,
+        },
+        {
+          key: 'monthly_breakdown',
+          label: 'លទ្ធផលរាយពិន្ទុ',
+          desc: 'តារាងពិន្ទុលម្អិតគ្រប់មុខវិជ្ជាប្រចាំខែ',
+          stat: periodLabel || 'តាមខែ',
+          icon: <Table2 className="h-5 w-5" />,
+        },
+        {
+          key: 'honor_roll',
+          label: 'តារាងកិត្តិយស',
+          desc: 'តារាងកិត្តិយស និងប័ណ្ណសរសើរ (ទាញជារូបភាព ឬ Print)',
+          stat: 'Poster & ប័ណ្ណ',
+          icon: <Crown className="h-5 w-5" />,
         },
         {
           key: 'tracking_book',
@@ -498,11 +589,11 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           icon: <BookOpen className="h-5 w-5" />,
         },
         {
-          key: 'honor_roll',
-          label: 'កិត្តិយស & ប័ណ្ណសរសើរ',
-          desc: 'តារាងកិត្តិយស និងប័ណ្ណសរសើរ (ទាញជារូបភាព ឬ Print)',
-          stat: 'Poster & ប័ណ្ណ',
-          icon: <Crown className="h-5 w-5" />,
+          key: 'attendance_report',
+          label: 'បញ្ជីស្រង់វត្តមាន',
+          desc: 'ស្រង់វត្តមានប្រចាំថ្ងៃ សប្ដាហ៍ និងខែ ទាំងបញ្ជី និងប្លង់តុ',
+          stat: `វត្តមាន ${attSummary.overallAttendanceRate}%`,
+          icon: <CalendarCheck className="h-5 w-5" />,
         },
       ],
     },
@@ -510,7 +601,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       id: 'semester_annual',
       num: '៣',
       title: 'ឆមាស និងប្រចាំឆ្នាំ',
-      subtitle: 'សរុបលទ្ធផលឆមាសទី១ ឆមាសទី២ និងដំណាច់ឆ្នាំសិក្សា',
+      subtitle: 'ប្រឡងឆមាស ប្រចាំឆមាស តារាងកិត្តិយស ដំណាច់ឆ្នាំ និងសិក្ខាគារិក',
       badgeCls: 'bg-amber-600 text-white',
       headerBg: 'bg-amber-50/70 border-amber-200/80',
       borderCls: 'border-amber-200/80 hover:border-amber-400 hover:bg-amber-50/30',
@@ -518,11 +609,46 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       iconBoxCls: 'bg-amber-100 text-amber-700',
       items: [
         {
+          key: 'semester_exam',
+          label: 'ប្រឡងឆមាស',
+          desc: 'លទ្ធផលប្រឡងឆមាសទី ១ និងឆមាសទី ២ (ចំណាត់ថ្នាក់)',
+          stat: 'ឆមាស ១ & ២',
+          icon: <Award className="h-5 w-5" />,
+        },
+        {
+          key: 'semester_breakdown',
+          label: 'លទ្ធផលរាយពិន្ទុ',
+          desc: 'តារាងពិន្ទុលម្អិតគ្រប់មុខវិជ្ជាប្រឡងឆមាស',
+          stat: 'ឆមាស ១ & ២',
+          icon: <Table2 className="h-5 w-5" />,
+        },
+        {
+          key: 'semester_summary',
+          label: 'ប្រចាំឆមាស',
+          desc: 'សរុបមធ្យមខែ + ប្រឡងឆមាស = លទ្ធផលប្រចាំឆមាស',
+          stat: 'ឆមាស ១ & ២',
+          icon: <BarChart3 className="h-5 w-5" />,
+        },
+        {
+          key: 'honor_roll_sem',
+          label: 'តារាងកិត្តិយស ប្រឡង និងប្រចាំ',
+          desc: 'បើកទំព័រតារាងកិត្តិយស & ប័ណ្ណសរសើរ សម្រាប់ឆមាស/ប្រចាំឆ្នាំ',
+          stat: 'ទំព័ររួមជាមួយខែ',
+          icon: <Crown className="h-5 w-5" />,
+        },
+        {
           key: 'year_end',
-          label: 'របាយការណ៍ដំណាច់ឆ្នាំ',
+          label: 'លទ្ធផលប្រចាំឆ្នាំ',
           desc: 'សរុបលទ្ធផលឆមាសទី១, ទី២ និងប្រចាំឆ្នាំ ព្រមទាំង Export Excel',
           stat: `${classScoreSheetCount} តារាងពិន្ទុ`,
           icon: <BarChart3 className="h-5 w-5" />,
+        },
+        {
+          key: 'sikkha_karik',
+          label: 'សៀវភៅសិក្ខាគារិក',
+          desc: 'ប្រវត្តិសិក្សា និងលទ្ធផលឆ្នាំសិក្សាកន្លងមករបស់សិស្ស',
+          stat: `ប្រវត្តិ ${priorTranscriptCount} កំណត់ត្រា`,
+          icon: <GraduationCap className="h-5 w-5" />,
         },
         {
           key: 'homeroom_narrative',
@@ -540,6 +666,25 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   const activeReportMeta = reportItems.find((i) => i.key === activeReport);
 
   const openReportCard = (key: ReportSectionKey) => {
+    if (key === 'honor_roll_sem') {
+      if (
+        honorSource !== 'sem1' &&
+        honorSource !== 'sem2' &&
+        honorSource !== 'sem1_exam' &&
+        honorSource !== 'sem2_exam' &&
+        honorSource !== 'annual'
+      ) {
+        setHonorSource('sem1');
+      }
+      setActiveReport('honor_roll_sem');
+      setViewMode('report');
+      return;
+    }
+    if (key === 'honor_roll') {
+      if (honorSource === 'sem1' || honorSource === 'sem2' || honorSource === 'annual') {
+        setHonorSource(selectedPeriodId);
+      }
+    }
     setActiveReport(key);
     setViewMode('report');
   };
@@ -750,7 +895,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                 <button
                   key={item.key}
                   type="button"
-                  onClick={() => setActiveReport(item.key)}
+                  onClick={() => openReportCard(item.key)}
                   className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 transition ${
                     activeReport === item.key
                       ? activeGroup.activePillCls
@@ -765,6 +910,45 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           </div>
         </>
       )}
+
+      {/* ==================== START-OF-YEAR HOMEROOM DOCS ==================== */}
+      {viewMode === 'report' &&
+        (activeReport === 'student_list' ||
+          activeReport === 'cleaning_roster' ||
+          activeReport === 'class_structure' ||
+          activeReport === 'inventory' ||
+          activeReport === 'ssc_committee' ||
+          activeReport === 'teacher_plan') && (
+          <HomeroomDocsView
+            docKey={activeReport as HomeroomDocKey}
+            db={db}
+            activeClass={activeClass}
+            activeStudents={activeStudents}
+            isReadOnlyViewer={isReadOnlyViewer}
+            onSaveHomeroomReport={onSaveHomeroomReport}
+            onNotify={(msg) => {
+              setCopiedMsg(msg);
+              setTimeout(() => setCopiedMsg(''), 2500);
+            }}
+          />
+        )}
+
+      {/* ==================== MONTHLY & SEMESTER SCORE REPORT SHEETS ==================== */}
+      {viewMode === 'report' &&
+        (activeReport === 'monthly_result' ||
+          activeReport === 'monthly_breakdown' ||
+          activeReport === 'semester_exam' ||
+          activeReport === 'semester_breakdown' ||
+          activeReport === 'semester_summary') && (
+          <ScoreReportSheets
+            mode={activeReport as ScoreReportSheetMode}
+            db={db}
+            activeClass={activeClass}
+            activeStudents={activeStudents}
+            selectedPeriodId={selectedPeriodId}
+            onChangePeriodId={setSelectedPeriodId}
+          />
+        )}
 
       {/* ==================== 0. របាយការណ៍វត្តមាន (DAILY / WEEKLY / MONTHLY) ==================== */}
       {viewMode === 'report' && activeReport === 'attendance_report' && (
@@ -1901,7 +2085,8 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       )}
 
       {/* ==================== 6. តារាងកិត្តិយស & ប័ណ្ណសរសើរសិស្សពូកែ ==================== */}
-      {viewMode === 'report' && activeReport === 'honor_roll' && (
+      {viewMode === 'report' &&
+        (activeReport === 'honor_roll' || activeReport === 'honor_roll_sem') && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs no-print">
             <div className="flex flex-wrap items-center gap-2">

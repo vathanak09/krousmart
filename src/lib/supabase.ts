@@ -5,7 +5,7 @@ const supabasePublishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || 
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabasePublishableKey);
 
-const SUPABASE_FETCH_TIMEOUT_MS = 20_000;
+const SUPABASE_FETCH_TIMEOUT_MS = 12_000;
 
 /** Wraps fetch with a hard timeout so a stalled network packet never locks the UI on "Saving..." forever. */
 function fetchWithSupabaseTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {

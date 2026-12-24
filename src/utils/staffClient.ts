@@ -214,7 +214,7 @@ export function syncStaffBaselineRefs(session: StaffAuthSession, db: AppDatabase
   };
 }
 
-const STAFF_FETCH_TIMEOUT_MS = 20_000;
+const STAFF_FETCH_TIMEOUT_MS = 12_000;
 
 async function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const controller = new AbortController();

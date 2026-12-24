@@ -244,14 +244,21 @@ function isTransientSupabaseError(error: { code?: string; message?: string; stat
   if (!error) return false;
   const msg = String(error.message || '').toLowerCase();
   const code = String(error.code || '');
+  // Never retry hard aborts or Postgres statement_timeout (57014): retrying multiplies 12s waits into 36s+ stalls.
+  if (
+    code === '57014' ||
+    msg.includes('signal is aborted') ||
+    msg.includes('aborterror') ||
+    msg.includes('statement timeout')
+  ) {
+    return false;
+  }
   return (
     (typeof error.status === 'number' && (error.status >= 500 || error.status === 429)) ||
-    code === '57014' ||
     code === '40P01' ||
     code === '40001' ||
     msg.includes('fetch') ||
     msg.includes('network') ||
-    msg.includes('timeout') ||
     msg.includes('gateway') ||
     msg.includes('502') ||
     msg.includes('503') ||
@@ -265,7 +272,7 @@ async function sleepMs(ms: number): Promise<void> {
 
 async function runWithTransientRetry<T extends { error: { message: string; code?: string } | null }>(
   fn: () => PromiseLike<T>,
-  attempts = 3
+  attempts = 2
 ): Promise<T> {
   let lastRes: T | null = null;
   for (let attempt = 0; attempt < attempts; attempt++) {
@@ -274,7 +281,7 @@ async function runWithTransientRetry<T extends { error: { message: string; code?
       return res;
     }
     lastRes = res;
-    await sleepMs(attempt === 0 ? 300 : 800);
+    await sleepMs(attempt === 0 ? 250 : 600);
   }
   return lastRes!;
 }
@@ -359,10 +366,15 @@ async function fetchYearRows(
       const res = await runWithTransientRetry(() => {
         let q = supabase!.from(table).select('*').eq('teacher_id', userId);
         if (filterByYear) q = q.eq('academic_year_id', yearId);
-        if (filterSince && sinceUpdatedAt) q = q.gte('updated_at', sinceUpdatedAt);
-        if (orderCol) q = q.order(orderCol, { ascending });
-        // Ensure deterministic pagination when ordering column has ties
-        if (orderCol !== 'id') q = q.order('id', { ascending: true });
+        if (filterSince && sinceUpdatedAt) {
+          q = q.gte('updated_at', sinceUpdatedAt);
+          // Skip heavy non-indexed orderCol sorts during delta fetches; mergeById handles ordering locally.
+          q = q.order('id', { ascending: true });
+        } else {
+          if (orderCol) q = q.order(orderCol, { ascending });
+          // Ensure deterministic pagination when ordering column has ties
+          if (orderCol !== 'id') q = q.order('id', { ascending: true });
+        }
         return q.range(from, to);
       });
       if (res.error) {
@@ -2231,10 +2243,11 @@ export async function fetchCloudDeltaUpdate(
     baseDb.activeAcademicYearId || baseDb.settings.academicYear
   );
   const loadedBefore = new Set<string>([...CORE_LOADED_TABLES, ...knownLoadedTables]);
-  const targetOptional = new Set<string>([
-    ...knownLoadedTables.filter((t) => (OPTIONAL_YEAR_TABLES as readonly string[]).includes(t)),
-    ...requiredTables.filter((t) => (OPTIONAL_YEAR_TABLES as readonly string[]).includes(t)),
-  ]);
+  // Only delta-refresh optional tables needed by the active tab so reloads never fire 18 concurrent queries
+  // (or full-scan un-indexed tables like behavior_logs/class_daily_logs). Unvisited tabs lazy-load on open.
+  const targetOptional = new Set<string>(
+    requiredTables.filter((t) => (OPTIONAL_YEAR_TABLES as readonly string[]).includes(t))
+  );
   const emptyRes = { data: [] as Record<string, unknown>[], error: null };
 
   const shouldDelta = (tbl: string) => targetOptional.has(tbl) && loadedBefore.has(tbl);
@@ -2450,7 +2463,7 @@ export async function fetchCloudDeltaUpdate(
     homeroomReports,
   };
 
-  const nextLoaded = Array.from(new Set([...loadedBefore, ...targetOptional]));
+  const nextLoaded = Array.from(new Set([...CORE_LOADED_TABLES, ...targetOptional]));
   recordSyncedState(userId, yearId, merged, {
     loadedTables: nextLoaded,
     cloudUpdatedAt: String(prof?.updated_at || sinceUpdatedAt),

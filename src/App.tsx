@@ -946,6 +946,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
 
     (async () => {
+      const tBootStart = performance.now();
+      let headerMs = 0;
+      let bootMode = 'full';
       setCloudPulling(true);
       try {
         const neededTablesForCurrentTab = TAB_REQUIRED_TABLES[activeTabRef.current] || [];
@@ -1015,17 +1018,19 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         const canUseDeltaSync = Boolean(
           canUseCacheMeta &&
             cacheMeta &&
-            Date.now() - cacheMeta.verifiedAt < 6 * 60 * 60 * 1000 &&
+            Date.now() - cacheMeta.verifiedAt < CLOUD_CACHE_TTL_MS &&
             (!isStaffMode ||
               staffSession?.role === 'teacher' ||
               staffSession?.role === 'class_leader')
         );
         let checkedHeader: { updatedAt: string; activeAcademicYearId: string } | null = null;
         if (canUseCacheMeta && cacheMeta && localParsed) {
+          const tHeader = performance.now();
           checkedHeader =
             isStaffMode && staffSession
               ? await fetchStaffCloudHeader()
               : await fetchCloudSyncHeader(cloudKey);
+          headerMs = Math.round(performance.now() - tHeader);
           if (!active) return;
           const headerYear =
             checkedHeader?.activeAcademicYearId || localParsed.activeAcademicYearId;
@@ -1085,35 +1090,47 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           }
         }
 
-        // Cloud version changed (within 6h): run fast Delta Sync (only changed rows) instead of re-downloading all tables
-        const cloudDb =
+        // Cloud version changed: run fast Delta Sync (only changed rows for active tab) instead of re-downloading all tables
+        const useDeltaNow = Boolean(
           canUseDeltaSync &&
-          cacheMeta &&
-          localParsed &&
-          (!checkedHeader?.activeAcademicYearId ||
-            checkedHeader.activeAcademicYearId === localParsed.activeAcademicYearId)
-            ? isStaffMode && staffSession
-              ? await fetchStaffDatabase(staffSession, undefined, {
-                  tables: neededTablesForCurrentTab,
-                  fallbackBaseDb: localParsed,
-                  sinceUpdatedAt: cacheMeta.cloudUpdatedAt,
-                })
-              : await fetchCloudDeltaUpdate(
-                  cloudKey,
-                  localParsed,
-                  cacheMeta.cloudUpdatedAt,
-                  neededTablesForCurrentTab,
-                  cacheMeta.loadedTables
-                )
-            : isStaffMode && staffSession
+            cacheMeta &&
+            localParsed &&
+            (!checkedHeader?.activeAcademicYearId ||
+              checkedHeader.activeAcademicYearId === localParsed.activeAcademicYearId)
+        );
+        bootMode = useDeltaNow ? 'delta' : 'full';
+        const tData = performance.now();
+        const cloudDb = useDeltaNow && cacheMeta && localParsed
+          ? isStaffMode && staffSession
             ? await fetchStaffDatabase(staffSession, undefined, {
                 tables: neededTablesForCurrentTab,
                 fallbackBaseDb: localParsed,
+                sinceUpdatedAt: cacheMeta.cloudUpdatedAt,
               })
-            : await fetchCloudDatabase(cloudKey, undefined, {
-                tables: neededTablesForCurrentTab,
-                fallbackBaseDb: localParsed,
-              });
+            : await fetchCloudDeltaUpdate(
+                cloudKey,
+                localParsed,
+                cacheMeta.cloudUpdatedAt,
+                neededTablesForCurrentTab,
+                cacheMeta.loadedTables
+              )
+          : isStaffMode && staffSession
+          ? await fetchStaffDatabase(staffSession, undefined, {
+              tables: neededTablesForCurrentTab,
+              fallbackBaseDb: localParsed,
+            })
+          : await fetchCloudDatabase(cloudKey, undefined, {
+              tables: neededTablesForCurrentTab,
+              fallbackBaseDb: localParsed,
+            });
+        const totalMs = Math.round(performance.now() - tBootStart);
+        if (totalMs > 1500) {
+          console.warn(
+            `[sync] Slow startup pull (${totalMs}ms, mode=${bootMode}, header=${headerMs}ms, data=${Math.round(
+              performance.now() - tData
+            )}ms, tab=${activeTabRef.current})`
+          );
+        }
         if (!active) return;
 
         if (cloudDb) {

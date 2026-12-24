@@ -411,6 +411,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     }
   }, [navLayout]);
   const [initialReportKey, setInitialReportKey] = useState<ReportSectionKey>('tracking_book');
+  const [reportEntryMode, setReportEntryMode] = useState<'hub' | 'report'>('hub');
+  const [reportNavSeq, setReportNavSeq] = useState(0);
   const [timetableRequest, setTimetableRequest] = useState<TimetableViewRequest | null>(null);
   const [settingsSubTabRequest, setSettingsSubTabRequest] = useState<SettingsSubTabRequest | null>(
     null
@@ -428,6 +430,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const navigateToTab = useCallback(
     (tab: ActiveTab) => {
+      if (tab === 'reports') {
+        setReportEntryMode('hub');
+        setReportNavSeq((n) => n + 1);
+      }
       setActiveTab(tab);
       onNavigatePath(getPathForTab(tab));
     },
@@ -1930,7 +1936,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleOpenReport = (key: string) => {
     setInitialReportKey(key as ReportSectionKey);
-    navigateToTab('reports');
+    setReportEntryMode('report');
+    setReportNavSeq((n) => n + 1);
+    setActiveTab('reports');
+    onNavigatePath(getPathForTab('reports'));
   };
 
   // ==================== DATA MUTATION HANDLERS ====================
@@ -4048,11 +4057,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   onFallback={() => navigateToTab('dashboard')}
                 >
                   <ReportsHubView
-                    key={`${activeClass.id}_${initialReportKey}`}
+                    key={`${activeClass.id}_${reportEntryMode}_${initialReportKey}_${reportNavSeq}`}
                     db={db}
                     activeClass={activeClass}
                     session={session}
                     initialReport={initialReportKey}
+                    initialView={reportEntryMode}
                     selectedPeriodId={selectedPeriodId}
                     onChangePeriodId={handleChangePeriodId}
                     honorSource={honorSource}

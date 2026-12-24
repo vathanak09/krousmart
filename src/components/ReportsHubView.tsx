@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
 import {
+  ArrowLeft,
   Award,
   BarChart3,
   BookOpen,
   CalendarCheck,
   CheckCircle2,
+  ChevronRight,
   Copy,
   Crown,
   Download,
@@ -79,6 +81,7 @@ interface ReportsHubViewProps {
   activeClass: Classroom;
   session?: ActiveSession;
   initialReport?: ReportSectionKey;
+  initialView?: 'hub' | 'report';
   selectedPeriodId?: string;
   onChangePeriodId?: (periodId: string) => void;
   honorSource?: string;
@@ -97,6 +100,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   activeClass,
   session,
   initialReport = 'tracking_book',
+  initialView = 'hub',
   selectedPeriodId: controlledPeriodId,
   onChangePeriodId,
   honorSource: controlledHonorSource,
@@ -110,6 +114,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   onSaveHomeroomReport,
 }) => {
   const [activeReport, setActiveReport] = useState<ReportSectionKey>(initialReport);
+  const [viewMode, setViewMode] = useState<'hub' | 'report'>(initialView);
   const [localPeriodId, setLocalPeriodId] = useState<string>('m_oct');
   const selectedPeriodId = controlledPeriodId || localPeriodId;
   const setSelectedPeriodId = (id: string) => {
@@ -401,6 +406,143 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   ];
 
   const periodLabel = SCORE_PERIODS.find((p) => p.id === selectedPeriodId)?.label || '';
+  const classScoreSheetCount = useMemo(
+    () => db.scoreSheets.filter((s) => s.classId === activeClass.id).length,
+    [db.scoreSheets, activeClass.id]
+  );
+  const priorTranscriptCount = useMemo(
+    () => db.priorTranscripts.filter((p) => allClassStudents.some((s) => s.id === p.studentId)).length,
+    [db.priorTranscripts, allClassStudents]
+  );
+  const homeroomReportCount = useMemo(
+    () => db.homeroomReports.filter((r) => r.classId === activeClass.id).length,
+    [db.homeroomReports, activeClass.id]
+  );
+
+  type ReportGroupId = 'start_of_year' | 'monthly' | 'semester_annual';
+  const reportGroups: Array<{
+    id: ReportGroupId;
+    num: string;
+    title: string;
+    subtitle: string;
+    badgeCls: string;
+    headerBg: string;
+    borderCls: string;
+    activePillCls: string;
+    iconBoxCls: string;
+    items: Array<{
+      key: ReportSectionKey;
+      label: string;
+      desc: string;
+      stat: string;
+      icon: React.ReactNode;
+    }>;
+  }> = [
+    {
+      id: 'start_of_year',
+      num: '១',
+      title: 'ឯកសារដើមឆ្នាំ',
+      subtitle: 'ទិន្នន័យសិស្ស ស្ថិតិ និងប្រវត្តិសិក្សាមុនចូលឆ្នាំសិក្សាថ្មី',
+      badgeCls: 'bg-indigo-600 text-white',
+      headerBg: 'bg-indigo-50/70 border-indigo-200/80',
+      borderCls: 'border-indigo-200/80 hover:border-indigo-400 hover:bg-indigo-50/30',
+      activePillCls: 'bg-indigo-600 text-white shadow-xs',
+      iconBoxCls: 'bg-indigo-100 text-indigo-700',
+      items: [
+        {
+          key: 'enrollment',
+          label: 'ស្ថានភាពចូលរៀន',
+          desc: 'ចំនួនសិស្សចូលរៀន បោះបង់ ផ្ទេរចេញ-ចូល និងអវត្តមានដើមឆ្នាំ',
+          stat: `សិស្ស ${activeStudents.length} នាក់`,
+          icon: <CalendarCheck className="h-5 w-5" />,
+        },
+        {
+          key: 'age_social',
+          label: 'ស្ថិតិអាយុ & សង្គម',
+          desc: 'បែងចែកសិស្សតាមក្រុមអាយុ ភេទ និងស្ថានភាពសង្គម',
+          stat: `${allClassStudents.length} នាក់សរុប`,
+          icon: <Users className="h-5 w-5" />,
+        },
+        {
+          key: 'sikkha_karik',
+          label: 'សៀវភៅសិក្ខាគារិក',
+          desc: 'ប្រវត្តិសិក្សា និងលទ្ធផលឆ្នាំសិក្សាកន្លងមករបស់សិស្ស',
+          stat: `ប្រវត្តិ ${priorTranscriptCount} កំណត់ត្រា`,
+          icon: <GraduationCap className="h-5 w-5" />,
+        },
+      ],
+    },
+    {
+      id: 'monthly',
+      num: '២',
+      title: 'លទ្ធផលប្រចាំខែ',
+      subtitle: 'វត្តមាន សៀវភៅតាមដាន និងតារាងកិត្តិយសប្រចាំខែ',
+      badgeCls: 'bg-emerald-600 text-white',
+      headerBg: 'bg-emerald-50/70 border-emerald-200/80',
+      borderCls: 'border-emerald-200/80 hover:border-emerald-400 hover:bg-emerald-50/30',
+      activePillCls: 'bg-emerald-600 text-white shadow-xs',
+      iconBoxCls: 'bg-emerald-100 text-emerald-700',
+      items: [
+        {
+          key: 'attendance_report',
+          label: 'របាយការណ៍វត្តមាន',
+          desc: 'ស្រង់វត្តមានប្រចាំថ្ងៃ សប្ដាហ៍ និងខែ ទាំងបញ្ជី និងប្លង់តុ',
+          stat: `វត្តមាន ${attSummary.overallAttendanceRate}%`,
+          icon: <CalendarCheck className="h-5 w-5" />,
+        },
+        {
+          key: 'tracking_book',
+          label: 'សៀវភៅតាមដាន',
+          desc: 'លទ្ធផលពិន្ទុប្រចាំខែ ចំណាត់ថ្នាក់ និងមតិយោបល់តាមសិស្ស',
+          stat: periodLabel || 'តាមខែ',
+          icon: <BookOpen className="h-5 w-5" />,
+        },
+        {
+          key: 'honor_roll',
+          label: 'កិត្តិយស & ប័ណ្ណសរសើរ',
+          desc: 'តារាងកិត្តិយស និងប័ណ្ណសរសើរ (ទាញជារូបភាព ឬ Print)',
+          stat: 'Poster & ប័ណ្ណ',
+          icon: <Crown className="h-5 w-5" />,
+        },
+      ],
+    },
+    {
+      id: 'semester_annual',
+      num: '៣',
+      title: 'ឆមាស និងប្រចាំឆ្នាំ',
+      subtitle: 'សរុបលទ្ធផលឆមាសទី១ ឆមាសទី២ និងដំណាច់ឆ្នាំសិក្សា',
+      badgeCls: 'bg-amber-600 text-white',
+      headerBg: 'bg-amber-50/70 border-amber-200/80',
+      borderCls: 'border-amber-200/80 hover:border-amber-400 hover:bg-amber-50/30',
+      activePillCls: 'bg-amber-600 text-white shadow-xs',
+      iconBoxCls: 'bg-amber-100 text-amber-700',
+      items: [
+        {
+          key: 'year_end',
+          label: 'របាយការណ៍ដំណាច់ឆ្នាំ',
+          desc: 'សរុបលទ្ធផលឆមាសទី១, ទី២ និងប្រចាំឆ្នាំ ព្រមទាំង Export Excel',
+          stat: `${classScoreSheetCount} តារាងពិន្ទុ`,
+          icon: <BarChart3 className="h-5 w-5" />,
+        },
+        {
+          key: 'homeroom_narrative',
+          label: 'របាយការណ៍បន្ទុកថ្នាក់',
+          desc: 'របាយការណ៍សង្ខេបការងារគ្រូបន្ទុកថ្នាក់ប្រចាំឆមាស/ឆ្នាំ',
+          stat: `${homeroomReportCount} របាយការណ៍`,
+          icon: <FileText className="h-5 w-5" />,
+        },
+      ],
+    },
+  ];
+
+  const activeGroup =
+    reportGroups.find((g) => g.items.some((i) => i.key === activeReport)) || reportGroups[1];
+  const activeReportMeta = reportItems.find((i) => i.key === activeReport);
+
+  const openReportCard = (key: ReportSectionKey) => {
+    setActiveReport(key);
+    setViewMode('report');
+  };
 
   const isGuest = session?.role === 'guest';
   const isReadOnlyViewer =
@@ -495,26 +637,137 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
         </div>
       )}
 
-      {/* Horizontal Mobile-Friendly Report Selector Pills */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 no-print">
-        {reportItems.map((item) => (
-          <button
-            key={item.key}
-            onClick={() => setActiveReport(item.key)}
-            className={`inline-flex items-center gap-1.5 rounded-2xl px-3.5 py-2.5 text-xs font-bold whitespace-nowrap transition ${
-              activeReport === item.key
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            {item.icon}
-            <span>{item.label}</span>
-          </button>
-        ))}
-      </div>
+      {/* ==================== 3-GROUP CARD HUB OR ACTIVE REPORT HEADER ==================== */}
+      {viewMode === 'hub' ? (
+        <div className="space-y-4 no-print">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                មជ្ឈមណ្ឌលរបាយការណ៍ — {activeClass.name}
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                ជ្រើសរើសប្រភេទឯកសារ ឬរបាយការណ៍តាមក្រុមទាំង ៣ ខាងក្រោម
+              </p>
+            </div>
+            <span className="rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-extrabold text-indigo-800 shrink-0">
+              {db.settings.academicYear} • សិស្ស {activeStudents.length} នាក់
+            </span>
+          </div>
+
+          {reportGroups.map((group) => (
+            <section
+              key={group.id}
+              className="rounded-3xl border border-slate-200 bg-white overflow-hidden shadow-xs"
+            >
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 ${group.headerBg}`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className={`flex h-7 w-7 items-center justify-center rounded-xl text-xs font-extrabold shrink-0 ${group.badgeCls}`}
+                  >
+                    {group.num}
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-slate-900 truncate">
+                      {group.title}
+                    </h3>
+                    <p className="text-[11px] text-slate-600 truncate">
+                      {group.subtitle}
+                    </p>
+                  </div>
+                </div>
+                <span className="rounded-full bg-white/90 border border-slate-200/80 px-2.5 py-0.5 text-[10.5px] font-bold text-slate-700 shrink-0">
+                  {group.items.length} របាយការណ៍
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-3.5 sm:p-4">
+                {group.items.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => openReportCard(item.key)}
+                    className={`group flex flex-col justify-between gap-3 rounded-2xl border bg-white p-4 text-left transition active:scale-[0.99] min-w-0 ${group.borderCls}`}
+                  >
+                    <div className="flex items-start justify-between gap-2.5 min-w-0">
+                      <div
+                        className={`flex h-10 w-10 items-center justify-center rounded-2xl shrink-0 ${group.iconBoxCls}`}
+                      >
+                        {item.icon}
+                      </div>
+                      <ChevronRight className="h-4 w-4 text-slate-300 group-hover:text-slate-600 group-hover:translate-x-0.5 transition shrink-0 mt-1" />
+                    </div>
+
+                    <div className="space-y-1 min-w-0">
+                      <h4 className="text-sm font-extrabold text-slate-900 leading-snug">
+                        {item.label}
+                      </h4>
+                      <p className="text-[11.5px] text-slate-500 leading-relaxed">
+                        {item.desc}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                      <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-[10.5px] font-bold text-slate-700 truncate">
+                        {item.stat}
+                      </span>
+                      <span className="text-[11px] font-extrabold text-indigo-600 group-hover:text-indigo-800 shrink-0">
+                        បើកមើល →
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
+      ) : (
+        <>
+          {/* Compact Active Report Bar: Back to 3-Group Hub + Quick Group Switcher */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-2.5 sm:px-3.5 sm:py-2.5 shadow-xs no-print">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setViewMode('hub')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-extrabold text-slate-700 hover:bg-slate-100 active:scale-[0.98] transition shrink-0"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>កាតរបាយការណ៍</span>
+              </button>
+              <span
+                className={`hidden sm:inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-extrabold shrink-0 ${activeGroup.badgeCls}`}
+              >
+                {activeGroup.num}. {activeGroup.title}
+              </span>
+              <span className="text-xs font-extrabold text-slate-900 truncate min-w-0 sm:hidden">
+                {activeReportMeta?.label}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
+              {activeGroup.items.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setActiveReport(item.key)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 transition ${
+                    activeReport === item.key
+                      ? activeGroup.activePillCls
+                      : 'bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span className="[&>svg]:h-3.5 [&>svg]:w-3.5 shrink-0">{item.icon}</span>
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
 
       {/* ==================== 0. របាយការណ៍វត្តមាន (DAILY / WEEKLY / MONTHLY) ==================== */}
-      {activeReport === 'attendance_report' && (
+      {viewMode === 'report' && activeReport === 'attendance_report' && (
         <AttendanceReportPanel
           db={db}
           activeClass={activeClass}
@@ -526,7 +779,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       )}
 
       {/* ==================== 1. សៀវភៅតាមដានការសិក្សា (STUDENT TRACKING BOOK) ==================== */}
-      {activeReport === 'tracking_book' && (
+      {viewMode === 'report' && activeReport === 'tracking_book' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs no-print">
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
@@ -766,12 +1019,12 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       )}
 
       {/* ==================== 2. សៀវភៅសិក្ខាគារិក (CUMULATIVE ACADEMIC RECORD) ==================== */}
-      {activeReport === 'sikkha_karik' && !resolvedSingleStudent && (
+      {viewMode === 'report' && activeReport === 'sikkha_karik' && !resolvedSingleStudent && (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
           មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} សម្រាប់បង្ហាញសៀវភៅសិក្ខាគារិកទេ។
         </div>
       )}
-      {activeReport === 'sikkha_karik' && resolvedSingleStudent && (
+      {viewMode === 'report' && activeReport === 'sikkha_karik' && resolvedSingleStudent && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs no-print">
             <AppSelect
@@ -1105,7 +1358,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       )}
 
       {/* ==================== 3. ស្ថានភាពចូលរៀន និងវត្តមានប្រចាំខែ ==================== */}
-      {activeReport === 'enrollment' && (
+      {viewMode === 'report' && activeReport === 'enrollment' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs no-print">
             <div className="flex items-center gap-2">
@@ -1283,7 +1536,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       )}
 
       {/* ==================== 4. របាយការណ៍ដំណាច់ឆ្នាំសិក្សា ==================== */}
-      {activeReport === 'year_end' && (
+      {viewMode === 'report' && activeReport === 'year_end' && (
         <div className="space-y-3">
           <div className="flex justify-end gap-2 no-print">
             <button
@@ -1471,7 +1724,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       )}
 
       {/* ==================== 5. របាយការណ៍ការងារគ្រូទទួលបន្ទុកថ្នាក់ ==================== */}
-      {activeReport === 'homeroom_narrative' && (
+      {viewMode === 'report' && activeReport === 'homeroom_narrative' && (
         <div className="space-y-4">
           {isReadOnlyViewer ? (
             <div className="flex justify-end no-print">
@@ -1648,7 +1901,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       )}
 
       {/* ==================== 6. តារាងកិត្តិយស & ប័ណ្ណសរសើរសិស្សពូកែ ==================== */}
-      {activeReport === 'honor_roll' && (
+      {viewMode === 'report' && activeReport === 'honor_roll' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs no-print">
             <div className="flex flex-wrap items-center gap-2">
@@ -1881,7 +2134,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       )}
 
       {/* ==================== 7. ស្ថិតិសិស្សតាមអាយុ និងស្ថានភាពសង្គម ==================== */}
-      {activeReport === 'age_social' && (
+      {viewMode === 'report' && activeReport === 'age_social' && (
         <div className="space-y-3">
           {isGuest && (
             <div className="rounded-2xl border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-[11px] font-semibold text-amber-900 no-print">

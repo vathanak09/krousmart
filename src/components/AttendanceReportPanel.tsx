@@ -23,6 +23,8 @@ interface AttendanceReportPanelProps {
   activeClass: Classroom;
   records?: AttendanceRecord[];
   isReadOnlyViewer?: boolean;
+  selectedMonth?: string;
+  onChangeMonth?: (month: string) => void;
   onOpenSeatingChart?: () => void;
 }
 
@@ -93,13 +95,20 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
   db,
   activeClass,
   records,
+  selectedMonth: controlledMonth,
+  onChangeMonth,
   onOpenSeatingChart,
 }) => {
   const todayIso = getLocalTodayIso();
   const [mode, setMode] = useState<ReportMode>('daily');
   const [dailyLayout, setDailyLayout] = useState<'list' | 'seating'>('list');
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
-  const [selectedMonth, setSelectedMonth] = useState<string>(todayIso.slice(0, 7));
+  const [localMonth, setLocalMonth] = useState<string>(todayIso.slice(0, 7));
+  const selectedMonth = controlledMonth || localMonth;
+  const setSelectedMonth = (month: string) => {
+    setLocalMonth(month);
+    onChangeMonth?.(month);
+  };
   const doubleSessionWeekdays = useMemo(
     () => normalizeDoubleSessionWeekdays(db.settings.editLocks?.doubleSessionWeekdays),
     [db.settings.editLocks?.doubleSessionWeekdays]

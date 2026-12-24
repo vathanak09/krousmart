@@ -61,6 +61,8 @@ interface AttendanceViewProps {
   session: ActiveSession;
   editLocked?: boolean;
   initialTarget?: AttendanceSlotTarget | null;
+  reportMonth?: string;
+  onChangeReportMonth?: (month: string) => void;
   onOpenTimetable?: () => void;
   onOpenSeatingChart?: () => void;
   onSaveAttendanceRecord: (record: AttendanceRecord) => void;
@@ -96,6 +98,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   session,
   editLocked = false,
   initialTarget,
+  reportMonth,
+  onChangeReportMonth,
   onOpenTimetable,
   onOpenSeatingChart,
   onSaveAttendanceRecord,
@@ -1036,6 +1040,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           activeClass={activeClass}
           records={classRecords}
           isReadOnlyViewer={!isManager}
+          selectedMonth={reportMonth}
+          onChangeMonth={onChangeReportMonth}
           onOpenSeatingChart={onOpenSeatingChart}
         />
       )}

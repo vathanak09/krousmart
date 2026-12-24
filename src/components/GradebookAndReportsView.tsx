@@ -71,6 +71,8 @@ interface GradebookAndReportsViewProps {
   db: AppDatabase;
   activeClass: Classroom;
   session: ActiveSession;
+  selectedPeriodId?: string;
+  onChangePeriodId?: (periodId: string) => void;
   onImportPeriodScores: (
     periodId: string,
     scores: Record<string, Record<string, number | null>>,
@@ -119,6 +121,8 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
   db,
   activeClass,
   session,
+  selectedPeriodId: controlledPeriodId,
+  onChangePeriodId,
   onImportPeriodScores,
   onImportMultiClassPeriodScores,
   onPullLatestFromDatabase,
@@ -131,7 +135,12 @@ export const GradebookAndReportsView: React.FC<GradebookAndReportsViewProps> = (
   const isReadOnlyViewer =
     session.role === 'class_leader' || session.role === 'student' || isGuest;
   const [subTab, setSubTab] = useState<'monthly_results' | 'summary'>('monthly_results');
-  const [selectedPeriodId, setSelectedPeriodId] = useState<string>('m_oct');
+  const [localPeriodId, setLocalPeriodId] = useState<string>('m_oct');
+  const selectedPeriodId = controlledPeriodId || localPeriodId;
+  const setSelectedPeriodId = (id: string) => {
+    setLocalPeriodId(id);
+    onChangePeriodId?.(id);
+  };
   const [summaryMode, setSummaryMode] = useState<'sem1' | 'sem2' | 'annual'>('sem1');
   const [searchQuery, setSearchQuery] = useState('');
   const [periodSort, setPeriodSort] = useState<SortState<string>>({ key: 'rank', dir: 'asc' });

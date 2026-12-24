@@ -79,6 +79,12 @@ interface ReportsHubViewProps {
   activeClass: Classroom;
   session?: ActiveSession;
   initialReport?: ReportSectionKey;
+  selectedPeriodId?: string;
+  onChangePeriodId?: (periodId: string) => void;
+  honorSource?: string;
+  onChangeHonorSource?: (source: string) => void;
+  attendanceReportMonth?: string;
+  onChangeAttendanceReportMonth?: (month: string) => void;
   onSelectClass?: (classId: string) => void;
   onOpenSettings?: () => void;
   onSavePriorTranscript: (transcript: PriorYearTranscript) => void;
@@ -91,6 +97,12 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   activeClass,
   session,
   initialReport = 'tracking_book',
+  selectedPeriodId: controlledPeriodId,
+  onChangePeriodId,
+  honorSource: controlledHonorSource,
+  onChangeHonorSource,
+  attendanceReportMonth,
+  onChangeAttendanceReportMonth,
   onSelectClass,
   onOpenSettings,
   onSavePriorTranscript,
@@ -98,9 +110,19 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   onSaveHomeroomReport,
 }) => {
   const [activeReport, setActiveReport] = useState<ReportSectionKey>(initialReport);
-  const [selectedPeriodId, setSelectedPeriodId] = useState<string>('m_oct');
+  const [localPeriodId, setLocalPeriodId] = useState<string>('m_oct');
+  const selectedPeriodId = controlledPeriodId || localPeriodId;
+  const setSelectedPeriodId = (id: string) => {
+    setLocalPeriodId(id);
+    onChangePeriodId?.(id);
+  };
   const [selectedStudentId, setSelectedStudentId] = useState<string>('first');
-  const [honorSource, setHonorSource] = useState<string>('m_oct');
+  const [localHonorSource, setLocalHonorSource] = useState<string>('m_oct');
+  const honorSource = controlledHonorSource || localHonorSource;
+  const setHonorSource = (src: string) => {
+    setLocalHonorSource(src);
+    onChangeHonorSource?.(src);
+  };
   const [honorMode, setHonorMode] = useState<'poster' | 'certificate'>('poster');
   const [honorLimit, setHonorLimit] = useState<'all_passed' | 5 | 10>('all_passed');
   const [certStudentId, setCertStudentId] = useState<string>('');
@@ -498,6 +520,8 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           activeClass={activeClass}
           records={classAttendance}
           isReadOnlyViewer={isReadOnlyViewer}
+          selectedMonth={attendanceReportMonth}
+          onChangeMonth={onChangeAttendanceReportMonth}
         />
       )}
 

@@ -92,8 +92,9 @@ import {
   normalizeTeacherAccount,
 } from './utils/seedData';
 import { applyTypographyCssVariables } from './utils/khmerFonts';
-import { applyPresetMaxScoresToSubjects, SUBJECT_PRESETS } from './utils/constants';
+import { applyPresetMaxScoresToSubjects, SCORE_PERIODS, SUBJECT_PRESETS } from './utils/constants';
 import { deleteUploadedMediaUrls } from './utils/imageHelper';
+import { readUiPreferences, updateUiPreferences } from './utils/uiPreferences';
 import { DashboardView } from './components/DashboardView';
 import { AttendanceSlotTarget, AttendanceView } from './components/AttendanceView';
 import { StudentsView } from './components/StudentsView';
@@ -481,7 +482,48 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const [cloudRealtimeStatus, setCloudRealtimeStatus] =
     useState<CloudRealtimeStatus>('disconnected');
   const [lastRealtimeSyncAt, setLastRealtimeSyncAt] = useState<string | null>(null);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [realtimeToastMsg, setRealtimeToastMsg] = useState('');
+  const [saveToast, setSaveToast] = useState<{
+    type: 'saving' | 'success' | 'error';
+    message: string;
+    time?: string;
+  } | null>(null);
+  const saveToastTimerRef = useRef<number | null>(null);
+
+  const [selectedPeriodId, setSelectedPeriodId] = useState<string>('m_oct');
+  const [honorSource, setHonorSource] = useState<string>('m_oct');
+  const [attendanceReportMonth, setAttendanceReportMonth] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
+
+  const formatTimeHHMM = useCallback((iso?: string | null) => {
+    if (!iso) return '';
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return '';
+    return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+  }, []);
+
+  const showSaveToast = useCallback(
+    (
+      next: { type: 'saving' | 'success' | 'error'; message: string; time?: string } | null,
+      autoDismissMs?: number
+    ) => {
+      if (saveToastTimerRef.current) {
+        window.clearTimeout(saveToastTimerRef.current);
+        saveToastTimerRef.current = null;
+      }
+      setSaveToast(next);
+      if (next && autoDismissMs) {
+        saveToastTimerRef.current = window.setTimeout(() => {
+          setSaveToast(null);
+          saveToastTimerRef.current = null;
+        }, autoDismissMs);
+      }
+    },
+    []
+  );
 
   const lastHydratedRef = useRef<AppDatabase | null>(null);
   const lastCloudBasisRef = useRef<AppDatabase | null>(null);
@@ -584,6 +626,73 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     onNavigatePath('/login');
   }, [cloudKey, resetAccountDbMemory, signOut, onNavigatePath]);
 
+  const selectActiveClass = useCallback(
+    (classId: string) => {
+      if (!classId) return;
+      const yearId = dbRef.current?.activeAcademicYearId;
+      if (cloudKey && yearId) {
+        updateUiPreferences(cloudKey, yearId, { activeClassId: classId });
+      }
+      setDb((prev) => (prev ? { ...prev, activeClassId: classId } : prev));
+    },
+    [cloudKey]
+  );
+
+  const handleChangePeriodId = useCallback(
+    (periodId: string) => {
+      setSelectedPeriodId(periodId);
+      const yearId = dbRef.current?.activeAcademicYearId;
+      if (cloudKey && yearId) {
+        updateUiPreferences(cloudKey, yearId, { selectedPeriodId: periodId });
+      }
+    },
+    [cloudKey]
+  );
+
+  const handleChangeHonorSource = useCallback(
+    (source: string) => {
+      setHonorSource(source);
+      const yearId = dbRef.current?.activeAcademicYearId;
+      if (cloudKey && yearId) {
+        updateUiPreferences(cloudKey, yearId, { honorSource: source });
+      }
+    },
+    [cloudKey]
+  );
+
+  const handleChangeAttendanceReportMonth = useCallback(
+    (month: string) => {
+      setAttendanceReportMonth(month);
+      const yearId = dbRef.current?.activeAcademicYearId;
+      if (cloudKey && yearId && /^\d{4}-\d{2}$/.test(month)) {
+        updateUiPreferences(cloudKey, yearId, { attendanceReportMonth: month });
+      }
+    },
+    [cloudKey]
+  );
+
+  useEffect(() => {
+    const yearId = db?.activeAcademicYearId;
+    if (!cloudKey || !yearId) return;
+    const prefs = readUiPreferences(cloudKey, yearId);
+    const validPeriodIds = new Set(SCORE_PERIODS.map((p) => p.id));
+    if (prefs.selectedPeriodId && validPeriodIds.has(prefs.selectedPeriodId)) {
+      setSelectedPeriodId(prefs.selectedPeriodId);
+    }
+    if (
+      prefs.honorSource &&
+      (validPeriodIds.has(prefs.honorSource) ||
+        prefs.honorSource === 'sem1' ||
+        prefs.honorSource === 'sem2' ||
+        prefs.honorSource === 'annual')
+    ) {
+      setHonorSource(prefs.honorSource);
+    }
+    if (prefs.attendanceReportMonth && /^\d{4}-\d{2}$/.test(prefs.attendanceReportMonth)) {
+      setAttendanceReportMonth(prefs.attendanceReportMonth);
+    }
+  }, [cloudKey, db?.activeAcademicYearId]);
+
   const pushDbToCloudNow = useCallback(
     async (
       syncKey: string,
@@ -598,6 +707,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       isPushingCloudRef.current = true;
       setCloudSyncing(true);
       setSaveStatus('saving');
+      if (initialCloudHydratedRef.current) {
+        showSaveToast({ type: 'saving', message: 'កំពុងរក្សាទុកចូល Cloud...' });
+      }
       let shouldFollowUp = false;
       try {
         const res =
@@ -629,9 +741,21 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
           } catch {
             // ignore
           }
+          const savedIso = new Date().toISOString();
           setCloudSyncError(null);
           setSaveStatus('saved');
-          setLastRealtimeSyncAt(new Date().toISOString());
+          setLastSavedAt(savedIso);
+          setLastRealtimeSyncAt(savedIso);
+          if (initialCloudHydratedRef.current) {
+            showSaveToast(
+              {
+                type: 'success',
+                message: 'បានរក្សាទុកចូល Cloud ជោគជ័យ',
+                time: formatTimeHHMM(savedIso),
+              },
+              2800
+            );
+          }
         } else {
           // Chain-push the newest edits right away so reload/other devices never miss them
           shouldFollowUp = true;
@@ -646,6 +770,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         console.error('Supabase cloud sync error:', err);
         setCloudSyncError(msg);
         setSaveStatus('error');
+        showSaveToast({ type: 'error', message: `រក្សាទុកបរាជ័យ៖ ${msg}` });
         return false;
       } finally {
         isPushingCloudRef.current = false;
@@ -661,7 +786,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         }
       }
     },
-    [isStaffMode, staffSession, handleStaffAuthExpired]
+    [isStaffMode, staffSession, handleStaffAuthExpired, showSaveToast, formatTimeHHMM]
   );
 
   // 1 & 2. Unified startup + Cache-Version-Gated Cloud hydration (0 data-table egress on unchanged F5 reloads)
@@ -707,7 +832,12 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     );
 
     if (localParsed) {
-      applyHydratedDb(localParsed, cloudKey);
+      const savedPrefClassId = readUiPreferences(cloudKey, localParsed.activeAcademicYearId).activeClassId;
+      const hydratedLocal =
+        savedPrefClassId && localParsed.classes.some((c) => c.id === savedPrefClassId)
+          ? { ...localParsed, activeClassId: savedPrefClassId }
+          : localParsed;
+      applyHydratedDb(hydratedLocal, cloudKey);
     } else {
       applyHydratedDb(createEmptyDatabase(), cloudKey);
     }
@@ -867,7 +997,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         if (!active) return;
 
         if (cloudDb) {
-          const preferredClassId = dbRef.current?.activeClassId || localParsed?.activeClassId;
+          const savedPrefClassId = readUiPreferences(cloudKey, cloudDb.activeAcademicYearId).activeClassId;
+          const preferredClassId =
+            (savedPrefClassId && cloudDb.classes.some((c) => c.id === savedPrefClassId)
+              ? savedPrefClassId
+              : '') ||
+            dbRef.current?.activeClassId ||
+            localParsed?.activeClassId;
           const hydratedCloud =
             preferredClassId && cloudDb.classes.some((c) => c.id === preferredClassId)
               ? { ...cloudDb, activeClassId: preferredClassId }
@@ -1211,14 +1347,21 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         void pushDbToCloudNow(cloudKey, pendingCloudSnapshotRef.current);
       }
     };
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      flushPending();
+      if (isPushingCloudRef.current || pendingCloudSnapshotRef.current !== null) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') flushPending();
     };
-    window.addEventListener('beforeunload', flushPending);
+    window.addEventListener('beforeunload', handleBeforeUnload);
     window.addEventListener('pagehide', flushPending);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
-      window.removeEventListener('beforeunload', flushPending);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
       window.removeEventListener('pagehide', flushPending);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
@@ -2969,7 +3112,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
             ) : activeClass && accessibleClasses.length > 0 ? (
               <AppSelect
                 value={activeClass.id}
-                onChange={(val) => setDb({ ...db, activeClassId: val })}
+                onChange={(val) => selectActiveClass(val)}
                 title="ជ្រើសថ្នាក់រៀន"
                 options={classPickerOptions}
                 className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-1.5 text-xs font-bold text-slate-800 hover:border-slate-300 transition"
@@ -3267,9 +3410,11 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     )}
                     <span>
                       {saveStatus === 'error' || cloudSyncError
-                        ? 'ពិនិត្យ Cloud'
+                        ? 'បរាជ័យ • ពិនិត្យ Cloud'
                         : saveStatus === 'saving' || cloudSyncing
                         ? 'កំពុងរក្សាទុក...'
+                        : lastSavedAt
+                        ? `រក្សាទុករួច • ${formatTimeHHMM(lastSavedAt)}`
                         : 'Cloud រួច'}
                     </span>
                   </button>
@@ -3333,7 +3478,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   ) : activeClass && accessibleClasses.length > 0 ? (
                     <AppSelect
                       value={activeClass.id}
-                      onChange={(val) => setDb({ ...db, activeClassId: val })}
+                      onChange={(val) => selectActiveClass(val)}
                       title="ជ្រើសថ្នាក់រៀន"
                       options={classPickerOptions}
                       className="w-full rounded-full border border-slate-200/90 bg-white px-2.5 py-1 text-[11.5px] font-bold text-slate-800 shadow-2xs hover:border-slate-300"
@@ -3444,7 +3589,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
               {activeClass && accessibleClasses.length > 0 ? (
                 <AppSelect
                   value={activeClass.id}
-                  onChange={(val) => setDb({ ...db, activeClassId: val })}
+                  onChange={(val) => selectActiveClass(val)}
                   title="ជ្រើសថ្នាក់រៀន"
                   options={accessibleClasses.map((c) => {
                     const isHr = session.role === 'teacher' && c.id === homeroomClassIdForTeacher;
@@ -3466,15 +3611,73 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                           : undefined,
                     };
                   })}
-                  className="max-w-[132px] min-h-[40px] rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-extrabold text-indigo-950"
+                  className="max-w-[116px] sm:max-w-[132px] min-h-[40px] rounded-xl border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-xs font-extrabold text-indigo-950"
                 />
               ) : (
                 <button
                   type="button"
                   onClick={() => navigateToTab('settings')}
-                  className="max-w-[132px] min-h-[40px] truncate rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-extrabold text-indigo-800"
+                  className="max-w-[116px] sm:max-w-[132px] min-h-[40px] truncate rounded-xl border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-xs font-extrabold text-indigo-800"
                 >
                   + បង្កើតថ្នាក់
+                </button>
+              )}
+              {isSupabaseConfigured && (isManager || session.role === 'class_leader' || session.role === 'student') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (saveStatus === 'error' || cloudSyncError) {
+                      if (isStaffMode) void handleManualCloudSync();
+                      else setCloudModalOpen(true);
+                    } else if (saveStatus === 'saving' || cloudSyncing) {
+                      showSaveToast({ type: 'saving', message: 'កំពុងរក្សាទុកចូល Cloud...' });
+                    } else {
+                      showSaveToast(
+                        {
+                          type: 'success',
+                          message: lastSavedAt
+                            ? 'ទិន្នន័យរក្សាទុកចូល Cloud រួចរាល់'
+                            : 'ភ្ជាប់ Supabase Cloud រួចរាល់',
+                          time: formatTimeHHMM(lastSavedAt),
+                        },
+                        2200
+                      );
+                    }
+                  }}
+                  title={
+                    saveStatus === 'error' || cloudSyncError
+                      ? 'រក្សាទុកបរាជ័យ (ចុចសាកល្បង)'
+                      : saveStatus === 'saving' || cloudSyncing
+                      ? 'កំពុងរក្សាទុក...'
+                      : lastSavedAt
+                      ? `រក្សាទុករួច • ${formatTimeHHMM(lastSavedAt)}`
+                      : 'Cloud រួច'
+                  }
+                  aria-label="ស្ថានភាពរក្សាទុក Cloud"
+                  className={`inline-flex h-10 w-10 sm:w-auto sm:px-2.5 items-center justify-center gap-1 rounded-xl border text-[11px] font-bold shrink-0 ${
+                    saveStatus === 'error' || cloudSyncError
+                      ? 'border-rose-300 bg-rose-50 text-rose-700'
+                      : saveStatus === 'saving' || cloudSyncing
+                      ? 'border-amber-200 bg-amber-50 text-amber-800'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  }`}
+                >
+                  {saveStatus === 'saving' || cloudSyncing ? (
+                    <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                  ) : saveStatus === 'error' || cloudSyncError ? (
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline whitespace-nowrap">
+                    {saveStatus === 'error' || cloudSyncError
+                      ? 'បរាជ័យ'
+                      : saveStatus === 'saving' || cloudSyncing
+                      ? 'កំពុង...'
+                      : lastSavedAt
+                      ? formatTimeHHMM(lastSavedAt)
+                      : 'រួច'}
+                  </span>
                 </button>
               )}
               {isStaffMode && (
@@ -3617,7 +3820,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   activeClass={activeClass}
                   session={session}
                   onNavigate={navigateToTab}
-                  onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                  onSelectClass={selectActiveClass}
                   onOpenReport={handleOpenReport}
                   onOpenTimetable={(subTab) =>
                     handleOpenTimetable(activeClass.id, undefined, subTab || 'timetable')
@@ -3634,6 +3837,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   session={session}
                   editLocked={isYearLocked || (session.role === 'teacher' && isRoleEditLocked)}
                   initialTarget={attendanceTarget}
+                  reportMonth={attendanceReportMonth}
+                  onChangeReportMonth={handleChangeAttendanceReportMonth}
                   onOpenTimetable={() => handleOpenTimetable(activeClass.id)}
                   onOpenSeatingChart={() => navigateToTab('seating')}
                   onSaveAttendanceRecord={handleSaveAttendanceRecord}
@@ -3676,7 +3881,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   db={db}
                   activeClass={activeClass}
                   session={session}
-                  onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                  onSelectClass={selectActiveClass}
                   onUpdateClassroom={(cls) => handleSaveClassroom(cls, false)}
                 />
               )}
@@ -3688,7 +3893,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   session={session}
                   isStaffMode={isStaffMode}
                   adminUserId={cloudUser?.id}
-                  onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                  onSelectClass={selectActiveClass}
                   onOpenSeatingChart={() => navigateToTab('seating')}
                 />
               )}
@@ -3699,7 +3904,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   activeClass={activeClass}
                   session={session}
                   initialViewRequest={timetableRequest}
-                  onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                  onSelectClass={selectActiveClass}
                   onOpenSubjectSettings={(clsId) => handleOpenSubjectSettings(clsId)}
                   onSaveTeachingLog={handleSaveTeachingLog}
                   onDeleteTeachingLog={handleDeleteTeachingLog}
@@ -3718,6 +3923,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     db={db}
                     activeClass={activeClass}
                     session={session}
+                    selectedPeriodId={selectedPeriodId}
+                    onChangePeriodId={handleChangePeriodId}
                     onImportPeriodScores={handleImportPeriodScores}
                     onImportMultiClassPeriodScores={handleImportMultiClassPeriodScores}
                     onPullLatestFromDatabase={handlePullLatestFromDatabase}
@@ -3740,7 +3947,13 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     activeClass={activeClass}
                     session={session}
                     initialReport={initialReportKey}
-                    onSelectClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                    selectedPeriodId={selectedPeriodId}
+                    onChangePeriodId={handleChangePeriodId}
+                    honorSource={honorSource}
+                    onChangeHonorSource={handleChangeHonorSource}
+                    attendanceReportMonth={attendanceReportMonth}
+                    onChangeAttendanceReportMonth={handleChangeAttendanceReportMonth}
+                    onSelectClass={selectActiveClass}
                     onOpenSettings={() => navigateToTab('settings')}
                     onSavePriorTranscript={handleSavePriorTranscript}
                     onDeletePriorTranscript={handleDeletePriorTranscript}
@@ -3764,7 +3977,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                     onSaveClassroom={handleSaveClassroom}
                     onBulkImportStudentsAndClasses={handleBulkImportStudentsAndClasses}
                     onDeleteClassroom={handleDeleteClassroom}
-                    onSelectActiveClass={(id) => setDb((prev) => (prev ? { ...prev, activeClassId: id } : prev))}
+                    onSelectActiveClass={selectActiveClass}
                     onAppointClassLeader={handleAppointClassLeader}
                     onSaveAccessAccount={handleSaveAccessAccount}
                     onSaveTeacherAccount={handleSaveTeacherAccount}
@@ -3924,7 +4137,51 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         />
       )}
 
-      {realtimeToastMsg && (
+      {saveToast && (
+        <div
+          className={`ks-toast flex flex-wrap items-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-bold text-white shadow-xl no-print ${
+            saveToast.type === 'error'
+              ? 'bg-rose-700'
+              : saveToast.type === 'saving'
+              ? 'bg-amber-600'
+              : 'bg-emerald-700'
+          }`}
+          role={saveToast.type === 'error' ? 'alert' : 'status'}
+        >
+          {saveToast.type === 'saving' ? (
+            <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+          ) : saveToast.type === 'error' ? (
+            <AlertTriangle className="h-4 w-4 text-rose-100 shrink-0" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 text-emerald-100 shrink-0" />
+          )}
+          <span className="min-w-0 leading-snug break-words">
+            {saveToast.message}
+            {saveToast.time ? ` • ${saveToast.time}` : ''}
+          </span>
+          {saveToast.type === 'error' && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleManualCloudSync()}
+                className="rounded-xl bg-white px-2.5 py-1 text-[11px] font-extrabold text-rose-700 hover:bg-rose-50 shrink-0"
+              >
+                សាកល្បងម្ដងទៀត
+              </button>
+              <button
+                type="button"
+                onClick={() => showSaveToast(null)}
+                aria-label="បិទសារ"
+                className="rounded-lg p-0.5 text-rose-100 hover:bg-white/15 shrink-0"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {realtimeToastMsg && !saveToast && (
         <div className="ks-toast flex items-center gap-2 rounded-2xl bg-emerald-900 px-4 py-2.5 text-xs font-bold text-white shadow-xl no-print">
           <Cloud className="h-4 w-4 text-emerald-300 shrink-0" />
           <span className="min-w-0 leading-snug">{realtimeToastMsg}</span>

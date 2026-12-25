@@ -25,7 +25,7 @@ export const OfficialPrintHeader: React.FC<{
 
   return (
     <div className="space-y-1.5 mb-3">
-      <div className="flex flex-col-reverse sm:flex-row sm:items-start sm:justify-between gap-2">
+      <div className="flex flex-row items-start justify-between gap-2">
         <div
           data-ks-region="dept"
           data-ks-region-label="ក្បាលស្ថាប័ន (ឆ្វេង)"
@@ -44,7 +44,7 @@ export const OfficialPrintHeader: React.FC<{
         <div
           data-ks-region="motto"
           data-ks-region-label="បាវចនាជាតិ (ស្ដាំ)"
-          className="text-center sm:min-w-[200px] leading-relaxed"
+          className="text-center min-w-[200px] leading-relaxed"
           style={{
             fontFamily: `"Moul", serif`,
             fontSize: `max(8.5pt, calc(var(--kp-body-size, 9pt) * 1.08))`,
@@ -89,7 +89,7 @@ export const OfficialPrintFooter: React.FC<{
   const teacherPhone = cfg.teacherPhoneOverride || fallbackTeacherPhone;
 
   return (
-    <div className="mt-4 pt-2 grid grid-cols-1 sm:grid-cols-2 gap-4 items-start break-inside-avoid">
+    <div className="mt-4 pt-2 grid grid-cols-2 gap-4 items-start break-inside-avoid">
       <div
         data-ks-region="footer_principal"
         data-ks-region-label="ហត្ថលេខានាយក"

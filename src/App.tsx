@@ -124,6 +124,28 @@ import {
 const LOCAL_STORAGE_KEY = 'krou_smart_db_v5';
 const SESSION_STORAGE_KEY = 'krou_smart_session_v5';
 const NAV_LAYOUT_STORAGE_KEY = 'krou_smart_nav_layout';
+// When enabled (e.g. in local .env.local for live DB testing), never read or write localStorage DB snapshots/pending flags.
+const SKIP_LOCAL_DB_CACHE = import.meta.env.VITE_SKIP_LOCAL_DB_CACHE === 'true';
+
+const purgeStaleLocalDbCache = () => {
+  if (!SKIP_LOCAL_DB_CACHE) return;
+  try {
+    const prefixes = [
+      LOCAL_STORAGE_KEY,
+      'krou_smart_pending_sync_',
+      'krou_smart_pending_tables_',
+      'krou_smart_cloud_meta_',
+    ];
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && prefixes.some((p) => k.startsWith(p))) toRemove.push(k);
+    }
+    toRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // ignore
+  }
+};
 
 const getActiveYearStorageKey = (userId?: string | null) =>
   userId ? `krou_smart_active_year_${userId}` : 'krou_smart_active_year';
@@ -648,15 +670,17 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     setDbOwnerKey(userId || null);
     applyTypographyCssVariables(normalized.settings.typography);
     setSavedActiveYearId(userId, normalized.activeAcademicYearId);
-    try {
-      const serialized = JSON.stringify(normalized);
-      localStorage.setItem(
-        getDbStorageKey(userId, normalized.activeAcademicYearId),
-        serialized
-      );
-      localStorage.setItem(getDbStorageKey(userId), serialized);
-    } catch {
-      // ignore
+    if (!SKIP_LOCAL_DB_CACHE) {
+      try {
+        const serialized = JSON.stringify(normalized);
+        localStorage.setItem(
+          getDbStorageKey(userId, normalized.activeAcademicYearId),
+          serialized
+        );
+        localStorage.setItem(getDbStorageKey(userId), serialized);
+      } catch {
+        // ignore
+      }
     }
     return normalized;
   }, []);
@@ -877,21 +901,27 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     const scopedYearDbKey = savedYearId ? getDbStorageKey(cloudKey, savedYearId) : legacyDbKey;
 
     let localParsed: AppDatabase | null = null;
-    try {
-      const rawScoped = localStorage.getItem(scopedYearDbKey) || localStorage.getItem(legacyDbKey);
-      if (rawScoped) {
-        localParsed = normalizeDatabase(JSON.parse(rawScoped));
+    if (SKIP_LOCAL_DB_CACHE) {
+      purgeStaleLocalDbCache();
+    } else {
+      try {
+        const rawScoped = localStorage.getItem(scopedYearDbKey) || localStorage.getItem(legacyDbKey);
+        if (rawScoped) {
+          localParsed = normalizeDatabase(JSON.parse(rawScoped));
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
     const targetPendingYear = savedYearId || localParsed?.activeAcademicYearId;
     const pendingYearKey = getPendingSyncKey(cloudKey, targetPendingYear);
     const pendingLegacyKey = getPendingSyncKey(cloudKey);
-    const hasPendingLocalSync = Boolean(
-      (pendingYearKey && localStorage.getItem(pendingYearKey)) ||
-        (pendingLegacyKey && localStorage.getItem(pendingLegacyKey))
-    );
+    const hasPendingLocalSync = SKIP_LOCAL_DB_CACHE
+      ? false
+      : Boolean(
+          (pendingYearKey && localStorage.getItem(pendingYearKey)) ||
+            (pendingLegacyKey && localStorage.getItem(pendingLegacyKey))
+        );
 
     if (localParsed) {
       const savedPrefClassId = readUiPreferences(cloudKey, localParsed.activeAcademicYearId).activeClassId;
@@ -1314,20 +1344,22 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     setSavedActiveYearId(cloudKey, db.activeAcademicYearId);
     // Debounce localStorage serialization (single JSON.stringify) so rapid score/student edits never freeze the UI
     if (localSaveTimerRef.current) window.clearTimeout(localSaveTimerRef.current);
-    const dbToPersist = db;
-    localSaveTimerRef.current = window.setTimeout(() => {
-      try {
-        const serialized = JSON.stringify(dbToPersist);
-        localStorage.setItem(
-          getDbStorageKey(cloudKey, dbToPersist.activeAcademicYearId),
-          serialized
-        );
-        localStorage.setItem(getDbStorageKey(cloudKey), serialized);
-      } catch {
-        // ignore
-      }
-      localSaveTimerRef.current = null;
-    }, 250);
+    if (!SKIP_LOCAL_DB_CACHE) {
+      const dbToPersist = db;
+      localSaveTimerRef.current = window.setTimeout(() => {
+        try {
+          const serialized = JSON.stringify(dbToPersist);
+          localStorage.setItem(
+            getDbStorageKey(cloudKey, dbToPersist.activeAcademicYearId),
+            serialized
+          );
+          localStorage.setItem(getDbStorageKey(cloudKey), serialized);
+        } catch {
+          // ignore
+        }
+        localSaveTimerRef.current = null;
+      }, 250);
+    }
 
     if (db === lastHydratedRef.current) {
       return;
@@ -1404,15 +1436,17 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       if (localSaveTimerRef.current && dbRef.current && dbOwnerKey === cloudKey) {
         window.clearTimeout(localSaveTimerRef.current);
         localSaveTimerRef.current = null;
-        try {
-          const serialized = JSON.stringify(dbRef.current);
-          localStorage.setItem(
-            getDbStorageKey(cloudKey, dbRef.current.activeAcademicYearId),
-            serialized
-          );
-          localStorage.setItem(getDbStorageKey(cloudKey), serialized);
-        } catch {
-          // ignore
+        if (!SKIP_LOCAL_DB_CACHE) {
+          try {
+            const serialized = JSON.stringify(dbRef.current);
+            localStorage.setItem(
+              getDbStorageKey(cloudKey, dbRef.current.activeAcademicYearId),
+              serialized
+            );
+            localStorage.setItem(getDbStorageKey(cloudKey), serialized);
+          } catch {
+            // ignore
+          }
         }
       }
       if (
@@ -1715,7 +1749,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         };
 
       let localTargetParsed: AppDatabase | null = null;
-      if (cloudUser) {
+      if (cloudUser && !SKIP_LOCAL_DB_CACHE) {
         try {
           const rawLocalTarget = localStorage.getItem(getDbStorageKey(cloudUser.id, targetYearId));
           if (rawLocalTarget) {
@@ -1727,7 +1761,9 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       }
 
       const pendingTargetKey = getPendingSyncKey(cloudUser?.id, targetYearId);
-      const hasTargetPending = Boolean(pendingTargetKey && localStorage.getItem(pendingTargetKey));
+      const hasTargetPending = SKIP_LOCAL_DB_CACHE
+        ? false
+        : Boolean(pendingTargetKey && localStorage.getItem(pendingTargetKey));
 
       let cloudTarget: AppDatabase | null = null;
       if (cloudUser && !hasTargetPending) {

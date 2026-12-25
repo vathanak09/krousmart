@@ -211,18 +211,13 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       el.id = styleId;
       document.head.appendChild(el);
     }
-    el.textContent = `@media print { @page { size: A4 ${cfg.orientation}; margin: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm; } }`;
+    // Set @page margin to 0mm so `.ks-a4-paper`'s physical mm dimensions + padding match the modal 1:1
+    // (and suppress Chrome's default URL/date header & footer lines).
+    el.textContent = `@media print { @page { size: A4 ${cfg.orientation}; margin: 0mm; } }`;
     return () => {
       el?.remove();
     };
-  }, [
-    open,
-    cfg.orientation,
-    cfg.marginTopMm,
-    cfg.marginRightMm,
-    cfg.marginBottomMm,
-    cfg.marginLeftMm,
-  ]);
+  }, [open, cfg.orientation]);
 
   // Dynamic per-column / per-row / per-region override CSS (works on ALL reports!)
   const dynamicOverrideCss = useMemo(() => buildDynamicTableOverrideCss(cfg), [cfg]);
@@ -730,16 +725,25 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const handlePrint = () => {
     setSelection(null);
+    document.documentElement.classList.add('ks-printing-modal-html');
     document.body.classList.add('ks-printing-modal');
+
+    const mql = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
     const cleanup = () => {
+      document.documentElement.classList.remove('ks-printing-modal-html');
       document.body.classList.remove('ks-printing-modal');
       window.removeEventListener('afterprint', cleanup);
+      mql?.removeEventListener?.('change', onMediaChange);
     };
+    const onMediaChange = (ev: MediaQueryListEvent) => {
+      if (!ev.matches) cleanup();
+    };
+
     window.addEventListener('afterprint', cleanup);
+    mql?.addEventListener?.('change', onMediaChange);
     window.setTimeout(() => {
       window.print();
-      window.setTimeout(cleanup, 1200);
-    }, 80);
+    }, 120);
   };
 
   const handleDownloadPng = async () => {
@@ -769,10 +773,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   if (!open) return null;
 
   const cssVars = buildPrintCssVars(cfg);
+  // Decouple monitor/phone preview zoom (`viewZoom`) from document print scale (`cfg.scalePct`).
+  // `cfg.scalePct` is applied as CSS `zoom` inside `.ks-a4-content` identically in Modal, PNG, and Chrome Print Preview!
   const effectivePreviewScale =
-    viewZoom === 'fit'
-      ? Math.max(0.32, Math.min(1.15, fitScale * (cfg.scalePct / 100)))
-      : (viewZoom / 100) * (cfg.scalePct / 100);
+    viewZoom === 'fit' ? Math.max(0.32, Math.min(1.15, fitScale)) : viewZoom / 100;
   const paperPxW = paperWidthMm * 3.7795275591;
   const paperPxH = paperMinHeightMm * 3.7795275591;
 
@@ -1642,8 +1646,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               ref={canvasScrollRef}
               className="ks-print-modal-canvas flex-1 min-h-0 overflow-auto p-2.5 sm:p-5 flex items-start justify-center"
             >
-              {/* Scaled wrapper keeps exact scrollbars matching visible size on mobile & PC */}
+              {/* Scaled wrapper keeps exact scrollbars on screen; reset to block/auto during Chrome Print */}
               <div
+                className="ks-print-paper-wrap"
                 style={{
                   width: `${paperPxW * effectivePreviewScale}px`,
                   minHeight: `${paperPxH * effectivePreviewScale}px`,
@@ -1659,8 +1664,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   } ${cfg.colorMode === 'bw' ? 'ks-bw-print' : ''}`}
                   style={{
                     width: `${paperWidthMm}mm`,
-                    minHeight: `${paperMinHeightMm}mm`,
+                    minHeight: `${paperMinHeightMm - 0.5}mm`,
                     padding: `${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm`,
+                    boxSizing: 'border-box',
                     transform:
                       effectivePreviewScale !== 1
                         ? `scale(${effectivePreviewScale})`
@@ -1669,7 +1675,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     ...cssVars,
                   }}
                 >
-                  {renderContent(cfg)}
+                  <div
+                    className="ks-a4-content"
+                    style={cfg.scalePct !== 100 ? { zoom: cfg.scalePct / 100 } : undefined}
+                  >
+                    {renderContent(cfg)}
+                  </div>
 
                   {/* Free-floating draggable TextBox objects */}
                   <PrintCanvasOverlay

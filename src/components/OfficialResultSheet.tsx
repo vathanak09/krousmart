@@ -179,7 +179,13 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
     <div className="ks-official-sheet space-y-2.5 bg-white">
       {/* ==================== OFFICIAL HEADER ==================== */}
       <div className="space-y-1.5">
-        <div className="flex flex-col-reverse sm:flex-row sm:items-start sm:justify-between gap-2">
+        <div
+          className={
+            responsiveScreen
+              ? 'flex flex-col-reverse sm:flex-row sm:items-start sm:justify-between gap-2'
+              : 'flex flex-row items-start justify-between gap-2'
+          }
+        >
           {/* Left 3-line education office hierarchy */}
           <div
             data-ks-region="dept"
@@ -200,7 +206,11 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
           <div
             data-ks-region="motto"
             data-ks-region-label="បាវចនាជាតិ (ស្ដាំ)"
-            className="text-center sm:min-w-[200px] leading-relaxed"
+            className={
+              responsiveScreen
+                ? 'text-center sm:min-w-[200px] leading-relaxed'
+                : 'text-center min-w-[200px] leading-relaxed'
+            }
             style={{
               fontFamily: `"Moul", serif`,
               fontSize: `max(8.5pt, calc(var(--kp-body-size, 8.5pt) * 1.08))`,
@@ -340,7 +350,11 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
       <div className="pt-2 space-y-2 break-inside-avoid">
         <div
           className={`grid gap-4 items-start ${
-            cfg.showSummaryFooter ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
+            cfg.showSummaryFooter
+              ? responsiveScreen
+                ? 'grid-cols-1 sm:grid-cols-2'
+                : 'grid-cols-2'
+              : 'grid-cols-1'
           }`}
         >
           {/* Left: Grade A-F & Pass/Fail Summary */}

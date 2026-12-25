@@ -249,8 +249,19 @@ input[type="number"].no-spinner {
 
 /* Print optimization for Cambodian MoEYS A4/A5 official school reports */
 @media print {
-  html {
+  /* Preserve modal's exact 1rem base when printing from GlobalPrintModal */
+  html:not(.ks-printing-modal-html) {
     font-size: 16px !important;
+  }
+
+  html.ks-printing-modal-html,
+  body.ks-printing-modal {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
   }
 
   body {
@@ -319,7 +330,7 @@ input[type="number"].no-spinner {
     margin: 10mm;
   }
 
-  /* When GlobalPrintModal triggers print (portaled to document.body), hide #root and print only the A4 sheet cleanly. */
+  /* When GlobalPrintModal triggers print (portaled to document.body), print the exact 1:1 A4 box model. */
   body.ks-printing-modal #root {
     display: none !important;
   }
@@ -342,10 +353,12 @@ input[type="number"].no-spinner {
     max-width: none !important;
     max-height: none !important;
     height: auto !important;
-    width: 100% !important;
+    width: auto !important;
     overflow: visible !important;
+    border: none !important;
     border-radius: 0 !important;
     box-shadow: none !important;
+    background: #ffffff !important;
   }
 
   body.ks-printing-modal .ks-print-modal-canvas {
@@ -356,15 +369,46 @@ input[type="number"].no-spinner {
     overflow: visible !important;
   }
 
-  body.ks-printing-modal .ks-a4-paper {
-    width: 100% !important;
+  body.ks-printing-modal .ks-print-paper-wrap {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    height: auto !important;
     min-height: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
+  }
+
+  /* Keep exact A4 mm width/min-height (296.5mm avoids phantom blank page 2), inline padding (margins via box-decoration-break: clone), and inner zoom for 1:1 WYSIWYG parity */
+  body.ks-printing-modal .ks-a4-paper {
+    margin: 0 !important;
+    box-sizing: border-box !important;
+    box-decoration-break: clone !important;
+    -webkit-box-decoration-break: clone !important;
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
     transform: none !important;
+    overflow: visible !important;
+  }
+
+  body.ks-printing-modal .ks-a4-paper,
+  body.ks-printing-modal .ks-a4-paper * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.ks-printing-modal .ks-a4-paper .overflow-x-auto {
+    overflow: visible !important;
+  }
+
+  body.ks-printing-modal .ks-a4-paper thead {
+    display: table-header-group;
+  }
+
+  body.ks-printing-modal .ks-a4-paper tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }
 

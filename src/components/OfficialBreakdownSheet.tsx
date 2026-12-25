@@ -120,7 +120,13 @@ export const OfficialBreakdownSheet: React.FC<OfficialBreakdownSheetProps> = ({
     <div className="ks-official-sheet space-y-2.5 bg-white">
       {/* ==================== OFFICIAL HEADER ==================== */}
       <div className="space-y-1">
-        <div className="flex flex-col-reverse sm:flex-row sm:items-start sm:justify-between gap-2">
+        <div
+          className={
+            responsiveScreen
+              ? 'flex flex-col-reverse sm:flex-row sm:items-start sm:justify-between gap-2'
+              : 'flex flex-row items-start justify-between gap-2'
+          }
+        >
           <div
             data-ks-region="dept"
             data-ks-region-label="ក្បាលស្ថាប័ន (ឆ្វេង)"
@@ -139,7 +145,11 @@ export const OfficialBreakdownSheet: React.FC<OfficialBreakdownSheetProps> = ({
           <div
             data-ks-region="motto"
             data-ks-region-label="បាវចនាជាតិ (ស្ដាំ)"
-            className="text-center sm:min-w-[200px] leading-relaxed"
+            className={
+              responsiveScreen
+                ? 'text-center sm:min-w-[200px] leading-relaxed'
+                : 'text-center min-w-[200px] leading-relaxed'
+            }
             style={{
               fontFamily: `"Moul", serif`,
               fontSize: `max(8pt, calc(var(--kp-body-size, 8.5pt) * 1.05))`,
@@ -456,7 +466,13 @@ export const OfficialBreakdownSheet: React.FC<OfficialBreakdownSheetProps> = ({
       <div className="pt-2 break-inside-avoid">
         <div
           className={`grid gap-3 items-start ${
-            cfg.showSummaryFooter ? 'grid-cols-1 sm:grid-cols-[1.25fr_0.95fr_1fr]' : 'grid-cols-1 sm:grid-cols-2'
+            cfg.showSummaryFooter
+              ? responsiveScreen
+                ? 'grid-cols-1 sm:grid-cols-[1.25fr_0.95fr_1fr]'
+                : 'grid-cols-[1.25fr_0.95fr_1fr]'
+              : responsiveScreen
+              ? 'grid-cols-1 sm:grid-cols-2'
+              : 'grid-cols-2'
           }`}
         >
           {/* Left: Summary A-F & Pass/Fail % */}
@@ -490,7 +506,7 @@ export const OfficialBreakdownSheet: React.FC<OfficialBreakdownSheetProps> = ({
           <div
             data-ks-region="footer_principal"
             data-ks-region-label="ហត្ថលេខានាយក"
-            className="text-center space-y-0.5 sm:pt-7"
+            className={responsiveScreen ? 'text-center space-y-0.5 sm:pt-7' : 'text-center space-y-0.5 pt-7'}
           >
             {cfg.showPrincipalDate && cfg.principalLunarDate && (
               <p className="text-slate-900 leading-snug">{cfg.principalLunarDate}</p>

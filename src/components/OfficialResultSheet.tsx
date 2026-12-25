@@ -182,6 +182,8 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
         <div className="flex flex-col-reverse sm:flex-row sm:items-start sm:justify-between gap-2">
           {/* Left 3-line education office hierarchy */}
           <div
+            data-ks-region="dept"
+            data-ks-region-label="ក្បាលស្ថាប័ន (ឆ្វេង)"
             className="text-left leading-relaxed"
             style={{
               fontFamily: `"Moul", "Battambang", serif`,
@@ -196,6 +198,8 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
 
           {/* Right national motto */}
           <div
+            data-ks-region="motto"
+            data-ks-region-label="បាវចនាជាតិ (ស្ដាំ)"
             className="text-center sm:min-w-[200px] leading-relaxed"
             style={{
               fontFamily: `"Moul", serif`,
@@ -210,8 +214,12 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
 
         {/* Centered Title & Subtitle */}
         <div className="text-center pt-1">
-          <p className="ks-official-title">{resolvedTitle}</p>
+          <p data-ks-region="title" data-ks-region-label="ចំណងជើង" className="ks-official-title">
+            {resolvedTitle}
+          </p>
           <p
+            data-ks-region="subtitle"
+            data-ks-region-label="ចំណងជើងរង"
             className="font-bold mt-0.5"
             style={{
               fontFamily: `"Moul", "Kantumruy Pro", serif`,
@@ -337,7 +345,11 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
         >
           {/* Left: Grade A-F & Pass/Fail Summary */}
           {cfg.showSummaryFooter && (
-            <div className="space-y-0.5 text-left leading-relaxed">
+            <div
+              data-ks-region="footer_summary"
+              data-ks-region-label="សង្ខេបនិទ្ទេស & ជាប់/ធ្លាក់"
+              className="space-y-0.5 text-left leading-relaxed"
+            >
               <p className="font-bold text-slate-900">
                 ~ បញ្ចប់បញ្ជីត្រឹមចំនួន {totalStudents}នាក់ ក្នុងនោះ ស្រីចំនួន {femaleTotal}នាក់ ។
               </p>
@@ -359,7 +371,11 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
           )}
 
           {/* Right: Teacher Date & Signature */}
-          <div className="text-center space-y-0.5 sm:pt-1">
+          <div
+            data-ks-region="footer_teacher"
+            data-ks-region-label="ហត្ថលេខាគ្រូបន្ទុក"
+            className="text-center space-y-0.5 sm:pt-1"
+          >
             {cfg.teacherLunarDate && (
               <p className="text-slate-900 leading-snug">{cfg.teacherLunarDate}</p>
             )}
@@ -388,7 +404,11 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
         </div>
 
         {/* Center-Bottom Principal Approval */}
-        <div className="text-center space-y-0.5 pt-1">
+        <div
+          data-ks-region="footer_principal"
+          data-ks-region-label="ហត្ថលេខានាយក"
+          className="text-center space-y-0.5 pt-1"
+        >
           {cfg.showPrincipalDate && cfg.principalLunarDate && (
             <p className="text-slate-900 leading-snug">{cfg.principalLunarDate}</p>
           )}

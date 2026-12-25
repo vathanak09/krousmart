@@ -27,6 +27,8 @@ export const OfficialPrintHeader: React.FC<{
     <div className="space-y-1.5 mb-3">
       <div className="flex flex-col-reverse sm:flex-row sm:items-start sm:justify-between gap-2">
         <div
+          data-ks-region="dept"
+          data-ks-region-label="ក្បាលស្ថាប័ន (ឆ្វេង)"
           className="text-left leading-relaxed"
           style={{
             fontFamily: `"Moul", "Battambang", serif`,
@@ -40,6 +42,8 @@ export const OfficialPrintHeader: React.FC<{
         </div>
 
         <div
+          data-ks-region="motto"
+          data-ks-region-label="បាវចនាជាតិ (ស្ដាំ)"
           className="text-center sm:min-w-[200px] leading-relaxed"
           style={{
             fontFamily: `"Moul", serif`,
@@ -53,9 +57,13 @@ export const OfficialPrintHeader: React.FC<{
       </div>
 
       <div className="text-center pt-1">
-        <p className="ks-official-title">{title}</p>
+        <p data-ks-region="title" data-ks-region-label="ចំណងជើង" className="ks-official-title">
+          {title}
+        </p>
         {subtitle && (
           <p
+            data-ks-region="subtitle"
+            data-ks-region-label="ចំណងជើងរង"
             className="font-bold mt-0.5"
             style={{
               fontFamily: `"Moul", "Kantumruy Pro", serif`,
@@ -82,7 +90,11 @@ export const OfficialPrintFooter: React.FC<{
 
   return (
     <div className="mt-4 pt-2 grid grid-cols-1 sm:grid-cols-2 gap-4 items-start break-inside-avoid">
-      <div className="text-center space-y-0.5">
+      <div
+        data-ks-region="footer_principal"
+        data-ks-region-label="ហត្ថលេខានាយក"
+        className="text-center space-y-0.5"
+      >
         {cfg.showPrincipalDate && cfg.principalLunarDate && (
           <p className="text-slate-900 leading-snug">{cfg.principalLunarDate}</p>
         )}
@@ -101,7 +113,11 @@ export const OfficialPrintFooter: React.FC<{
         )}
       </div>
 
-      <div className="text-center space-y-0.5">
+      <div
+        data-ks-region="footer_teacher"
+        data-ks-region-label="ហត្ថលេខាគ្រូបន្ទុក"
+        className="text-center space-y-0.5"
+      >
         {cfg.teacherLunarDate && (
           <p className="text-slate-900 leading-snug">{cfg.teacherLunarDate}</p>
         )}

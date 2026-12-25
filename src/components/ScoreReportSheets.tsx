@@ -8,13 +8,13 @@ import {
 import {
   calculatePeriodResults,
   calculateSemesterSummary,
-  getEffectiveSubjectMax,
 } from '../utils/grading';
 import { ensureKhmerFontsLoaded } from '../utils/khmerFonts';
 import { buildPrintCssVars, loadSavedPrintConfig } from '../utils/printConfig';
 import { AppSelect } from './ui/SystemControls';
 import { OfficialSchoolHeader, OfficialSignatureFooter } from './OfficialSchoolHeader';
 import { OfficialResultSheet } from './OfficialResultSheet';
+import { OfficialBreakdownSheet } from './OfficialBreakdownSheet';
 import {
   OfficialPrintFooter,
   OfficialPrintHeader,
@@ -120,10 +120,15 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
   );
 
   const isOfficialResultMode = mode === 'monthly_result' || mode === 'semester_exam';
+  const isBreakdownMode = mode === 'monthly_breakdown' || mode === 'semester_breakdown';
 
   const resultTitlePrefix =
     mode === 'semester_exam'
       ? `លទ្ធផលប្រឡងឆមាសទី ${semester}`
+      : `លទ្ធផល${periodDef.id === 'start_year' ? 'ប្រឡងតេស្តដើមឆ្នាំ' : periodDef.label}`;
+  const breakdownTitlePrefix =
+    mode === 'semester_breakdown'
+      ? `លទ្ធផលរាយពិន្ទុប្រឡងឆមាសទី ${semester}`
       : `លទ្ធផល${periodDef.id === 'start_year' ? 'ប្រឡងតេស្តដើមឆ្នាំ' : periodDef.label}`;
   const defaultResultSubtitle = `ថ្នាក់ទី ៖ ${activeClass.name}   ឆ្នាំសិក្សា ${db.settings.academicYear}`;
   const printScope = `${mode}_${activeClass.id}_${isSemesterMode ? `sem${semester}` : periodDef.id}`;
@@ -131,14 +136,19 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
   const screenCfg = useMemo(
     () =>
       loadSavedPrintConfig(db.settings, printScope, {
-        customTitle: resultTitlePrefix,
+        customTitle: isBreakdownMode ? breakdownTitlePrefix : resultTitlePrefix,
         customSubtitle: defaultResultSubtitle,
+        defaultOrientation: isBreakdownMode ? 'portrait' : 'portrait',
+        defaultColumnMode: isBreakdownMode ? 'single' : 'double',
+        defaultVerticalHeaders: true,
         homeroomTeacher: resolvedTeacherName,
         teacherPhone: resolvedTeacherPhone,
       }),
     [
       db.settings,
       printScope,
+      isBreakdownMode,
+      breakdownTitlePrefix,
       resultTitlePrefix,
       defaultResultSubtitle,
       resolvedTeacherName,
@@ -148,10 +158,10 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
   );
 
   useEffect(() => {
-    if (isOfficialResultMode) {
+    if (isOfficialResultMode || isBreakdownMode) {
       ensureKhmerFontsLoaded([screenCfg.titleFont, screenCfg.headerFont, screenCfg.bodyFont]);
     }
-  }, [isOfficialResultMode, screenCfg.titleFont, screenCfg.headerFont, screenCfg.bodyFont]);
+  }, [isOfficialResultMode, isBreakdownMode, screenCfg.titleFont, screenCfg.headerFont, screenCfg.bodyFont]);
 
   const renderControls = () => (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-xs no-print">
@@ -364,134 +374,27 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
     );
   }
 
-  // Breakdown matrix (លទ្ធផលរាយពិន្ទុ — monthly or semester exam)
+  // Breakdown matrix (លទ្ធផលរាយពិន្ទុ — Official MoEYS sheet with vertical headers, school rank, & Word/Canva editor)
   if (mode === 'monthly_breakdown' || mode === 'semester_breakdown') {
-    const titlePrefix =
-      mode === 'semester_breakdown'
-        ? `លទ្ធផលរាយពិន្ទុប្រឡងឆមាសទី ${semester}`
-        : `លទ្ធផលរាយពិន្ទុ — ${periodDef.label}`;
-    const bdTitle = `${titlePrefix} — ថ្នាក់ ${activeClass.name}`;
-    const bdSubtitle = `មេគុណ ${periodCalc.stats.totalCoefficient} • សរុបពិន្ទុពេញ ${periodCalc.stats.totalMaxForDivisor} • សិស្សមានពិន្ទុ ${periodCalc.stats.gradedStudents}/${periodCalc.stats.totalStudents} នាក់`;
-
-    const renderBreakdownTable = (isPrintPreview: boolean) => (
-      <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
-        <table className="w-full border-collapse text-[11px]">
-          <thead>
-            <tr className="bg-slate-100 text-slate-900">
-              <th
-                className={`${
-                  isPrintPreview ? '' : 'sticky left-0 z-10 '
-                }bg-slate-100 border border-slate-300 px-2 py-2 text-center w-9`}
-              >
-                ល.រ
-              </th>
-              <th
-                className={`${
-                  isPrintPreview ? '' : 'sticky left-9 z-10 '
-                }bg-slate-100 border border-slate-300 px-2 py-2 text-left whitespace-nowrap min-w-[120px]`}
-              >
-                គោត្តនាម និងនាម
-              </th>
-              <th className="border border-slate-300 px-1.5 py-2 text-center">ភេទ</th>
-              {visibleSubjects.map((sub) => (
-                <th
-                  key={sub.id}
-                  className="border border-slate-300 px-1.5 py-2 text-center whitespace-nowrap"
-                  title={`${sub.name} (ពេញ ${getEffectiveSubjectMax(sub, sheet)})`}
-                >
-                  <span className="block font-extrabold">{sub.shortName || sub.name}</span>
-                  <span className="text-[9px] text-slate-500">
-                    ({getEffectiveSubjectMax(sub, sheet)})
-                  </span>
-                </th>
-              ))}
-              {periodCalc.stats.englishDeductionUsed > 0 && (
-                <th className="border border-slate-300 px-1.5 py-2 text-center whitespace-nowrap bg-sky-50">
-                  ENG+{periodCalc.stats.englishDeductionUsed}
-                </th>
-              )}
-              <th className="border border-slate-300 px-2 py-2 text-center bg-indigo-50">
-                សរុប
-              </th>
-              <th className="border border-slate-300 px-2 py-2 text-center bg-amber-50">
-                មធ្យម
-              </th>
-              <th className="border border-slate-300 px-1.5 py-2 text-center">លេខ</th>
-              <th className="border border-slate-300 px-1.5 py-2 text-center">និទ្ទេស</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rankedRows.map((row, idx) => {
-              const rowBg = idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white';
-              return (
-                <tr key={row.student.id} className={rowBg}>
-                  <td
-                    className={`${
-                      isPrintPreview ? '' : 'sticky left-0 z-10 '
-                    }border border-slate-200 px-2 py-1.5 text-center ${rowBg}`}
-                  >
-                    {idx + 1}
-                  </td>
-                  <td
-                    className={`${
-                      isPrintPreview ? '' : 'sticky left-9 z-10 '
-                    }border border-slate-200 px-2 py-1.5 font-bold whitespace-nowrap ${rowBg}`}
-                  >
-                    {row.student.fullNameKh}
-                  </td>
-                  <td className="border border-slate-200 px-1.5 py-1.5 text-center">
-                    {row.student.gender}
-                  </td>
-                  {visibleSubjects.map((sub) => {
-                    const val = row.scoresBySubject[sub.id];
-                    return (
-                      <td
-                        key={sub.id}
-                        className="border border-slate-200 px-1.5 py-1.5 text-center"
-                      >
-                        {typeof val === 'number' && !Number.isNaN(val) ? val : '—'}
-                      </td>
-                    );
-                  })}
-                  {periodCalc.stats.englishDeductionUsed > 0 && (
-                    <td className="border border-slate-200 px-1.5 py-1.5 text-center bg-sky-50/50 text-sky-800 font-bold">
-                      {row.hasAnyScore ? row.englishBonus : '—'}
-                    </td>
-                  )}
-                  <td className="border border-slate-200 px-2 py-1.5 text-center font-bold bg-indigo-50/50">
-                    {row.hasAnyScore ? row.totalScore.toFixed(1) : '—'}
-                  </td>
-                  <td className="border border-slate-200 px-2 py-1.5 text-center font-extrabold text-indigo-950 bg-amber-50/60">
-                    {row.hasAnyScore ? row.average.toFixed(2) : '—'}
-                  </td>
-                  <td className="border border-slate-200 px-1.5 py-1.5 text-center font-extrabold">
-                    {row.rank ?? '—'}
-                  </td>
-                  <td className="border border-slate-200 px-1.5 py-1.5 text-center font-bold">
-                    {row.hasAnyScore ? row.grade.letter : '—'}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    );
-
     return (
       <div className="space-y-3">
         {renderControls()}
 
-        <div className="print-sheet rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs space-y-4">
-          <OfficialSchoolHeader
-            settings={db.settings}
-            title={bdTitle}
-            subtitle={bdSubtitle}
-          />
-          {renderBreakdownTable(false)}
-          <OfficialSignatureFooter
-            settings={db.settings}
-            homeroomTeacher={activeClass.homeroomTeacher}
+        {/* Live responsive screen preview (cards on mobile, official vertical-header sheet on tablet/PC) */}
+        <div
+          className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-6 shadow-xs overflow-hidden"
+          style={buildPrintCssVars(screenCfg)}
+        >
+          <OfficialBreakdownSheet
+            db={db}
+            activeClass={activeClass}
+            periodId={periodDef.id}
+            rankedRows={rankedRows}
+            stats={periodCalc.stats}
+            visibleSubjects={visibleSubjects}
+            periodLabel={periodDef.label}
+            cfg={screenCfg}
+            responsiveScreen
           />
         </div>
 
@@ -504,29 +407,27 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
           settings={db.settings}
           scope={printScope}
           rowCount={rankedRows.length}
-          defaultTitle={bdTitle}
-          defaultSubtitle={bdSubtitle}
-          defaultOrientation="landscape"
+          defaultTitle={breakdownTitlePrefix}
+          defaultSubtitle={defaultResultSubtitle}
+          defaultOrientation="portrait"
           defaultColumnMode="single"
-          defaultVerticalHeaders={false}
+          defaultVerticalHeaders
           hideColumnMode
+          showSchoolRankToggle
           homeroomTeacher={resolvedTeacherName}
           teacherPhone={resolvedTeacherPhone}
           exportFileName={`${activeClass.name}-${isSemesterMode ? `sem${semester}` : periodDef.id}-breakdown`}
           renderContent={(cfg) => (
-            <div className="ks-print-body-styled">
-              <OfficialPrintHeader
-                cfg={cfg}
-                fallbackTitle={bdTitle}
-                fallbackSubtitle={bdSubtitle}
-              />
-              {renderBreakdownTable(true)}
-              <OfficialPrintFooter
-                cfg={cfg}
-                fallbackTeacherName={resolvedTeacherName}
-                fallbackTeacherPhone={resolvedTeacherPhone}
-              />
-            </div>
+            <OfficialBreakdownSheet
+              db={db}
+              activeClass={activeClass}
+              periodId={periodDef.id}
+              rankedRows={rankedRows}
+              stats={periodCalc.stats}
+              visibleSubjects={visibleSubjects}
+              periodLabel={periodDef.label}
+              cfg={cfg}
+            />
           )}
         />
       </div>

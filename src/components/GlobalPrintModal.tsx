@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { toPng } from 'html-to-image';
 import {
@@ -8,40 +8,46 @@ import {
   BookmarkPlus,
   Bold,
   Calendar,
-  Eye,
   FileText,
   ImageDown,
   Maximize2,
+  MousePointerClick,
+  Plus,
   Printer,
+  Redo2,
   RotateCcw,
-  SlidersHorizontal,
   Table2,
   Trash2,
   Type,
+  Undo2,
   X,
 } from 'lucide-react';
 import { SchoolSettings } from '../types';
-import {
-  ensureKhmerFontsLoaded,
-  KHMER_GOOGLE_FONTS,
-} from '../utils/khmerFonts';
+import { ensureKhmerFontsLoaded } from '../utils/khmerFonts';
 import {
   estimateKhmerLunarDate,
   formatKhmerSolarDate,
 } from '../utils/khmerDate';
 import {
   BUILT_IN_PRINT_PRESETS,
+  buildDynamicTableOverrideCss,
   buildPrintCssVars,
   computeAutoFitPrintPatch,
   createDefaultPrintConfig,
+  createDefaultTextbox,
   GlobalPrintConfig,
   loadCustomPrintPresets,
   loadSavedPrintConfig,
+  PrintElementStyle,
   PrintPreset,
+  PrintSelection,
+  PrintTextboxObject,
   saveCustomPrintPresets,
   savePrintConfig,
 } from '../utils/printConfig';
-import { AppDatePicker, AppSelect } from './ui/SystemControls';
+import { AppDatePicker } from './ui/SystemControls';
+import { PrintCanvasOverlay } from './PrintCanvasOverlay';
+import { KhmerFontPicker, SelectionInspectorPanel } from './PrintEditorControls';
 
 interface GlobalPrintModalProps {
   open: boolean;
@@ -57,6 +63,8 @@ interface GlobalPrintModalProps {
   defaultColumnMode?: 'single' | 'double';
   defaultVerticalHeaders?: boolean;
   hideColumnMode?: boolean;
+  /** Show toggle for school-wide grade rank column (e.g. OfficialBreakdownSheet) */
+  showSchoolRankToggle?: boolean;
   homeroomTeacher?: string;
   teacherPhone?: string;
   /** Download filename prefix when exporting PNG */
@@ -64,10 +72,11 @@ interface GlobalPrintModalProps {
   renderContent: (cfg: GlobalPrintConfig) => React.ReactNode;
 }
 
-type PrintTab = 'page' | 'font' | 'table' | 'header';
+type PrintTab = 'select' | 'page' | 'font' | 'table' | 'header';
 
 const TITLE_COLOR_SWATCHES = ['#1d4ed8', '#0f172a', '#b91c1c', '#047857', '#6d28d9'];
 const BORDER_COLOR_SWATCHES = ['#000000', '#334155', '#64748b'];
+const MAX_HISTORY = 35;
 
 export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   open,
@@ -81,6 +90,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   defaultColumnMode,
   defaultVerticalHeaders,
   hideColumnMode = false,
+  showSchoolRankToggle = false,
   homeroomTeacher,
   teacherPhone,
   exportFileName = 'krou-smart-report',
@@ -97,8 +107,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       teacherPhone,
     })
   );
+  const [past, setPast] = useState<GlobalPrintConfig[]>([]);
+  const [future, setFuture] = useState<GlobalPrintConfig[]>([]);
   const [activeTab, setActiveTab] = useState<PrintTab>('page');
-  const [mobilePane, setMobilePane] = useState<'controls' | 'preview'>('preview');
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [selection, setSelection] = useState<PrintSelection>(null);
+  const [viewZoom, setViewZoom] = useState<'fit' | number>('fit');
+  const [fitScale, setFitScale] = useState(1);
+
   const [customPresets, setCustomPresets] = useState<PrintPreset[]>(() =>
     loadCustomPrintPresets()
   );
@@ -106,7 +122,26 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [savingPreset, setSavingPreset] = useState(false);
   const [exportingPng, setExportingPng] = useState(false);
   const [notice, setNotice] = useState('');
+  const [colResizeHandle, setColResizeHandle] = useState<{
+    colId: string;
+    leftPx: number;
+    topPx: number;
+    heightPx: number;
+    currentWidthPx: number;
+  } | null>(null);
+
   const paperRef = useRef<HTMLDivElement>(null);
+  const canvasScrollRef = useRef<HTMLDivElement>(null);
+  const dragSnapshotRef = useRef<GlobalPrintConfig | null>(null);
+  const colDragRef = useRef<{
+    colId: string;
+    startClientX: number;
+    startWidthMm: number;
+    mmPerPx: number;
+  } | null>(null);
+
+  const paperWidthMm = cfg.orientation === 'landscape' ? 297 : 210;
+  const paperMinHeightMm = cfg.orientation === 'landscape' ? 210 : 297;
 
   // Refresh scoped config when modal opens for a different report/period
   useEffect(() => {
@@ -122,6 +157,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         teacherPhone,
       })
     );
+    setPast([]);
+    setFuture([]);
+    setSelection(null);
+    setMobileSheetOpen(false);
     ensureKhmerFontsLoaded([], true);
   }, [
     open,
@@ -135,13 +174,34 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     teacherPhone,
   ]);
 
-  // Persist changes silently so reopening or switching reports keeps the user's preferred Word-like setup
+  // Persist changes silently so reopening or switching reports keeps the user's setup
   useEffect(() => {
     if (!open) return;
     savePrintConfig(cfg, scope);
   }, [cfg, open, scope]);
 
-  // Inject dynamic @page rule while modal is open so browser Print / Save PDF matches A4 Portrait/Landscape & margins exactly
+  // Compute auto-fit preview scale based on container width (crucial for mobile 360px–430px!)
+  useEffect(() => {
+    if (!open) return;
+    const recalc = () => {
+      const el = canvasScrollRef.current;
+      if (!el) return;
+      const paperPxWidth = paperWidthMm * 3.7795275591;
+      const avail = Math.max(280, el.clientWidth - (window.innerWidth < 640 ? 18 : 48));
+      const ratio = Math.min(1, avail / paperPxWidth);
+      setFitScale(Number(Math.max(0.32, ratio).toFixed(3)));
+    };
+    recalc();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(recalc) : null;
+    if (ro && canvasScrollRef.current) ro.observe(canvasScrollRef.current);
+    window.addEventListener('resize', recalc);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', recalc);
+    };
+  }, [open, paperWidthMm]);
+
+  // Dynamic @page rule matching A4 Portrait/Landscape & margins
   useEffect(() => {
     if (!open) return;
     const styleId = 'ks-dynamic-page-style';
@@ -164,30 +224,423 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     cfg.marginLeftMm,
   ]);
 
+  // Dynamic per-column / per-row / per-region override CSS (works on ALL reports!)
+  const dynamicOverrideCss = useMemo(() => buildDynamicTableOverrideCss(cfg), [cfg]);
+  useEffect(() => {
+    if (!open) return;
+    const styleId = 'ks-dynamic-table-overrides';
+    let el = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!el) {
+      el = document.createElement('style');
+      el.id = styleId;
+      document.head.appendChild(el);
+    }
+    el.textContent = dynamicOverrideCss;
+    return () => {
+      el?.remove();
+    };
+  }, [open, dynamicOverrideCss]);
+
+  // Auto-tag tables/rows for generic selection across all report components + apply visual highlight classes
+  useEffect(() => {
+    if (!open || !paperRef.current) return;
+    const root = paperRef.current;
+
+    // 1. Tag every table/row for deterministic CSS fallback rules
+    const tables = root.querySelectorAll('table');
+    tables.forEach((tbl, tIdx) => {
+      if (!tbl.getAttribute('data-ks-auto-table')) {
+        tbl.setAttribute('data-ks-auto-table', String(tIdx));
+      }
+      tbl.querySelectorAll('tr').forEach((tr, rIdx) => {
+        if (!tr.getAttribute('data-ks-auto-row')) {
+          tr.setAttribute('data-ks-auto-row', String(rIdx));
+        }
+      });
+    });
+
+    // 2. Clear previous selection classes
+    root.querySelectorAll('.ks-sel-active, .ks-col-selected, .ks-row-selected').forEach((node) => {
+      node.classList.remove('ks-sel-active', 'ks-col-selected', 'ks-row-selected');
+    });
+
+    if (exportingPng || !selection) {
+      setColResizeHandle(null);
+      return;
+    }
+
+    if (selection.kind === 'region') {
+      const reg = root.querySelector(`[data-ks-region="${selection.id}"]`);
+      reg?.classList.add('ks-sel-active');
+      setColResizeHandle(null);
+      return;
+    }
+
+    if (selection.kind === 'row') {
+      let rowEl: Element | null = null;
+      if (!/^t\d+_r\d+$/.test(selection.rowId)) {
+        rowEl = root.querySelector(`tr[data-ks-row-id="${selection.rowId}"]`);
+      } else if (typeof selection.tableIdx === 'number' && typeof selection.rowIndex === 'number') {
+        rowEl = root.querySelector(
+          `[data-ks-auto-table="${selection.tableIdx}"] tr[data-ks-auto-row="${selection.rowIndex}"]`
+        );
+      }
+      rowEl?.classList.add('ks-row-selected');
+      setColResizeHandle(null);
+      return;
+    }
+
+    if (selection.kind === 'col') {
+      let headerCell: HTMLElement | null = null;
+      if (!/^t\d+_c\d+$/.test(selection.colId)) {
+        const matched = root.querySelectorAll(`[data-ks-col-id="${selection.colId}"]`);
+        matched.forEach((cell) => {
+          cell.classList.add('ks-col-selected');
+          if (cell.tagName === 'TH' && !headerCell) {
+            headerCell = cell as HTMLElement;
+          }
+        });
+      } else if (typeof selection.tableIdx === 'number' && typeof selection.colIndex === 'number') {
+        const cNum = selection.colIndex + 1;
+        const matched = root.querySelectorAll(
+          `[data-ks-auto-table="${selection.tableIdx}"] tr > *:nth-child(${cNum})`
+        );
+        matched.forEach((cell) => {
+          cell.classList.add('ks-col-selected');
+          if (cell.tagName === 'TH' && !headerCell) {
+            headerCell = cell as HTMLElement;
+          }
+        });
+      }
+
+      if (headerCell) {
+        const hc = headerCell as HTMLElement;
+        hc.classList.add('ks-sel-active');
+        const pRect = root.getBoundingClientRect();
+        const cRect = hc.getBoundingClientRect();
+        const activeScale = Math.max(0.1, pRect.width / (paperWidthMm * 3.7795275591));
+        setColResizeHandle({
+          colId: selection.colId,
+          leftPx: (cRect.right - pRect.left) / activeScale,
+          topPx: (cRect.top - pRect.top) / activeScale,
+          heightPx: cRect.height / activeScale,
+          currentWidthPx: cRect.width / activeScale,
+        });
+      } else {
+        setColResizeHandle(null);
+      }
+      return;
+    }
+
+    setColResizeHandle(null);
+  }, [open, selection, cfg, exportingPng, paperWidthMm]);
+
+  const showNotice = useCallback((msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => setNotice(''), 2200);
+  }, []);
+
+  const updateCfg = useCallback(
+    (updater: (prev: GlobalPrintConfig) => GlobalPrintConfig, commitHistory = true) => {
+      setCfg((prev) => {
+        const next = updater(prev);
+        if (commitHistory) {
+          setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), prev]);
+          setFuture([]);
+        } else if (!dragSnapshotRef.current) {
+          dragSnapshotRef.current = prev;
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const commitPendingDrag = useCallback(() => {
+    const snap = dragSnapshotRef.current;
+    if (!snap) return;
+    setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snap]);
+    setFuture([]);
+    dragSnapshotRef.current = null;
+  }, []);
+
+  const patchCfg = useCallback(
+    (patch: Partial<GlobalPrintConfig>, commitHistory = true) => {
+      updateCfg((prev) => ({ ...prev, ...patch }), commitHistory);
+    },
+    [updateCfg]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (past.length === 0) return;
+    const previous = past[past.length - 1];
+    setPast((p) => p.slice(0, -1));
+    setFuture((f) => [cfg, ...f.slice(0, MAX_HISTORY - 1)]);
+    setCfg(previous);
+    showNotice('Undo (ត្រឡប់ក្រោយ)');
+  }, [past, cfg, showNotice]);
+
+  const handleRedo = useCallback(() => {
+    if (future.length === 0) return;
+    const next = future[0];
+    setFuture((f) => f.slice(1));
+    setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), cfg]);
+    setCfg(next);
+    showNotice('Redo (ទៅមុខ)');
+  }, [future, cfg, showNotice]);
+
+  // Keyboard shortcuts (Ctrl+Z / Ctrl+Y / Delete textbox)
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditingText =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if (isEditingText) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+      } else if (e.key === 'Delete' && selection?.kind === 'textbox') {
+        e.preventDefault();
+        updateCfg((prev) => ({
+          ...prev,
+          textboxes: prev.textboxes.filter((t) => t.id !== selection.id),
+        }));
+        setSelection(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, handleUndo, handleRedo, selection, updateCfg]);
+
+  // Update per-column, per-row, or per-region style override
+  const handleUpdateElementStyle = useCallback(
+    (
+      kind: 'col' | 'row' | 'region',
+      id: string,
+      patch: Partial<PrintElementStyle> | null
+    ) => {
+      updateCfg((prev) => {
+        const key =
+          kind === 'col' ? 'colStyles' : kind === 'row' ? 'rowStyles' : 'regionStyles';
+        const map = { ...(prev[key] || {}) };
+        if (patch === null) {
+          delete map[id];
+        } else {
+          map[id] = { ...(map[id] || {}), ...patch };
+        }
+        return { ...prev, [key]: map };
+      });
+    },
+    [updateCfg]
+  );
+
+  // TextBox CRUD
+  const handleAddTextbox = useCallback(() => {
+    const newTb = createDefaultTextbox(cfg.textboxes.length);
+    updateCfg((prev) => ({ ...prev, textboxes: [...prev.textboxes, newTb] }));
+    setSelection({ kind: 'textbox', id: newTb.id });
+    setActiveTab('select');
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setMobileSheetOpen(true);
+    }
+    showNotice('បានបន្ថែម TextBox — ចាប់ប៊ូតុង «ទាញ» ដើម្បីផ្លាស់ទី');
+  }, [cfg.textboxes.length, updateCfg, showNotice]);
+
+  const handleUpdateTextbox = useCallback(
+    (id: string, patch: Partial<PrintTextboxObject>, commitHistory = true) => {
+      updateCfg(
+        (prev) => ({
+          ...prev,
+          textboxes: prev.textboxes.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+        }),
+        commitHistory
+      );
+    },
+    [updateCfg]
+  );
+
+  const handleDuplicateTextbox = useCallback(
+    (id: string) => {
+      const src = cfg.textboxes.find((t) => t.id === id);
+      if (!src) return;
+      const copy: PrintTextboxObject = {
+        ...src,
+        id: `tb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        xPct: Math.min(82, src.xPct + 4),
+        yPct: Math.min(85, src.yPct + 4),
+        zIndex: (src.zIndex || 10) + 1,
+      };
+      updateCfg((prev) => ({ ...prev, textboxes: [...prev.textboxes, copy] }));
+      setSelection({ kind: 'textbox', id: copy.id });
+    },
+    [cfg.textboxes, updateCfg]
+  );
+
+  const handleDeleteTextbox = useCallback(
+    (id: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        textboxes: prev.textboxes.filter((t) => t.id !== id),
+      }));
+      setSelection((sel) => (sel?.kind === 'textbox' && sel.id === id ? null : sel));
+    },
+    [updateCfg]
+  );
+
+  const handleReorderTextbox = useCallback(
+    (id: string, dir: 'front' | 'back') => {
+      updateCfg((prev) => {
+        const zVals = prev.textboxes.map((t) => t.zIndex || 10);
+        const maxZ = zVals.length ? Math.max(...zVals) : 10;
+        const minZ = zVals.length ? Math.min(...zVals) : 10;
+        return {
+          ...prev,
+          textboxes: prev.textboxes.map((t) =>
+            t.id === id ? { ...t, zIndex: dir === 'front' ? maxZ + 1 : Math.max(1, minZ - 1) } : t
+          ),
+        };
+      });
+    },
+    [updateCfg]
+  );
+
+  // Paper click delegation (select ANY region, column, or row across ALL report components)
+  const handlePaperClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (!target || target.closest('[data-ks-textbox]') || target.closest('.ks-editor-chrome')) {
+      return;
+    }
+
+    const cell = target.closest('th, td') as HTMLTableCellElement | null;
+    if (cell) {
+      const tr = cell.closest('tr') as HTMLTableRowElement | null;
+      const tbl = cell.closest('table') as HTMLTableElement | null;
+      const tIdx = Number(tbl?.getAttribute('data-ks-auto-table') || 0);
+      const rIdx = Number(tr?.getAttribute('data-ks-auto-row') || 0);
+      const cIdx = cell.cellIndex;
+
+      const explicitColId = cell.getAttribute('data-ks-col-id');
+      const explicitColLabel = cell.getAttribute('data-ks-col-label');
+      const explicitRowId = tr?.getAttribute('data-ks-row-id');
+      const explicitRowLabel = tr?.getAttribute('data-ks-row-label');
+
+      const colId = explicitColId || `t${tIdx}_c${cIdx}`;
+      const rowId = explicitRowId || `t${tIdx}_r${rIdx}`;
+
+      let colLabel = explicitColLabel || '';
+      if (!colLabel && tbl) {
+        const thMatch = tbl.querySelector(`thead tr > *:nth-child(${cIdx + 1})`);
+        colLabel = (thMatch?.textContent || '').trim().slice(0, 28) || `ជួរឈរទី ${cIdx + 1}`;
+      }
+      const rowLabel = explicitRowLabel || `ជួរដេកទី ${rIdx + 1}`;
+
+      const preferRow = cell.getAttribute('data-ks-row-select') === '1' || (cell.tagName === 'TD' && cIdx === 0);
+      if (preferRow) {
+        setSelection({
+          kind: 'row',
+          rowId,
+          tableIdx: tIdx,
+          rowIndex: rIdx,
+          label: rowLabel,
+          colIdFallback: colId,
+          colIndexFallback: cIdx,
+          colLabelFallback: colLabel,
+        });
+      } else {
+        setSelection({
+          kind: 'col',
+          colId,
+          tableIdx: tIdx,
+          colIndex: cIdx,
+          label: colLabel,
+          rowIdFallback: rowId,
+          rowIndexFallback: rIdx,
+          rowLabelFallback: rowLabel,
+        });
+      }
+      setActiveTab('select');
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setMobileSheetOpen(true);
+      }
+      return;
+    }
+
+    const reg = target.closest('[data-ks-region]') as HTMLElement | null;
+    if (reg) {
+      const regId = reg.getAttribute('data-ks-region') as
+        | 'dept'
+        | 'motto'
+        | 'title'
+        | 'subtitle'
+        | 'footer_summary'
+        | 'footer_principal'
+        | 'footer_teacher';
+      const regLabel = reg.getAttribute('data-ks-region-label') || regId;
+      setSelection({ kind: 'region', id: regId, label: regLabel });
+      setActiveTab('select');
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setMobileSheetOpen(true);
+      }
+      return;
+    }
+
+    setSelection(null);
+  };
+
+  // Drag column border handle (mouse/touch)
+  const startColResize = (e: React.PointerEvent) => {
+    if (!colResizeHandle || !paperRef.current) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const pRect = paperRef.current.getBoundingClientRect();
+    const mmPerPx = paperWidthMm / Math.max(pRect.width, 1);
+    const existingMm = cfg.colStyles?.[colResizeHandle.colId]?.widthMm;
+    const startMm = existingMm || Math.max(6, Math.round(colResizeHandle.currentWidthPx / 3.7795275591));
+    colDragRef.current = {
+      colId: colResizeHandle.colId,
+      startClientX: e.clientX,
+      startWidthMm: startMm,
+      mmPerPx,
+    };
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  };
+
+  const moveColResize = (e: React.PointerEvent) => {
+    const d = colDragRef.current;
+    if (!d) return;
+    e.stopPropagation();
+    const dxMm = (e.clientX - d.startClientX) * d.mmPerPx;
+    const nextMm = Math.max(5, Math.min(95, Math.round((d.startWidthMm + dxMm) * 2) / 2));
+    updateCfg(
+      (prev) => ({
+        ...prev,
+        colStyles: {
+          ...(prev.colStyles || {}),
+          [d.colId]: { ...(prev.colStyles?.[d.colId] || {}), widthMm: nextMm },
+        },
+      }),
+      false
+    );
+  };
+
+  const endColResize = (e: React.PointerEvent) => {
+    if (!colDragRef.current) return;
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+    colDragRef.current = null;
+    commitPendingDrag();
+  };
+
   const allPresets = useMemo(
     () => [...BUILT_IN_PRINT_PRESETS, ...customPresets],
     [customPresets]
   );
-
-  const fontOptions = useMemo(
-    () =>
-      KHMER_GOOGLE_FONTS.map((f) => ({
-        value: f.family,
-        label: f.family,
-        subLabel: f.labelKm,
-        group: f.category,
-      })),
-    []
-  );
-
-  const patchCfg = (patch: Partial<GlobalPrintConfig>) => {
-    setCfg((prev) => ({ ...prev, ...patch }));
-  };
-
-  const showNotice = (msg: string) => {
-    setNotice(msg);
-    window.setTimeout(() => setNotice(''), 2200);
-  };
 
   const handleApplyAutoFit = () => {
     patchCfg(computeAutoFitPrintPatch(rowCount, cfg));
@@ -201,7 +654,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       homeroomTeacher,
       teacherPhone,
     });
-    setCfg(fresh);
+    updateCfg(() => fresh);
+    setSelection(null);
     showNotice('បានកំណត់ឡើងវិញជាទម្រង់ដើម');
   };
 
@@ -241,6 +695,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           borderColor: cfg.borderColor,
           verticalHeaders: cfg.verticalHeaders,
           showCodeCol: cfg.showCodeCol,
+          showSchoolRank: cfg.showSchoolRank,
           codeColLabel: cfg.codeColLabel,
           fillBlankRows: cfg.fillBlankRows,
           nameColMinPx: cfg.nameColMinPx,
@@ -274,6 +729,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   };
 
   const handlePrint = () => {
+    setSelection(null);
     document.body.classList.add('ks-printing-modal');
     const cleanup = () => {
       document.body.classList.remove('ks-printing-modal');
@@ -282,15 +738,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     window.addEventListener('afterprint', cleanup);
     window.setTimeout(() => {
       window.print();
-      // Fallback cleanup in case a mobile browser skips `afterprint`
       window.setTimeout(cleanup, 1200);
-    }, 60);
+    }, 80);
   };
 
   const handleDownloadPng = async () => {
     if (!paperRef.current || exportingPng) return;
     setExportingPng(true);
     try {
+      await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
       const dataUrl = await toPng(paperRef.current, {
         backgroundColor: '#ffffff',
         pixelRatio: 2,
@@ -312,97 +768,126 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   if (!open) return null;
 
-  const paperWidthMm = cfg.orientation === 'landscape' ? 297 : 210;
-  const paperMinHeightMm = cfg.orientation === 'landscape' ? 210 : 297;
   const cssVars = buildPrintCssVars(cfg);
+  const effectivePreviewScale =
+    viewZoom === 'fit'
+      ? Math.max(0.32, Math.min(1.15, fitScale * (cfg.scalePct / 100)))
+      : (viewZoom / 100) * (cfg.scalePct / 100);
+  const paperPxW = paperWidthMm * 3.7795275591;
+  const paperPxH = paperMinHeightMm * 3.7795275591;
+
+  const TABS: Array<{ id: PrintTab; label: string; icon: React.ReactNode }> = [
+    { id: 'select', label: 'ជ្រើស', icon: <MousePointerClick className="h-3.5 w-3.5" /> },
+    { id: 'page', label: 'ទំព័រ', icon: <FileText className="h-3.5 w-3.5" /> },
+    { id: 'font', label: 'អក្សរ', icon: <Type className="h-3.5 w-3.5" /> },
+    { id: 'table', label: 'តារាង', icon: <Table2 className="h-3.5 w-3.5" /> },
+    { id: 'header', label: 'ក្បាល/ថ្ងៃ', icon: <Calendar className="h-3.5 w-3.5" /> },
+  ];
 
   const controlsContent = (
     <div className="space-y-3.5 text-xs">
-      {/* Preset Bar */}
-      <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-extrabold text-slate-700">ទម្រង់គំរូ (Presets)</span>
-          <button
-            type="button"
-            onClick={() => setSavingPreset((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg bg-white border border-slate-200 px-2 py-1 text-[10.5px] font-bold text-indigo-700 hover:bg-indigo-50"
-          >
-            <BookmarkPlus className="h-3 w-3" />
-            រក្សាទុកថ្មី
-          </button>
-        </div>
+      {/* Quick Object Add + Preset Bar (shown on non-select tabs or desktop) */}
+      {activeTab !== 'select' && (
+        <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-extrabold text-slate-700">ទម្រង់គំរូ (Presets)</span>
+            <button
+              type="button"
+              onClick={() => setSavingPreset((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg bg-white border border-slate-200 px-2 py-1 text-[10.5px] font-bold text-indigo-700 hover:bg-indigo-50"
+            >
+              <BookmarkPlus className="h-3 w-3" />
+              រក្សាទុកថ្មី
+            </button>
+          </div>
 
-        <div className="flex flex-wrap gap-1">
-          {allPresets.map((pst) => (
-            <div key={pst.id} className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden">
-              <button
-                type="button"
-                onClick={() => {
-                  patchCfg(pst.patch);
-                  showNotice(`បានអនុវត្ត «${pst.name}»`);
-                }}
-                className="px-2 py-1 text-[10.5px] font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
+          <div className="flex flex-wrap gap-1">
+            {allPresets.map((pst) => (
+              <div
+                key={pst.id}
+                className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden"
               >
-                {pst.name}
-              </button>
-              {!pst.builtIn && (
                 <button
                   type="button"
-                  onClick={() => handleDeletePreset(pst.id)}
-                  className="px-1.5 py-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 border-l border-slate-100"
-                  aria-label="លុប Preset"
+                  onClick={() => {
+                    patchCfg(pst.patch);
+                    showNotice(`បានអនុវត្ត «${pst.name}»`);
+                  }}
+                  className="px-2 py-1 text-[10.5px] font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
                 >
-                  <Trash2 className="h-3 w-3" />
+                  {pst.name}
                 </button>
-              )}
-            </div>
-          ))}
+                {!pst.builtIn && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeletePreset(pst.id)}
+                    className="px-1.5 py-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 border-l border-slate-100"
+                    aria-label="លុប Preset"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {savingPreset && (
+            <form onSubmit={handleSavePreset} className="flex items-center gap-1.5 pt-1">
+              <input
+                type="text"
+                value={presetName}
+                onChange={(e) => setPresetName(e.target.value)}
+                placeholder="ឈ្មោះ Preset (ឧ. 10C ១ទំព័រ)"
+                className="flex-1 min-w-0 rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-[11px] font-bold focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white shrink-0"
+              >
+                រក្សា
+              </button>
+            </form>
+          )}
         </div>
+      )}
 
-        {savingPreset && (
-          <form onSubmit={handleSavePreset} className="flex items-center gap-1.5 pt-1">
-            <input
-              type="text"
-              value={presetName}
-              onChange={(e) => setPresetName(e.target.value)}
-              placeholder="ឈ្មោះ Preset (ឧ. 10C ១ទំព័រ)"
-              className="flex-1 min-w-0 rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-[11px] font-bold focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white shrink-0"
-            >
-              រក្សា
-            </button>
-          </form>
-        )}
-      </div>
-
-      {/* Category Tabs */}
-      <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1">
-        {(
-          [
-            { id: 'page', label: 'ទំព័រ', icon: <FileText className="h-3.5 w-3.5" /> },
-            { id: 'font', label: 'អក្សរ', icon: <Type className="h-3.5 w-3.5" /> },
-            { id: 'table', label: 'តារាង', icon: <Table2 className="h-3.5 w-3.5" /> },
-            { id: 'header', label: 'ថ្ងៃ/ក្បាល', icon: <Calendar className="h-3.5 w-3.5" /> },
-          ] as const
-        ).map((tab) => (
+      {/* Desktop Category Tabs */}
+      <div className="hidden lg:grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1">
+        {TABS.map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10.5px] font-extrabold transition ${
+            className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] font-extrabold transition ${
               activeTab === tab.id
                 ? 'bg-white text-indigo-700 shadow-xs'
                 : 'text-slate-500 hover:text-slate-800'
             }`}
           >
             {tab.icon}
-            <span>{tab.label}</span>
+            <span className="truncate max-w-full">{tab.label}</span>
+            {tab.id === 'select' && selection && (
+              <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-blue-600" />
+            )}
           </button>
         ))}
       </div>
+
+      {/* TAB 0: SELECTION / TEXTBOX INSPECTOR */}
+      {activeTab === 'select' && (
+        <SelectionInspectorPanel
+          cfg={cfg}
+          selection={selection}
+          onChangeSelection={setSelection}
+          onPatchCfg={patchCfg}
+          onUpdateElementStyle={handleUpdateElementStyle}
+          onAddTextbox={handleAddTextbox}
+          onUpdateTextbox={handleUpdateTextbox}
+          onDuplicateTextbox={handleDuplicateTextbox}
+          onDeleteTextbox={handleDeleteTextbox}
+          onReorderTextbox={handleReorderTextbox}
+        />
+      )}
 
       {/* TAB 1: PAGE */}
       {activeTab === 'page' && (
@@ -488,7 +973,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
             <input
               type="range"
-              min={65}
+              min={60}
               max={120}
               value={cfg.scalePct}
               onChange={(e) => patchCfg({ scalePct: Number(e.target.value) })}
@@ -538,7 +1023,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         </div>
       )}
 
-      {/* TAB 2: FONT & SPACING */}
+      {/* TAB 2: FONT & SPACING (with LIVE Khmer Google Font Previews) */}
       {activeTab === 'font' && (
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-1.5">
@@ -568,13 +1053,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
           <div className="space-y-1.5">
             <span className="text-[11px] font-extrabold text-slate-700">Font ចំណងជើង</span>
-            <AppSelect
+            <KhmerFontPicker
               value={cfg.titleFont}
               onChange={(v) => patchCfg({ titleFont: v })}
-              searchable
               title="ជ្រើស Font ចំណងជើង"
-              options={fontOptions}
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
             />
             <div className="flex items-center justify-between gap-2 pt-0.5">
               <span className="text-[10.5px] font-bold text-slate-500">ទំហំ ({cfg.titleSizePt}pt)</span>
@@ -606,13 +1088,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
           <div className="space-y-1.5">
             <span className="text-[11px] font-extrabold text-slate-700">Font ក្បាលតារាង</span>
-            <AppSelect
+            <KhmerFontPicker
               value={cfg.headerFont}
               onChange={(v) => patchCfg({ headerFont: v })}
-              searchable
               title="ជ្រើស Font ក្បាលតារាង"
-              options={fontOptions}
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
             />
             <div className="flex items-center justify-between">
               <span className="text-[10.5px] font-bold text-slate-500">ទំហំក្បាលតារាង</span>
@@ -620,7 +1099,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
             <input
               type="range"
-              min={6.5}
+              min={6}
               max={13}
               step={0.5}
               value={cfg.headerSizePt}
@@ -631,13 +1110,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
           <div className="space-y-1.5">
             <span className="text-[11px] font-extrabold text-slate-700">Font តួតារាង (ឈ្មោះ & ពិន្ទុ)</span>
-            <AppSelect
+            <KhmerFontPicker
               value={cfg.bodyFont}
               onChange={(v) => patchCfg({ bodyFont: v })}
-              searchable
               title="ជ្រើស Font តួតារាង"
-              options={fontOptions}
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
             />
             <div className="flex items-center justify-between">
               <span className="text-[10.5px] font-bold text-slate-500">ទំហំអក្សរ</span>
@@ -645,7 +1121,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
             <input
               type="range"
-              min={6.5}
+              min={6}
               max={13}
               step={0.5}
               value={cfg.bodySizePt}
@@ -696,7 +1172,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
             <input
               type="range"
-              min={1.1}
+              min={1.05}
               max={2.0}
               step={0.05}
               value={cfg.lineHeight}
@@ -765,8 +1241,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
             <input
               type="range"
-              min={84}
-              max={200}
+              min={72}
+              max={220}
               step={4}
               value={cfg.nameColMinPx}
               onChange={(e) => patchCfg({ nameColMinPx: Number(e.target.value) })}
@@ -813,8 +1289,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           <div className="space-y-2 pt-1">
             {(
               [
-                { k: 'verticalHeaders', label: 'ក្បាលតារាងបញ្ឈរ (ពិន្ទុ / មធ្យម / និទ្ទេស / ចំណាត់ថ្នាក់)' },
+                { k: 'verticalHeaders', label: 'ក្បាលតារាងបញ្ឈរ (Vertical Headers)' },
                 { k: 'showCodeCol', label: 'បង្ហាញជួរលេខកូដ / អត្តលេខ' },
+                ...(showSchoolRankToggle
+                  ? [{ k: 'showSchoolRank' as const, label: 'បង្ហាញជួរ «ចំ.ក្នុងសាលា» (កម្រិតថ្នាក់ដូចគ្នា)' }]
+                  : []),
                 { k: 'fillBlankRows', label: 'បំពេញជួរទទេខាងស្ដាំឱ្យស្មើបាត (២ ជួរ)' },
                 { k: 'showSummaryFooter', label: 'បង្ហាញសង្ខេបនិទ្ទេស A–F & ជាប់/ធ្លាក់' },
               ] as const
@@ -825,7 +1304,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               >
                 <input
                   type="checkbox"
-                  checked={cfg[k]}
+                  checked={cfg[k] !== false}
                   onChange={(e) => patchCfg({ [k]: e.target.checked })}
                   className="h-4 w-4 accent-indigo-600 rounded shrink-0"
                 />
@@ -909,7 +1388,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 type="text"
                 value={cfg.placeName}
                 onChange={(e) => handleSyncKhmerDates(cfg.dateIso, e.target.value)}
-                placeholder="ទីកន្លែង (ឧ. សំពៅពូន)"
+                placeholder="ទីកន្លែង"
                 className="w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-xs font-bold"
               />
             </div>
@@ -1028,55 +1507,86 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="ks-modal-card ks-print-modal-card max-w-[1440px] lg:h-[92dvh] rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl">
-        {/* Pinned Top Bar */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3.5 py-2.5 sm:px-5 no-print">
+      <div className="ks-modal-card ks-print-modal-card max-w-[1520px] h-[94dvh] sm:h-[92dvh] rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl">
+        {/* Pinned Top Action Bar */}
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 sm:px-5 no-print">
           <div className="flex items-center gap-2 min-w-0">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 shrink-0">
               <Printer className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-extrabold text-slate-900 truncate">
-                រៀបចំទម្រង់ & Print A4
+              <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                A4 Studio — កែទម្រង់ & Print
               </h3>
-              <p className="text-[10.5px] text-slate-500 truncate">
+              <p className="text-[10px] text-slate-500 truncate">
                 A4 {cfg.orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'} •{' '}
-                {cfg.columnMode === 'double' ? '២ ជួរទន្ទឹមគ្នា' : '១ ជួរ'} • Scale {cfg.scalePct}%
+                {Math.round(effectivePreviewScale * 100)}% • ចុចលើតារាង/អក្សរដើម្បី Select
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {notice && (
-              <span className="hidden md:inline-block rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
+              <span className="hidden xl:inline-block rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
                 {notice}
               </span>
             )}
+
+            {/* Undo / Redo */}
+            <button
+              type="button"
+              disabled={past.length === 0}
+              onClick={handleUndo}
+              title="Undo (Ctrl+Z)"
+              className="rounded-xl border border-slate-200 bg-slate-50 p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={future.length === 0}
+              onClick={handleRedo}
+              title="Redo (Ctrl+Y)"
+              className="rounded-xl border border-slate-200 bg-slate-50 p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleAddTextbox}
+              title="បន្ថែម TextBox"
+              className="hidden sm:inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-extrabold text-indigo-800 hover:bg-indigo-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>TextBox</span>
+            </button>
+
             <button
               type="button"
               onClick={handleResetDefault}
               title="កំណត់ឡើងវិញ"
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+              className="hidden md:inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">ដើម</span>
+              <span>ដើម</span>
             </button>
             <button
               type="button"
               disabled={exportingPng}
               onClick={() => void handleDownloadPng()}
-              className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-extrabold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2 sm:px-2.5 py-1.5 text-xs font-extrabold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
             >
               <ImageDown className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{exportingPng ? 'កំពុង...' : 'PNG'}</span>
+              <span className="hidden sm:inline">{exportingPng ? '...' : 'PNG'}</span>
             </button>
             <button
               type="button"
               onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-sm hover:bg-indigo-700"
+              className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-2.5 sm:px-3.5 py-1.5 text-xs font-extrabold text-white shadow-sm hover:bg-indigo-700"
             >
               <Printer className="h-3.5 w-3.5" />
-              <span>Print / PDF</span>
+              <span className="hidden sm:inline">Print / PDF</span>
             </button>
             <button
               type="button"
@@ -1089,67 +1599,188 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           </div>
         </div>
 
-        {/* Mobile Segmented Toggle: Controls / Live A4 Preview */}
-        <div className="shrink-0 grid grid-cols-2 gap-1.5 border-b border-slate-200 bg-slate-50 px-3.5 py-2 lg:hidden no-print">
-          <button
-            type="button"
-            onClick={() => setMobilePane('controls')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold ${
-              mobilePane === 'controls'
-                ? 'bg-indigo-600 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-700'
-            }`}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            កែទម្រង់ (Word)
-          </button>
-          <button
-            type="button"
-            onClick={() => setMobilePane('preview')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold ${
-              mobilePane === 'preview'
-                ? 'bg-indigo-600 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-700'
-            }`}
-          >
-            <Eye className="h-3.5 w-3.5" />
-            មើលក្រដាស A4
-          </button>
-        </div>
-
         {/* Main 2-Pane Workspace */}
-        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-          {/* Left Word-Style Controls */}
-          <aside
-            className={`w-full lg:w-[340px] lg:shrink-0 border-r border-slate-200 bg-white overflow-y-auto p-3.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] no-print ${
-              mobilePane === 'controls' ? 'block flex-1 min-h-0' : 'hidden lg:block'
-            }`}
-          >
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden relative">
+          {/* Desktop Left Word/Canva Sidebar */}
+          <aside className="hidden lg:block w-[348px] shrink-0 border-r border-slate-200 bg-white overflow-y-auto p-3.5 no-print">
             {controlsContent}
           </aside>
 
-          {/* Right Live A4 Preview Desk */}
-          <div
-            className={`ks-print-modal-canvas flex-1 min-h-0 overflow-auto bg-slate-200/85 p-3 sm:p-6 ${
-              mobilePane === 'preview' ? 'block' : 'hidden lg:block'
-            }`}
-          >
-            <div
-              ref={paperRef}
-              className={`ks-a4-paper mx-auto bg-white shadow-xl border border-slate-300/80 ${
-                cfg.colorMode === 'bw' ? 'ks-bw-print' : ''
-              }`}
-              style={{
-                width: `${paperWidthMm}mm`,
-                minHeight: `${paperMinHeightMm}mm`,
-                padding: `${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm`,
-                transform: cfg.scalePct !== 100 ? `scale(${cfg.scalePct / 100})` : undefined,
-                transformOrigin: 'top center',
-                ...cssVars,
-              }}
-            >
-              {renderContent(cfg)}
+          {/* Center Zoomable A4 Canvas Desk */}
+          <div className="flex-1 min-h-0 flex flex-col bg-slate-200/85 overflow-hidden">
+            {/* Compact Zoom Strip */}
+            <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-100/90 border-b border-slate-300/60 text-[10.5px] no-print">
+              <span className="font-bold text-slate-600 truncate">
+                {selection
+                  ? `កំពុងជ្រើស៖ ${
+                      selection.kind === 'textbox'
+                        ? 'TextBox'
+                        : selection.label
+                    }`
+                  : 'ចុចលើក្បាល / តារាង / TextBox ដើម្បីកែ'}
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                {(['fit', 60, 80, 100, 120] as const).map((z) => (
+                  <button
+                    key={String(z)}
+                    type="button"
+                    onClick={() => setViewZoom(z)}
+                    className={`rounded-md px-1.5 py-0.5 font-extrabold transition ${
+                      viewZoom === z
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {z === 'fit' ? 'Auto' : `${z}%`}
+                  </button>
+                ))}
+              </div>
             </div>
+
+            {/* Scrollable Paper Viewport */}
+            <div
+              ref={canvasScrollRef}
+              className="ks-print-modal-canvas flex-1 min-h-0 overflow-auto p-2.5 sm:p-5 flex items-start justify-center"
+            >
+              {/* Scaled wrapper keeps exact scrollbars matching visible size on mobile & PC */}
+              <div
+                style={{
+                  width: `${paperPxW * effectivePreviewScale}px`,
+                  minHeight: `${paperPxH * effectivePreviewScale}px`,
+                  position: 'relative',
+                  flexShrink: 0,
+                }}
+              >
+                <div
+                  ref={paperRef}
+                  onClick={handlePaperClick}
+                  className={`ks-a4-paper bg-white shadow-xl border border-slate-300/80 ${
+                    !exportingPng ? 'ks-a4-interactive' : ''
+                  } ${cfg.colorMode === 'bw' ? 'ks-bw-print' : ''}`}
+                  style={{
+                    width: `${paperWidthMm}mm`,
+                    minHeight: `${paperMinHeightMm}mm`,
+                    padding: `${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm`,
+                    transform:
+                      effectivePreviewScale !== 1
+                        ? `scale(${effectivePreviewScale})`
+                        : undefined,
+                    transformOrigin: 'top left',
+                    ...cssVars,
+                  }}
+                >
+                  {renderContent(cfg)}
+
+                  {/* Free-floating draggable TextBox objects */}
+                  <PrintCanvasOverlay
+                    textboxes={cfg.textboxes || []}
+                    selectedId={selection?.kind === 'textbox' ? selection.id : null}
+                    paperRef={paperRef}
+                    bw={cfg.colorMode === 'bw'}
+                    hideChrome={exportingPng}
+                    onSelect={(id) => {
+                      setSelection({ kind: 'textbox', id });
+                      setActiveTab('select');
+                      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                        setMobileSheetOpen(true);
+                      }
+                    }}
+                    onUpdate={handleUpdateTextbox}
+                    onDuplicate={handleDuplicateTextbox}
+                    onDelete={handleDeleteTextbox}
+                    onCommitDrag={commitPendingDrag}
+                  />
+
+                  {/* Interactive Column Width Drag Handle (on selected TH) */}
+                  {!exportingPng && colResizeHandle && (
+                    <button
+                      type="button"
+                      onPointerDown={startColResize}
+                      onPointerMove={moveColResize}
+                      onPointerUp={endColResize}
+                      onPointerCancel={endColResize}
+                      style={{
+                        position: 'absolute',
+                        left: `${colResizeHandle.leftPx - 5}px`,
+                        top: `${colResizeHandle.topPx}px`,
+                        height: `${Math.max(24, colResizeHandle.heightPx)}px`,
+                        width: '10px',
+                        touchAction: 'none',
+                        zIndex: 48,
+                      }}
+                      title="ទាញកែទទឹងជួរឈរ"
+                      aria-label="ទាញកែទទឹងជួរឈរ"
+                      className="ks-editor-chrome no-print cursor-col-resize bg-transparent flex items-center justify-center group"
+                    >
+                      <span className="block w-[3px] h-full rounded-full bg-blue-600 shadow-xs" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Mobile Canva-Style Half-Height Inspector Sheet (leaves A4 visible above!) */}
+          {mobileSheetOpen && (
+            <div className="lg:hidden absolute inset-x-0 bottom-[56px] max-h-[48dvh] bg-white border-t-2 border-indigo-500 rounded-t-3xl shadow-2xl flex flex-col z-[65] no-print overflow-hidden">
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-2 bg-slate-50">
+                <span className="text-xs font-extrabold text-slate-900 truncate">
+                  {TABS.find((t) => t.id === activeTab)?.label}
+                  {activeTab === 'select' && selection
+                    ? ` • ${selection.kind === 'textbox' ? 'TextBox' : selection.label}`
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileSheetOpen(false)}
+                  aria-label="បង្រួម"
+                  className="rounded-lg border border-slate-200 bg-white p-1 text-slate-500"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto p-3.5">
+                {controlsContent}
+              </div>
+            </div>
+          )}
+
+          {/* Mobile Pinned Canva Bottom Dock */}
+          <div className="lg:hidden shrink-0 border-t border-slate-200 bg-white px-1.5 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] grid grid-cols-6 gap-1 no-print">
+            <button
+              type="button"
+              onClick={handleAddTextbox}
+              className="flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[9.5px] font-extrabold text-indigo-700 bg-indigo-50"
+            >
+              <Plus className="h-4 w-4" />
+              <span>TextBox</span>
+            </button>
+            {TABS.map((tab) => {
+              const isOpen = mobileSheetOpen && activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    if (isOpen) {
+                      setMobileSheetOpen(false);
+                    } else {
+                      setActiveTab(tab.id);
+                      setMobileSheetOpen(true);
+                    }
+                  }}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[9.5px] font-extrabold transition ${
+                    isOpen ? 'bg-slate-900 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  {tab.icon}
+                  <span className="truncate max-w-full">{tab.label}</span>
+                  {tab.id === 'select' && selection && !isOpen && (
+                    <span className="absolute top-0.5 right-1.5 h-1.5 w-1.5 rounded-full bg-blue-600" />
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>

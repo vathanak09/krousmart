@@ -462,3 +462,53 @@ input[type="number"].no-spinner {
   font-size: var(--kp-body-size, 8.5pt) !important;
   font-weight: var(--kp-body-weight, 400);
 }
+
+/* Interactive Canva/Word selection highlights (screen only — never printed or exported) */
+.ks-a4-interactive [data-ks-region] {
+  cursor: pointer;
+  border-radius: 3px;
+  transition: outline-color 0.12s ease, background-color 0.12s ease;
+}
+
+.ks-a4-interactive [data-ks-region]:hover {
+  outline: 1px dashed rgba(79, 70, 229, 0.5);
+  outline-offset: 2px;
+}
+
+.ks-a4-interactive th,
+.ks-a4-interactive td {
+  cursor: pointer;
+}
+
+.ks-a4-interactive .ks-sel-active {
+  outline: 2px solid #2563eb !important;
+  outline-offset: -1px !important;
+  position: relative;
+}
+
+.ks-a4-interactive .ks-col-selected {
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.35);
+  background-color: rgba(219, 234, 254, 0.32) !important;
+}
+
+.ks-a4-interactive .ks-row-selected > * {
+  box-shadow: inset 0 1.5px 0 #2563eb, inset 0 -1.5px 0 #2563eb;
+  background-color: rgba(219, 234, 254, 0.28) !important;
+}
+
+.ks-a4-paper {
+  position: relative;
+}
+
+@media print {
+  .ks-editor-chrome {
+    display: none !important;
+  }
+  .ks-sel-active {
+    outline: none !important;
+  }
+  .ks-col-selected,
+  .ks-row-selected > * {
+    box-shadow: none !important;
+  }
+}

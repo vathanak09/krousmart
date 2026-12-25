@@ -6,6 +6,82 @@ import {
   getLocalTodayIso,
 } from './khmerDate';
 
+export interface PrintElementStyle {
+  fontFamily?: string;
+  fontSizePt?: number;
+  color?: string;
+  bgColor?: string;
+  bold?: boolean;
+  italic?: boolean;
+  align?: 'left' | 'center' | 'right';
+  widthMm?: number;
+  heightMm?: number;
+  paddingY?: number;
+  paddingX?: number;
+  hidden?: boolean;
+}
+
+export interface PrintTextboxObject {
+  id: string;
+  text: string;
+  xPct: number;
+  yPct: number;
+  widthPct: number;
+  fontFamily: string;
+  fontSizePt: number;
+  color: string;
+  bgColor: string;
+  borderColor: string;
+  borderWidthPx: number;
+  bold: boolean;
+  italic: boolean;
+  align: 'left' | 'center' | 'right';
+  rotationDeg: number;
+  paddingPx: number;
+  zIndex: number;
+  borderRadiusPx: number;
+}
+
+export type PrintSelection =
+  | null
+  | {
+      kind: 'region';
+      id:
+        | 'dept'
+        | 'motto'
+        | 'title'
+        | 'subtitle'
+        | 'footer_summary'
+        | 'footer_principal'
+        | 'footer_teacher';
+      label: string;
+    }
+  | {
+      kind: 'col';
+      colId: string;
+      /** Generic fallback selector metadata for reports without explicit data-ks-col-id */
+      tableIdx?: number;
+      colIndex?: number;
+      label: string;
+      rowIdFallback?: string;
+      rowIndexFallback?: number;
+      rowLabelFallback?: string;
+    }
+  | {
+      kind: 'row';
+      rowId: string;
+      tableIdx?: number;
+      rowIndex?: number;
+      label: string;
+      colIdFallback?: string;
+      colIndexFallback?: number;
+      colLabelFallback?: string;
+    }
+  | {
+      kind: 'textbox';
+      id: string;
+    };
+
 export interface GlobalPrintConfig {
   // Page setup
   orientation: 'portrait' | 'landscape';
@@ -39,9 +115,16 @@ export interface GlobalPrintConfig {
   borderColor: string;
   verticalHeaders: boolean;
   showCodeCol: boolean;
+  showSchoolRank: boolean;
   codeColLabel: string;
   fillBlankRows: boolean;
   nameColMinPx: number;
+
+  // Word/Canva per-element overrides & floating TextBox objects
+  colStyles: Record<string, PrintElementStyle>;
+  rowStyles: Record<string, PrintElementStyle>;
+  regionStyles: Record<string, PrintElementStyle>;
+  textboxes: PrintTextboxObject[];
 
   // Official Khmer header / footer & dates
   deptLine1: string;
@@ -203,9 +286,15 @@ export function createDefaultPrintConfig(
     borderColor: '#000000',
     verticalHeaders: true,
     showCodeCol: true,
-    codeColLabel: 'លេខកូដ',
+    showSchoolRank: true,
+    codeColLabel: 'លេខកូដតេស្ត',
     fillBlankRows: true,
     nameColMinPx: 108,
+
+    colStyles: {},
+    rowStyles: {},
+    regionStyles: {},
+    textboxes: [],
 
     deptLine1: settings.departmentName || 'មន្ទីរអប់រំ យុវជន និងកីឡា',
     deptLine2: '',
@@ -275,6 +364,12 @@ export function loadSavedPrintConfig(
         s.teacherNameOverride ?? overrides?.homeroomTeacher ?? base.teacherNameOverride,
       teacherPhoneOverride:
         s.teacherPhoneOverride ?? overrides?.teacherPhone ?? base.teacherPhoneOverride,
+      showSchoolRank: s.showSchoolRank ?? g.showSchoolRank ?? base.showSchoolRank,
+      // Scoped per-report layout overrides (do not leak table col widths or floating textboxes across unrelated reports)
+      colStyles: s.colStyles && typeof s.colStyles === 'object' ? s.colStyles : {},
+      rowStyles: s.rowStyles && typeof s.rowStyles === 'object' ? s.rowStyles : {},
+      regionStyles: s.regionStyles && typeof s.regionStyles === 'object' ? s.regionStyles : {},
+      textboxes: Array.isArray(s.textboxes) ? s.textboxes : [],
     };
   } catch {
     return base;
@@ -310,6 +405,7 @@ export function savePrintConfig(cfg: GlobalPrintConfig, scope?: string): void {
       borderColor: cfg.borderColor,
       verticalHeaders: cfg.verticalHeaders,
       showCodeCol: cfg.showCodeCol,
+      showSchoolRank: cfg.showSchoolRank,
       codeColLabel: cfg.codeColLabel,
       fillBlankRows: cfg.fillBlankRows,
       nameColMinPx: cfg.nameColMinPx,
@@ -380,6 +476,126 @@ export function computeAutoFitPrintPatch(
     return { bodySizePt: 9, cellPaddingY: 2.5, scalePct: 98 };
   }
   return { bodySizePt: 8, cellPaddingY: 1.5, scalePct: 92 };
+}
+
+export function createDefaultTextbox(existingCount: number): PrintTextboxObject {
+  const offset = (existingCount % 5) * 3;
+  return {
+    id: `tb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    text: 'អត្ថបទថ្មី (TextBox)',
+    xPct: Math.min(60, 32 + offset),
+    yPct: Math.min(72, 16 + offset),
+    widthPct: 28,
+    fontFamily: 'Kantumruy Pro',
+    fontSizePt: 11,
+    color: '#0f172a',
+    bgColor: 'transparent',
+    borderColor: '#64748b',
+    borderWidthPx: 0,
+    bold: false,
+    italic: false,
+    align: 'center',
+    rotationDeg: 0,
+    paddingPx: 4,
+    zIndex: 10 + existingCount,
+    borderRadiusPx: 4,
+  };
+}
+
+function cssRulesFromElementStyle(
+  st: PrintElementStyle,
+  bw: boolean,
+  isCol = false
+): string[] {
+  const rules: string[] = [];
+  if (st.hidden) {
+    rules.push('display: none !important;');
+    return rules;
+  }
+  if (st.fontFamily) rules.push(`font-family: "${st.fontFamily.replace(/"/g, '')}", sans-serif !important;`);
+  if (typeof st.fontSizePt === 'number' && st.fontSizePt > 0) rules.push(`font-size: ${st.fontSizePt}pt !important;`);
+  if (st.color) rules.push(`color: ${bw ? '#000000' : st.color} !important;`);
+  if (st.bgColor && st.bgColor !== 'transparent') {
+    rules.push(`background-color: ${bw ? '#f1f5f9' : st.bgColor} !important;`);
+  }
+  if (typeof st.bold === 'boolean') rules.push(`font-weight: ${st.bold ? 700 : 400} !important;`);
+  if (typeof st.italic === 'boolean') rules.push(`font-style: ${st.italic ? 'italic' : 'normal'} !important;`);
+  if (st.align) rules.push(`text-align: ${st.align} !important;`);
+  if (typeof st.widthMm === 'number' && st.widthMm > 0) {
+    rules.push(`width: ${st.widthMm}mm !important;`);
+    rules.push(`min-width: ${st.widthMm}mm !important;`);
+    if (isCol) rules.push(`max-width: ${st.widthMm}mm !important;`);
+  }
+  if (typeof st.heightMm === 'number' && st.heightMm > 0) {
+    rules.push(`height: ${st.heightMm}mm !important;`);
+  }
+  if (typeof st.paddingY === 'number') {
+    rules.push(`padding-top: ${st.paddingY}px !important;`);
+    rules.push(`padding-bottom: ${st.paddingY}px !important;`);
+  }
+  if (typeof st.paddingX === 'number') {
+    rules.push(`padding-left: ${st.paddingX}px !important;`);
+    rules.push(`padding-right: ${st.paddingX}px !important;`);
+  }
+  return rules;
+}
+
+function escapeCssAttr(val: string): string {
+  return val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+/**
+ * Generates scoped CSS targeting explicit `data-ks-col-id` / `data-ks-row-id` / `data-ks-region`
+ * AND generic `t{idx}_c{col}` / `t{idx}_r{row}` fallback selectors for any table inside `.ks-a4-paper`.
+ */
+export function buildDynamicTableOverrideCss(cfg: GlobalPrintConfig): string {
+  const bw = cfg.colorMode === 'bw';
+  const chunks: string[] = [];
+
+  for (const [colId, st] of Object.entries(cfg.colStyles || {})) {
+    if (!st) continue;
+    const rules = cssRulesFromElementStyle(st, bw, true);
+    if (rules.length === 0) continue;
+    const body = rules.join(' ');
+    const genericMatch = /^t(\d+)_c(\d+)$/.exec(colId);
+    if (genericMatch) {
+      const tIdx = Number(genericMatch[1]);
+      const cIdx = Number(genericMatch[2]) + 1;
+      chunks.push(
+        `.ks-a4-paper [data-ks-auto-table="${tIdx}"] tr > *:nth-child(${cIdx}) { ${body} }`
+      );
+    } else {
+      chunks.push(`.ks-a4-paper [data-ks-col-id="${escapeCssAttr(colId)}"] { ${body} }`);
+    }
+  }
+
+  for (const [rowId, st] of Object.entries(cfg.rowStyles || {})) {
+    if (!st) continue;
+    const rules = cssRulesFromElementStyle(st, bw, false);
+    if (rules.length === 0) continue;
+    const body = rules.join(' ');
+    const genericMatch = /^t(\d+)_r(\d+)$/.exec(rowId);
+    if (genericMatch) {
+      const tIdx = Number(genericMatch[1]);
+      const rIdx = Number(genericMatch[2]);
+      chunks.push(
+        `.ks-a4-paper [data-ks-auto-table="${tIdx}"] tr[data-ks-auto-row="${rIdx}"] > * { ${body} }`
+      );
+    } else {
+      chunks.push(`.ks-a4-paper tr[data-ks-row-id="${escapeCssAttr(rowId)}"] > * { ${body} }`);
+    }
+  }
+
+  for (const [regId, st] of Object.entries(cfg.regionStyles || {})) {
+    if (!st) continue;
+    const rules = cssRulesFromElementStyle(st, bw, false);
+    if (rules.length === 0) continue;
+    chunks.push(
+      `.ks-a4-paper [data-ks-region="${escapeCssAttr(regId)}"], .ks-a4-paper [data-ks-region="${escapeCssAttr(regId)}"] p { ${rules.join(' ')} }`
+    );
+  }
+
+  return chunks.join('\n');
 }
 
 export function buildPrintCssVars(cfg: GlobalPrintConfig): React.CSSProperties {

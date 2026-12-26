@@ -139,6 +139,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [viewZoom, setViewZoom] = useState<'fit' | number>('fit');
   const [fitScale, setFitScale] = useState(1);
   const [autoWidthScale, setAutoWidthScale] = useState(1);
+  const [pageMetrics, setPageMetrics] = useState<{
+    count: number;
+    breaks: Array<{ pageAfter: number; yPx: number }>;
+    totalHeightPx: number;
+  }>({ count: 1, breaks: [], totalHeightPx: 0 });
 
   const [customPresets, setCustomPresets] = useState<PrintPreset[]>(() =>
     loadCustomPrintPresets()
@@ -160,6 +165,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const canvasScrollRef = useRef<HTMLDivElement>(null);
   const dragSnapshotRef = useRef<GlobalPrintConfig | null>(null);
   const measureAutoFitRef = useRef<(() => void) | null>(null);
+  const measurePagesRef = useRef<(() => void) | null>(null);
   const richSelectionRef = useRef<RichSelectionHandle | null>(null);
   const [richSelectionMeta, setRichSelectionMeta] = useState<{ tbId: string; text: string } | null>(null);
   const loadedScopeRef = useRef<string | null>(null);
@@ -331,7 +337,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     cfg.autoFitWidth,
   ]);
 
-  // Dynamic @page rule matching selected ISO A-series paper size & orientation (1:1 Save-to-PDF parity)
+  // Dynamic @page rule matching selected ISO A-series paper size, orientation & exact margins
+  // (native @page margins eliminate Chrome bottom-padding/box-decoration-break clipping on multi-page prints!)
   useEffect(() => {
     if (!open) return;
     const styleId = 'ks-dynamic-page-style';
@@ -341,13 +348,147 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       el.id = styleId;
       document.head.appendChild(el);
     }
-    // Set @page margin to 0mm so `.ks-a4-paper`'s physical mm dimensions + padding match the modal 1:1
-    // (and suppress Chrome's default URL/date header & footer lines).
-    el.textContent = `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: 0mm; } body.ks-printing-modal .ks-a4-paper { width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; } }`;
+    el.textContent = `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm; } body.ks-printing-modal .ks-print-overlay-layer { top: -${cfg.marginTopMm}mm !important; left: -${cfg.marginLeftMm}mm !important; right: -${cfg.marginRightMm}mm !important; bottom: 0 !important; } }`;
     return () => {
       el?.remove();
     };
-  }, [open, paperWidthMm, paperMinHeightMm]);
+  }, [
+    open,
+    paperWidthMm,
+    paperMinHeightMm,
+    cfg.marginTopMm,
+    cfg.marginRightMm,
+    cfg.marginBottomMm,
+    cfg.marginLeftMm,
+  ]);
+
+  // Measure REAL printed page count & exact page-break Y positions (accounting for repeating <thead>, break-inside:avoid rows & TextBoxes)
+  useLayoutEffect(() => {
+    if (!open) return;
+    const PX_PER_MM = 3.7795275591;
+
+    const measurePages = () => {
+      const paperEl = paperRef.current;
+      const contentEl = contentRef.current;
+      if (!paperEl || !contentEl) return;
+
+      const paperRect = paperEl.getBoundingClientRect();
+      const paperCssWidth = Math.max(paperEl.offsetWidth || paperWidthMm * PX_PER_MM, 1);
+      const scale = paperRect.width / paperCssWidth || 1;
+      const marginTopPx = cfg.marginTopMm * PX_PER_MM;
+      const pageInnerPx = Math.max(
+        40,
+        (paperMinHeightMm - cfg.marginTopMm - cfg.marginBottomMm) * PX_PER_MM
+      );
+
+      // Compute content top/bottom in `.ks-a4-paper` unscaled CSS px
+      const contentRect = contentEl.getBoundingClientRect();
+      const contentTopPx = Math.max(0, (contentRect.top - paperRect.top) / scale);
+      let maxBottomPx = contentTopPx + contentRect.height / scale;
+
+      // Also include visible free-floating TextBoxes in total height calculation
+      paperEl.querySelectorAll('[data-ks-textbox]').forEach((node) => {
+        const bRect = node.getBoundingClientRect();
+        const bBottom = (bRect.bottom - paperRect.top) / scale;
+        if (bBottom > maxBottomPx) maxBottomPx = bBottom;
+      });
+
+      const toPaperY = (rectTop: number) => (rectTop - paperRect.top) / scale;
+      const toPaperBottom = (rectBottom: number) => (rectBottom - paperRect.top) / scale;
+
+      // Collect atomic break-safe rows & blocks in document order
+      type AtomicBlock = { top: number; bottom: number; theadH: number };
+      const blocks: AtomicBlock[] = [];
+      const seenTables = new WeakSet<Element>();
+      const tableTheadH = new WeakMap<Element, number>();
+
+      contentEl.querySelectorAll('table').forEach((tbl) => {
+        if (seenTables.has(tbl)) return;
+        seenTables.add(tbl);
+        const thead = tbl.querySelector('thead');
+        const tH = thead ? thead.getBoundingClientRect().height / scale : 0;
+        tableTheadH.set(tbl, tH);
+      });
+
+      const atomicNodes = Array.from(contentEl.querySelectorAll('tbody tr, .break-inside-avoid'));
+      atomicNodes.forEach((node) => {
+        // Avoid double-counting a tr inside a break-inside-avoid wrapper that is already smaller than a page
+        if (node.tagName !== 'TR' && node.querySelector('tbody tr')) return;
+        const r = node.getBoundingClientRect();
+        if (r.height <= 0) return;
+        const tbl = node.tagName === 'TR' ? node.closest('table') : null;
+        const theadH = tbl ? tableTheadH.get(tbl) || 0 : 0;
+        blocks.push({ top: toPaperY(r.top), bottom: toPaperBottom(r.bottom), theadH });
+      });
+      blocks.sort((a, b) => a.top - b.top);
+
+      // Subtract tiny 1px print-rounding tolerance so a snug 1-page doc never falsely reports 2 pages
+      const contentStart = Math.min(contentTopPx, marginTopPx);
+      let limitY = contentStart + pageInnerPx + 1;
+      const breaks: Array<{ pageAfter: number; yPx: number }> = [];
+
+      for (const blk of blocks) {
+        if (blk.bottom <= limitY) continue;
+        // Skip impossible single blocks taller than a full page
+        if (blk.bottom - blk.top > pageInnerPx * 0.96) continue;
+        if (blk.top > contentStart + 8 && (breaks.length === 0 || blk.top > breaks[breaks.length - 1].yPx + 12)) {
+          breaks.push({ pageAfter: breaks.length + 1, yPx: Number(blk.top.toFixed(1)) });
+          const nextUsable = Math.max(pageInnerPx * 0.35, pageInnerPx - (blk.theadH > 0 && blk.theadH < pageInnerPx * 0.45 ? blk.theadH : 0));
+          limitY = blk.top + nextUsable;
+        }
+      }
+
+      // Catch trailing overflow beyond the last atomic block (e.g., long text docs without tables)
+      while (maxBottomPx > limitY + 2 && breaks.length < 40) {
+        const yPx = Number(limitY.toFixed(1));
+        breaks.push({ pageAfter: breaks.length + 1, yPx });
+        limitY += pageInnerPx;
+      }
+
+      const count = breaks.length + 1;
+      const totalHeightPx = Math.ceil(Math.max(paperMinHeightMm * PX_PER_MM, maxBottomPx + cfg.marginBottomMm * PX_PER_MM));
+
+      setPageMetrics((prev) => {
+        if (
+          prev.count === count &&
+          Math.abs(prev.totalHeightPx - totalHeightPx) < 2 &&
+          prev.breaks.length === breaks.length &&
+          prev.breaks.every((b, idx) => Math.abs(b.yPx - breaks[idx].yPx) < 2)
+        ) {
+          return prev;
+        }
+        return { count, breaks, totalHeightPx };
+      });
+    };
+
+    measurePagesRef.current = measurePages;
+    measurePages();
+    const raf = window.requestAnimationFrame(measurePages);
+    const t = window.setTimeout(measurePages, 240);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measurePages) : null;
+    if (ro && contentRef.current) ro.observe(contentRef.current);
+    let cancelled = false;
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (!cancelled) measurePages();
+      });
+    }
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+      ro?.disconnect();
+    };
+  }, [
+    open,
+    cfg,
+    paperWidthMm,
+    paperMinHeightMm,
+    effectiveContentZoom,
+    cfg.marginTopMm,
+    cfg.marginBottomMm,
+    exportingPng,
+  ]);
 
   // Dynamic per-column / per-row / per-region override CSS (works on ALL reports!)
   const dynamicOverrideCss = useMemo(() => buildDynamicTableOverrideCss(cfg), [cfg]);
@@ -1104,6 +1245,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const handlePrint = () => {
     measureAutoFitRef.current?.();
+    measurePagesRef.current?.();
     setSelection(null);
     setShowRawTokens(false);
     document.documentElement.classList.add('ks-printing-modal-html');
@@ -1992,9 +2134,20 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               <Printer className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
-                {cfg.paperSize} Studio — កែទម្រង់ & Print
-              </h3>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                  {cfg.paperSize} Studio — កែទម្រង់ & Print
+                </h3>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold border ${
+                    pageMetrics.count > 1
+                      ? 'bg-amber-50 text-amber-900 border-amber-300'
+                      : 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                  }`}
+                >
+                  {pageMetrics.count} ទំព័រ
+                </span>
+              </div>
               <p className="text-[10px] text-slate-500 truncate">
                 {cfg.paperSize} ({paperWidthMm}×{paperMinHeightMm}mm){' '}
                 {cfg.orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'} •{' '}
@@ -2081,7 +2234,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         </div>
 
         {/* Main 2-Pane Workspace */}
-        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden relative">
+        <div className="ks-print-modal-body flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden relative">
           {/* Desktop Left Word/Canva Sidebar */}
           <aside
             data-ks-keep-edit="1"
@@ -2091,18 +2244,40 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           </aside>
 
           {/* Center Zoomable A4 Canvas Desk */}
-          <div className="flex-1 min-h-0 flex flex-col bg-slate-200/85 overflow-hidden">
-            {/* Compact Zoom Strip */}
+          <div className="ks-print-modal-desk flex-1 min-h-0 flex flex-col bg-slate-200/85 overflow-hidden">
+            {/* Compact Zoom & Real Page Count Strip */}
             <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-100/90 border-b border-slate-300/60 text-[10.5px] no-print">
-              <span className="font-bold text-slate-600 truncate">
-                {selection
-                  ? `កំពុងជ្រើស៖ ${
-                      selection.kind === 'textbox'
-                        ? 'TextBox'
-                        : selection.label
-                    }`
-                  : 'ចុចលើក្បាល / តារាង / TextBox ដើម្បីកែ'}
-              </span>
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`shrink-0 inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-extrabold border ${
+                    pageMetrics.count > 1
+                      ? 'bg-amber-100 text-amber-950 border-amber-300'
+                      : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                  }`}
+                >
+                  <FileText className="h-3 w-3" />
+                  {pageMetrics.count} ទំព័រ
+                </span>
+                {pageMetrics.count > 1 && (
+                  <button
+                    type="button"
+                    onClick={handleApplyAutoFit}
+                    className="hidden sm:inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 shrink-0"
+                  >
+                    <Maximize2 className="h-2.5 w-2.5" />
+                    បង្រួម ១ ទំព័រ
+                  </button>
+                )}
+                <span className="font-bold text-slate-600 truncate hidden md:inline">
+                  {selection
+                    ? `កំពុងជ្រើស៖ ${
+                        selection.kind === 'textbox' ? 'TextBox' : selection.label
+                      }`
+                    : pageMetrics.count > 1
+                    ? 'បន្ទាត់ដាច់ពណ៌ក្រហមបង្ហាញកន្លែងឆ្លងទំព័រជាក់ស្ដែង'
+                    : 'ចុចលើក្បាល / តារាង / TextBox ដើម្បីកែ'}
+                </span>
+              </div>
               <div className="flex items-center gap-1 shrink-0">
                 {(['fit', 60, 80, 100, 120] as const).map((z) => (
                   <button
@@ -2126,12 +2301,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               ref={canvasScrollRef}
               className="ks-print-modal-canvas flex-1 min-h-0 overflow-auto p-2.5 sm:p-5 flex items-start justify-center"
             >
-              {/* Scaled wrapper keeps exact scrollbars on screen; reset to block/auto during Chrome Print */}
+              {/* Scaled wrapper keeps exact scrollbars on screen across ALL pages; reset to block/auto during Chrome Print */}
               <div
                 className="ks-print-paper-wrap"
                 style={{
                   width: `${paperPxW * effectivePreviewScale}px`,
-                  minHeight: `${paperPxH * effectivePreviewScale}px`,
+                  minHeight: `${Math.max(paperPxH, pageMetrics.totalHeightPx) * effectivePreviewScale}px`,
                   position: 'relative',
                   flexShrink: 0,
                 }}
@@ -2167,33 +2342,60 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     {renderContent(resolvedCfg)}
                   </div>
 
-                  {/* Free-floating draggable TextBox objects */}
-                  <PrintCanvasOverlay
-                    textboxes={cfg.textboxes || []}
-                    selectedId={selection?.kind === 'textbox' ? selection.id : null}
-                    paperRef={paperRef}
-                    bw={cfg.colorMode === 'bw'}
-                    hideChrome={exportingPng}
-                    liveMap={liveMap}
-                    showRawTokens={showRawTokens && !exportingPng}
-                    onSelect={(id) => {
-                      setSelection({ kind: 'textbox', id });
-                      setActiveTab('select');
-                      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                        setMobileSheetOpen(true);
-                      }
-                    }}
-                    onUpdate={handleUpdateTextbox}
-                    onDuplicate={handleDuplicateTextbox}
-                    onDelete={handleDeleteTextbox}
-                    onToggleLock={handleToggleLockTextbox}
-                    onQuickSplit={(id) => {
-                      const tb = cfg.textboxes.find((x) => x.id === id);
-                      if (tb) handleSplitTextbox(id, /\r?\n/.test(tb.text) ? 'lines' : 'words');
-                    }}
-                    onRichSelectionChange={handleRichSelectionChange}
-                    onCommitDrag={commitPendingDrag}
-                  />
+                  {/* Live Page-Break Guides (screen only — shows EXACT split points between Page 1, 2, 3...) */}
+                  {!exportingPng && pageMetrics.count > 1 && (
+                    <div className="ks-editor-chrome no-print pointer-events-none absolute inset-0 z-[44]">
+                      <span
+                        style={{ top: '4px', right: '6px' }}
+                        className="absolute rounded-md bg-slate-900/80 px-1.5 py-0.5 text-[9.5px] font-extrabold text-white shadow"
+                      >
+                        ទំព័រ 1 / {pageMetrics.count}
+                      </span>
+                      {pageMetrics.breaks.map((brk) => (
+                        <div
+                          key={brk.pageAfter}
+                          style={{ top: `${brk.yPx}px` }}
+                          className="absolute inset-x-0 -translate-y-1/2 flex items-center"
+                        >
+                          <div className="flex-1 border-t-2 border-dashed border-rose-500 shadow-[0_1px_0_rgba(255,255,255,0.9)]" />
+                          <span className="shrink-0 mx-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[9.5px] font-extrabold text-white shadow-md whitespace-nowrap">
+                            ✂ ឆ្លងទំព័រ {brk.pageAfter} → ទំព័រ {brk.pageAfter + 1} / {pageMetrics.count}
+                          </span>
+                          <div className="flex-1 border-t-2 border-dashed border-rose-500 shadow-[0_1px_0_rgba(255,255,255,0.9)]" />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Free-floating draggable TextBox objects (exact outer-edge alignment on print!) */}
+                  <div className="ks-print-overlay-layer pointer-events-none absolute inset-0 overflow-visible">
+                    <PrintCanvasOverlay
+                      textboxes={cfg.textboxes || []}
+                      selectedId={selection?.kind === 'textbox' ? selection.id : null}
+                      paperRef={paperRef}
+                      bw={cfg.colorMode === 'bw'}
+                      hideChrome={exportingPng}
+                      liveMap={liveMap}
+                      showRawTokens={showRawTokens && !exportingPng}
+                      onSelect={(id) => {
+                        setSelection({ kind: 'textbox', id });
+                        setActiveTab('select');
+                        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                          setMobileSheetOpen(true);
+                        }
+                      }}
+                      onUpdate={handleUpdateTextbox}
+                      onDuplicate={handleDuplicateTextbox}
+                      onDelete={handleDeleteTextbox}
+                      onToggleLock={handleToggleLockTextbox}
+                      onQuickSplit={(id) => {
+                        const tb = cfg.textboxes.find((x) => x.id === id);
+                        if (tb) handleSplitTextbox(id, /\r?\n/.test(tb.text) ? 'lines' : 'words');
+                      }}
+                      onRichSelectionChange={handleRichSelectionChange}
+                      onCommitDrag={commitPendingDrag}
+                    />
+                  </div>
 
                   {/* Interactive Column Width Drag Handle (on selected TH) */}
                   {!exportingPng && colResizeHandle && (

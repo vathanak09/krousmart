@@ -260,7 +260,10 @@ input[type="number"].no-spinner {
     padding: 0 !important;
     width: auto !important;
     height: auto !important;
+    min-height: 0 !important;
     overflow: visible !important;
+    overflow-x: visible !important;
+    overflow-y: visible !important;
     background: #ffffff !important;
   }
 
@@ -361,11 +364,20 @@ input[type="number"].no-spinner {
     background: #ffffff !important;
   }
 
+  body.ks-printing-modal .ks-print-modal-body,
+  body.ks-printing-modal .ks-print-modal-desk,
   body.ks-printing-modal .ks-print-modal-canvas {
     display: block !important;
+    position: static !important;
+    flex: none !important;
     background: #ffffff !important;
     padding: 0 !important;
     margin: 0 !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
     overflow: visible !important;
   }
 
@@ -377,14 +389,20 @@ input[type="number"].no-spinner {
     min-height: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
+    overflow: visible !important;
   }
 
-  /* Keep exact ISO paper mm width/min-height, inline padding (margins cloned per page), and exact inner content zoom for 1:1 Save-to-PDF parity */
+  /* Native @page handles top/bottom/left/right margins across EVERY page cleanly (eliminates Chromium box-decoration-break bottom clipping!) */
   body.ks-printing-modal .ks-a4-paper {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 0 !important;
+    height: auto !important;
     margin: 0 !important;
+    padding: 0 !important;
     box-sizing: border-box !important;
-    box-decoration-break: clone !important;
-    -webkit-box-decoration-break: clone !important;
+    box-decoration-break: slice !important;
+    -webkit-box-decoration-break: slice !important;
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
@@ -396,6 +414,7 @@ input[type="number"].no-spinner {
     width: auto !important;
     max-width: none !important;
     box-sizing: border-box !important;
+    padding-bottom: 1.5mm !important;
   }
 
   body.ks-printing-modal .ks-a4-paper,
@@ -416,9 +435,23 @@ input[type="number"].no-spinner {
     display: table-header-group;
   }
 
-  body.ks-printing-modal .ks-a4-paper tr {
+  body.ks-printing-modal .ks-a4-paper tfoot {
+    display: table-footer-group;
+  }
+
+  body.ks-printing-modal .ks-a4-paper tr,
+  body.ks-printing-modal .ks-a4-paper td,
+  body.ks-printing-modal .ks-a4-paper th {
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+
+  body.ks-printing-modal .ks-a4-paper p,
+  body.ks-printing-modal .ks-a4-paper h1,
+  body.ks-printing-modal .ks-a4-paper h2,
+  body.ks-printing-modal .ks-a4-paper h3 {
+    orphans: 2;
+    widows: 2;
   }
 }
 

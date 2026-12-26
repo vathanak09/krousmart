@@ -63,6 +63,8 @@ interface PrintTableToolsPanelProps {
   cfg: GlobalPrintConfig;
   selection: PrintSelection;
   cellRange: CellRangeRef | null;
+  multiSelectMode: boolean;
+  onToggleMultiSelectMode: () => void;
   hideColumnMode: boolean;
   showSchoolRankToggle: boolean;
   onPatchCfg: (patch: Partial<GlobalPrintConfig>) => void;
@@ -84,6 +86,8 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
   cfg,
   selection,
   cellRange,
+  multiSelectMode,
+  onToggleMultiSelectMode,
   hideColumnMode,
   showSchoolRankToggle,
   onPatchCfg,
@@ -454,13 +458,25 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
               បញ្ចូលប្រអប់ (Merge Cells)
             </span>
             <p className="text-[10px] text-sky-900 leading-snug">
-              កាន់ <strong>Shift + Click</strong> លើក្រឡា ២ ឬច្រើនក្នុងតារាង ដើម្បីជ្រើសជួរ Merge
+              អូសម៉ៅស៍លើប្រអប់ (Drag) ឬ <strong>Shift + Click</strong> ឬបើករបៀប <strong>«ជ្រើសច្រើនប្រអប់»</strong> (សម្រាប់ទូរស័ព្ទ)
               {cellRange && (
                 <span className="ml-1 inline-block rounded bg-white border border-sky-300 px-1.5 font-extrabold text-sky-900">
-                  R{cellRange.startRow + 1}:C{cellRange.startCol + 1} → R{cellRange.endRow + 1}:C{cellRange.endCol + 1}
+                  R{cellRange.startRow + 1}:C{cellRange.startCol + 1} → R{cellRange.endRow + 1}:C{cellRange.endCol + 1} (
+                  {(cellRange.endRow - cellRange.startRow + 1) * (cellRange.endCol - cellRange.startCol + 1)})
                 </span>
               )}
             </p>
+            <button
+              type="button"
+              onClick={onToggleMultiSelectMode}
+              className={`w-full rounded-lg border py-1.5 text-[10.5px] font-extrabold transition ${
+                multiSelectMode
+                  ? 'border-sky-600 bg-sky-600 text-white shadow-xs'
+                  : 'border-sky-300 bg-white text-sky-900 hover:bg-sky-100'
+              }`}
+            >
+              {multiSelectMode ? '✓ កំពុងជ្រើសច្រើនប្រអប់ (ចុចប្រអប់ចុងក្រោយ)' : 'បើករបៀបជ្រើសច្រើនប្រអប់ (Touch/Click)'}
+            </button>
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"

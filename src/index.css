@@ -589,10 +589,31 @@ input[type="number"].no-spinner {
   background-color: rgba(219, 234, 254, 0.28) !important;
 }
 
+.ks-a4-interactive table tr > *.ks-cell-range,
 .ks-a4-interactive .ks-cell-range {
-  outline: 1.5px solid #0284c7 !important;
+  outline: 2px solid #0284c7 !important;
   outline-offset: -1px !important;
-  background-color: rgba(186, 230, 253, 0.45) !important;
+  box-shadow: inset 0 0 0 9999px rgba(14, 165, 233, 0.22) !important;
+  position: relative;
+}
+
+.ks-a4-interactive table tr > *.ks-cell-range-edge-top {
+  border-top: 2px solid #0369a1 !important;
+}
+.ks-a4-interactive table tr > *.ks-cell-range-edge-bottom {
+  border-bottom: 2px solid #0369a1 !important;
+}
+.ks-a4-interactive table tr > *.ks-cell-range-edge-left {
+  border-left: 2px solid #0369a1 !important;
+}
+.ks-a4-interactive table tr > *.ks-cell-range-edge-right {
+  border-right: 2px solid #0369a1 !important;
+}
+
+.ks-a4-interactive table.ks-table-dragging,
+.ks-a4-interactive table.ks-table-dragging * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
 }
 
 .ks-a4-paper {

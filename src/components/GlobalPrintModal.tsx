@@ -171,8 +171,18 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     currentWidthPx: number;
   } | null>(null);
   const [cellRange, setCellRange] = useState<CellRangeRef | null>(null);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [tableCtxMenu, setTableCtxMenu] = useState<TableContextMenuState | null>(null);
   const anchorCellRef = useRef<{ tableIdx: number; row: number; col: number } | null>(null);
+  const cellDragRef = useRef<{
+    active: boolean;
+    tableIdx: number;
+    startRow: number;
+    startCol: number;
+    moved: boolean;
+    tableEl: HTMLTableElement | null;
+  } | null>(null);
+  const justDraggedRangeRef = useRef(false);
 
   const paperRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -540,11 +550,26 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     });
 
     // 2. Clear previous selection classes
-    root.querySelectorAll('.ks-sel-active, .ks-col-selected, .ks-row-selected, .ks-cell-range').forEach((node) => {
-      node.classList.remove('ks-sel-active', 'ks-col-selected', 'ks-row-selected', 'ks-cell-range');
+    root.querySelectorAll(
+      '.ks-sel-active, .ks-col-selected, .ks-row-selected, .ks-cell-range, .ks-cell-range-edge-top, .ks-cell-range-edge-bottom, .ks-cell-range-edge-left, .ks-cell-range-edge-right'
+    ).forEach((node) => {
+      node.classList.remove(
+        'ks-sel-active',
+        'ks-col-selected',
+        'ks-row-selected',
+        'ks-cell-range',
+        'ks-cell-range-edge-top',
+        'ks-cell-range-edge-bottom',
+        'ks-cell-range-edge-left',
+        'ks-cell-range-edge-right'
+      );
     });
 
-    // 2b. Highlight Shift+Click multi-cell range for Merge / Group
+    const isMultiRange = Boolean(
+      cellRange && (cellRange.endRow > cellRange.startRow || cellRange.endCol > cellRange.startCol)
+    );
+
+    // 2b. Highlight multi-cell range rectangle cleanly (beats zebra striping & header backgrounds!)
     if (!exportingPng && cellRange) {
       const tbl = root.querySelector(`table[data-ks-auto-table="${cellRange.tableIdx}"]`) as HTMLTableElement | null;
       if (tbl) {
@@ -553,13 +578,22 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           const tr = rows[r];
           if (!tr) continue;
           for (let c = cellRange.startCol; c <= cellRange.endCol; c++) {
-            tr.cells[c]?.classList.add('ks-cell-range');
+            const cellEl = tr.cells[c];
+            if (!cellEl || cellEl.style.display === 'none') continue;
+            if (isMultiRange || multiSelectMode) {
+              cellEl.classList.add('ks-cell-range');
+              if (r === cellRange.startRow) cellEl.classList.add('ks-cell-range-edge-top');
+              if (r === cellRange.endRow) cellEl.classList.add('ks-cell-range-edge-bottom');
+              if (c === cellRange.startCol) cellEl.classList.add('ks-cell-range-edge-left');
+              if (c === cellRange.endCol) cellEl.classList.add('ks-cell-range-edge-right');
+            }
           }
         }
       }
     }
 
-    if (exportingPng || !selection) {
+    // When a multi-cell range is active, hide single col/row highlight so the exact selected rectangle pops clearly!
+    if (exportingPng || isMultiRange || !selection) {
       setColResizeHandle(null);
       return;
     }
@@ -628,7 +662,34 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     }
 
     setColResizeHandle(null);
-  }, [open, selection, cellRange, cfg, exportingPng, paperWidthMm]);
+  }, [open, selection, cellRange, multiSelectMode, cfg, exportingPng, paperWidthMm]);
+
+  // Global pointerup listener finishes mouse drag-to-select across table cells smoothly
+  useEffect(() => {
+    if (!open) return;
+    const endDrag = () => {
+      const d = cellDragRef.current;
+      if (!d) return;
+      d.tableEl?.classList.remove('ks-table-dragging');
+      if (d.moved) {
+        justDraggedRangeRef.current = true;
+        setActiveTab('table');
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setMobileSheetOpen(true);
+        }
+        window.setTimeout(() => {
+          justDraggedRangeRef.current = false;
+        }, 80);
+      }
+      cellDragRef.current = null;
+    };
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+    return () => {
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('pointercancel', endDrag);
+    };
+  }, [open]);
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -1323,31 +1384,91 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     [patchCfg]
   );
 
-  // Paper click delegation (select ANY region, column, or row across ALL report components)
+  // Helper to resolve exact table/row/col coordinates (handles injected & bottom rows accurately!)
+  const resolveCellCoords = (target: HTMLElement | null) => {
+    if (!target || target.closest('[data-ks-textbox]') || target.closest('.ks-editor-chrome')) return null;
+    const cell = target.closest('th, td') as HTMLTableCellElement | null;
+    if (!cell || cell.isContentEditable) return null;
+    const tr = cell.closest('tr') as HTMLTableRowElement | null;
+    const tbl = cell.closest('table') as HTMLTableElement | null;
+    if (!tr || !tbl) return null;
+    const tIdx = Number(tbl.getAttribute('data-ks-auto-table') || 0);
+    const allRows = Array.from(tbl.querySelectorAll('tr'));
+    const rIdx = Math.max(0, allRows.indexOf(tr));
+    const cIdx = cell.cellIndex;
+    return { cell, tr, tbl, tIdx, rIdx, cIdx };
+  };
+
+  // Pointer drag start on table cells (like Google Sheets / Excel drag-to-select range!)
+  const handlePaperPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || e.pointerType === 'touch') return;
+    const hit = resolveCellCoords(e.target as HTMLElement | null);
+    if (!hit) return;
+
+    // Prevent native blue browser text highlight when Shift/Ctrl-clicking or dragging across cells
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
+    }
+
+    cellDragRef.current = {
+      active: true,
+      tableIdx: hit.tIdx,
+      startRow: hit.rIdx,
+      startCol: hit.cIdx,
+      moved: false,
+      tableEl: hit.tbl,
+    };
+  };
+
+  const handlePaperPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = cellDragRef.current;
+    if (!d || !d.active) return;
+    const elUnder = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+    const hit = resolveCellCoords(elUnder);
+    if (!hit || hit.tIdx !== d.tableIdx) return;
+
+    if (hit.rIdx !== d.startRow || hit.cIdx !== d.startCol) {
+      if (!d.moved) {
+        d.moved = true;
+        d.tableEl?.classList.add('ks-table-dragging');
+        window.getSelection()?.removeAllRanges();
+      }
+      anchorCellRef.current = { tableIdx: d.tableIdx, row: d.startRow, col: d.startCol };
+      setCellRange({
+        tableIdx: d.tableIdx,
+        startRow: Math.min(d.startRow, hit.rIdx),
+        endRow: Math.max(d.startRow, hit.rIdx),
+        startCol: Math.min(d.startCol, hit.cIdx),
+        endCol: Math.max(d.startCol, hit.cIdx),
+      });
+    }
+  };
+
+  // Paper click delegation (select ANY region, column, row, or multi-cell range across ALL report components)
   const handlePaperClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (justDraggedRangeRef.current) {
+      justDraggedRangeRef.current = false;
+      return;
+    }
     const target = e.target as HTMLElement | null;
     if (!target || target.closest('[data-ks-textbox]') || target.closest('.ks-editor-chrome')) {
       return;
     }
 
-    const cell = target.closest('th, td') as HTMLTableCellElement | null;
-    if (cell) {
-      const tr = cell.closest('tr') as HTMLTableRowElement | null;
-      const tbl = cell.closest('table') as HTMLTableElement | null;
-      const tIdx = Number(tbl?.getAttribute('data-ks-auto-table') || 0);
-      const rIdx = Number(tr?.getAttribute('data-ks-auto-row') || 0);
-      const cIdx = cell.cellIndex;
-
+    const hit = resolveCellCoords(target);
+    if (hit) {
+      const { cell, tr, tbl, tIdx, rIdx, cIdx } = hit;
       const explicitColId = cell.getAttribute('data-ks-col-id');
       const explicitColLabel = cell.getAttribute('data-ks-col-label');
-      const explicitRowId = tr?.getAttribute('data-ks-row-id');
-      const explicitRowLabel = tr?.getAttribute('data-ks-row-label');
+      const explicitRowId = tr.getAttribute('data-ks-row-id');
+      const explicitRowLabel = tr.getAttribute('data-ks-row-label');
 
       const colId = explicitColId || `t${tIdx}_c${cIdx}`;
       const rowId = explicitRowId || `t${tIdx}_r${rIdx}`;
 
       let colLabel = explicitColLabel || '';
-      if (!colLabel && tbl) {
+      if (!colLabel) {
         const thMatch = tbl.querySelector(`thead tr > *:nth-child(${cIdx + 1})`);
         colLabel = (thMatch?.textContent || '').trim().slice(0, 28) || `ជួរឈរទី ${cIdx + 1}`;
       }
@@ -1355,9 +1476,13 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
       const preferRow = cell.getAttribute('data-ks-row-select') === '1' || (cell.tagName === 'TD' && cIdx === 0);
 
-      // Shift+Click builds a multi-cell rectangle for Merge Cells / Group Rows or Columns!
-      if (e.shiftKey && anchorCellRef.current && anchorCellRef.current.tableIdx === tIdx) {
+      // Multi-cell rectangle via Shift+Click, Ctrl/Cmd+Click, OR Mobile/Touch Multi-Select Mode!
+      const extendSelection = (e.shiftKey || e.ctrlKey || e.metaKey || multiSelectMode) && anchorCellRef.current && anchorCellRef.current.tableIdx === tIdx;
+      if (extendSelection && anchorCellRef.current) {
+        window.getSelection()?.removeAllRanges();
         const a = anchorCellRef.current;
+        const rows = Math.abs(rIdx - a.row) + 1;
+        const cols = Math.abs(cIdx - a.col) + 1;
         setCellRange({
           tableIdx: tIdx,
           startRow: Math.min(a.row, rIdx),
@@ -1366,12 +1491,18 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           endCol: Math.max(a.col, cIdx),
         });
         setActiveTab('table');
-        showNotice('បានជ្រើសជួរប្រអប់ — ចុច Merge ឬ Group ក្នុងផ្ទាំង «តារាង»');
+        showNotice(`បានជ្រើស ${rows}×${cols} (${rows * cols} ប្រអប់) — ចុច Merge / Group!`);
         return;
       }
 
       anchorCellRef.current = { tableIdx: tIdx, row: rIdx, col: cIdx };
       setCellRange({ tableIdx: tIdx, startRow: rIdx, endRow: rIdx, startCol: cIdx, endCol: cIdx });
+
+      if (multiSelectMode) {
+        setActiveTab('table');
+        showNotice(`បានជ្រើសចំណុចចាប់ផ្ដើម R${rIdx + 1}:C${cIdx + 1} — ចុចប្រអប់ទី ២`);
+        return;
+      }
 
       if (preferRow) {
         setSelection({
@@ -2257,6 +2388,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           cfg={cfg}
           selection={selection}
           cellRange={cellRange}
+          multiSelectMode={multiSelectMode}
+          onToggleMultiSelectMode={() => setMultiSelectMode((v) => !v)}
           hideColumnMode={hideColumnMode}
           showSchoolRankToggle={showSchoolRankToggle}
           onPatchCfg={patchCfg}
@@ -2596,15 +2729,48 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     បង្រួម ១ ទំព័រ
                   </button>
                 )}
-                <span className="font-bold text-slate-600 truncate hidden md:inline">
-                  {selection
-                    ? `កំពុងជ្រើស៖ ${
-                        selection.kind === 'textbox' ? 'TextBox' : selection.label
-                      }`
-                    : pageMetrics.count > 1
-                    ? 'បន្ទាត់ដាច់ពណ៌ក្រហមបង្ហាញកន្លែងឆ្លងទំព័រជាក់ស្ដែង'
-                    : 'ចុចលើក្បាល / តារាង / TextBox ដើម្បីកែ'}
-                </span>
+                {cellRange && (cellRange.endRow > cellRange.startRow || cellRange.endCol > cellRange.startCol) ? (
+                  <div className="flex items-center gap-1 rounded-md border border-sky-300 bg-sky-100 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-950 shrink-0">
+                    <span>
+                      ⊞ {cellRange.endRow - cellRange.startRow + 1}×{cellRange.endCol - cellRange.startCol + 1}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleMergeSelectedCells}
+                      className="rounded bg-sky-600 px-1.5 py-0.2 text-white hover:bg-sky-700"
+                    >
+                      Merge
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleGroupRows}
+                      className="hidden sm:inline rounded bg-white border border-sky-300 px-1.5 text-sky-900 hover:bg-sky-50"
+                    >
+                      Group
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCellRange(null);
+                        setMultiSelectMode(false);
+                      }}
+                      className="rounded px-1 text-sky-700 hover:bg-sky-200"
+                      aria-label="បោះបង់"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ) : (
+                  <span className="font-bold text-slate-600 truncate hidden md:inline">
+                    {selection
+                      ? `កំពុងជ្រើស៖ ${
+                          selection.kind === 'textbox' ? 'TextBox' : selection.label
+                        }`
+                      : pageMetrics.count > 1
+                      ? 'បន្ទាត់ដាច់ពណ៌ក្រហមបង្ហាញកន្លែងឆ្លងទំព័រជាក់ស្ដែង'
+                      : 'អូសលើក្រឡា / Shift+Click ដើម្បីជ្រើសច្រើនប្រអប់'}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 {(['fit', 60, 80, 100, 120] as const).map((z) => (
@@ -2641,6 +2807,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               >
                 <div
                   ref={paperRef}
+                  onPointerDown={handlePaperPointerDown}
+                  onPointerMove={handlePaperPointerMove}
                   onClick={handlePaperClick}
                   onContextMenu={handlePaperContextMenu}
                   className={`ks-a4-paper bg-white shadow-xl border border-slate-300/80 ${

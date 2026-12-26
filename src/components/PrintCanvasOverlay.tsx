@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { Copy, Lock, Move, Scissors, Trash2, Unlock } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Bold, Copy, Lock, Move, Pencil, Scissors, Trash2, Unlock } from 'lucide-react';
 import {
   colorWithOpacity,
   PrintTextboxObject,
@@ -80,15 +80,33 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
   const [snapX, setSnapX] = useState<number | null>(null);
   const [snapY, setSnapY] = useState<number | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (editingId && selectedId !== editingId) {
+      setEditingId(null);
+    }
+  }, [selectedId, editingId]);
+
+  useEffect(() => {
+    if (editingId) {
+      window.setTimeout(() => {
+        editTextareaRef.current?.focus();
+        editTextareaRef.current?.select();
+      }, 15);
+    }
+  }, [editingId]);
 
   const dragRef = useRef<{
     id: string;
-    mode: 'move' | 'resize';
+    mode: 'move' | 'resize' | 'scale';
     startClientX: number;
     startClientY: number;
     origX: number;
     origY: number;
     origW: number;
+    origFontPt: number;
     paperW: number;
     paperH: number;
     boxW: number;
@@ -107,9 +125,9 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
   const startPointer = (
     e: React.PointerEvent,
     tb: PrintTextboxObject,
-    mode: 'move' | 'resize'
+    mode: 'move' | 'resize' | 'scale'
   ) => {
-    if (hideChrome) return;
+    if (hideChrome || editingId === tb.id) return;
     if (tb.locked) {
       e.stopPropagation();
       onSelect(tb.id);
@@ -133,6 +151,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
       origX: tb.xPct,
       origY: tb.yPct,
       origW: tb.widthPct,
+      origFontPt: tb.fontSizePt,
       paperW: Math.max(pRect.width, 1),
       paperH: Math.max(pRect.height, 1),
       boxW: bRect?.width || 100,
@@ -188,6 +207,11 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
         },
         false
       );
+    } else if (d.mode === 'scale') {
+      const nextW = Math.max(6, Math.min(98 - d.origX, d.origW + dxPct));
+      const ratio = nextW / Math.max(d.origW, 1);
+      const nextFont = Math.max(6, Math.min(48, Number((d.origFontPt * ratio).toFixed(1))));
+      onUpdate(d.id, { widthPct: Number(nextW.toFixed(2)), fontSizePt: nextFont }, false);
     } else {
       const nextW = Math.max(6, Math.min(98 - d.origX, d.origW + dxPct));
       onUpdate(d.id, { widthPct: Number(nextW.toFixed(2)) }, false);
@@ -267,60 +291,104 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                 : 'hover:outline hover:outline-1 hover:outline-dashed hover:outline-indigo-500'
             }`}
           >
-            {/* Actual TextBox printable surface (desktop mouse users can drag body directly when unlocked!) */}
-            <div
-              onPointerDown={(e) => {
-                // Only allow body drag for mouse pointer so mobile touch scrolling stays smooth;
-                // mobile users drag cleanly with the dedicated Move handle below.
-                if (e.pointerType === 'mouse' && !tb.locked && !hideChrome) {
-                  startPointer(e, tb, 'move');
+            {/* Actual TextBox printable surface (desktop mouse drag + double-click inline edit!) */}
+            {editingId === tb.id && !hideChrome ? (
+              <textarea
+                ref={editTextareaRef}
+                value={tb.text}
+                rows={Math.max(1, (tb.text || '').split(/\r?\n/).length)}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => onUpdate(tb.id, { text: e.target.value }, false)}
+                onBlur={() => {
+                  setEditingId(null);
+                  onCommitDrag();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setEditingId(null);
+                    onCommitDrag();
+                  }
+                }}
+                style={{
+                  fontFamily: `"${(tb.fontFamily || 'Kantumruy Pro').replace(/"/g, '')}", sans-serif`,
+                  fontSize: `${tb.fontSizePt}pt`,
+                  color: textResolved,
+                  backgroundColor: fillResolved === 'transparent' ? '#ffffff' : fillResolved,
+                  border: '1.5px solid #2563eb',
+                  borderRadius: `${tb.borderRadiusPx || 0}px`,
+                  fontWeight: tb.bold ? 700 : 400,
+                  fontStyle: tb.italic ? 'italic' : 'normal',
+                  textDecoration: tb.underline ? 'underline' : 'none',
+                  textAlign: tb.align,
+                  padding: `${tb.paddingPx}px`,
+                  lineHeight: tb.lineHeight ?? 1.45,
+                  letterSpacing: tb.letterSpacingPx ? `${tb.letterSpacingPx}px` : undefined,
+                  width: '100%',
+                  resize: 'none',
+                  outline: 'none',
+                }}
+                className="block"
+              />
+            ) : (
+              <div
+                onDoubleClick={(e) => {
+                  if (hideChrome || tb.locked) return;
+                  e.stopPropagation();
+                  onSelect(tb.id);
+                  setEditingId(tb.id);
+                }}
+                onPointerDown={(e) => {
+                  if (e.pointerType === 'mouse' && !tb.locked && !hideChrome) {
+                    startPointer(e, tb, 'move');
+                  }
+                }}
+                onPointerMove={(e) => {
+                  if (e.pointerType === 'mouse') handlePointerMove(e);
+                }}
+                onPointerUp={(e) => {
+                  if (e.pointerType === 'mouse') handlePointerUp(e);
+                }}
+                onPointerCancel={(e) => {
+                  if (e.pointerType === 'mouse') handlePointerUp(e);
+                }}
+                style={{
+                  fontFamily: `"${(tb.fontFamily || 'Kantumruy Pro').replace(/"/g, '')}", sans-serif`,
+                  fontSize: `${tb.fontSizePt}pt`,
+                  color: textResolved,
+                  backgroundColor: fillResolved,
+                  border:
+                    tb.borderWidthPx > 0
+                      ? `${tb.borderWidthPx}px ${tb.strokeStyle || 'solid'} ${strokeResolved}`
+                      : 'none',
+                  borderRadius: `${tb.borderRadiusPx || 0}px`,
+                  boxShadow: getShadowCss(tb.shadow, bw),
+                  fontWeight: tb.bold ? 700 : 400,
+                  fontStyle: tb.italic ? 'italic' : 'normal',
+                  textDecoration: tb.underline ? 'underline' : 'none',
+                  textAlign: tb.align,
+                  padding: `${tb.paddingPx}px`,
+                  lineHeight: tb.lineHeight ?? 1.45,
+                  letterSpacing: tb.letterSpacingPx ? `${tb.letterSpacingPx}px` : undefined,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                }}
+                className={
+                  hideChrome
+                    ? ''
+                    : tb.locked
+                    ? 'cursor-pointer select-none'
+                    : 'cursor-move select-none'
                 }
-              }}
-              onPointerMove={(e) => {
-                if (e.pointerType === 'mouse') handlePointerMove(e);
-              }}
-              onPointerUp={(e) => {
-                if (e.pointerType === 'mouse') handlePointerUp(e);
-              }}
-              onPointerCancel={(e) => {
-                if (e.pointerType === 'mouse') handlePointerUp(e);
-              }}
-              style={{
-                fontFamily: `"${(tb.fontFamily || 'Kantumruy Pro').replace(/"/g, '')}", sans-serif`,
-                fontSize: `${tb.fontSizePt}pt`,
-                color: textResolved,
-                backgroundColor: fillResolved,
-                border:
-                  tb.borderWidthPx > 0
-                    ? `${tb.borderWidthPx}px ${tb.strokeStyle || 'solid'} ${strokeResolved}`
-                    : 'none',
-                borderRadius: `${tb.borderRadiusPx || 0}px`,
-                boxShadow: getShadowCss(tb.shadow, bw),
-                fontWeight: tb.bold ? 700 : 400,
-                fontStyle: tb.italic ? 'italic' : 'normal',
-                textDecoration: tb.underline ? 'underline' : 'none',
-                textAlign: tb.align,
-                padding: `${tb.paddingPx}px`,
-                lineHeight: tb.lineHeight ?? 1.45,
-                letterSpacing: tb.letterSpacingPx ? `${tb.letterSpacingPx}px` : undefined,
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word',
-              }}
-              className={
-                hideChrome
-                  ? ''
-                  : tb.locked
-                  ? 'cursor-pointer select-none'
-                  : 'cursor-move select-none'
-              }
-            >
-              {renderTokenizedText(tb.text, liveMap, showRawTokens, hideChrome)}
-            </div>
+              >
+                {renderTokenizedText(tb.text, liveMap, showRawTokens, hideChrome)}
+              </div>
+            )}
 
-            {/* Editor Chrome: Dedicated Move Handle (touch-safe), Split, Lock, Duplicate, Delete */}
+            {/* Editor Chrome: Dedicated Move Handle, Quick Inline Format, Edit, Split Lines, Lock, Duplicate, Delete */}
             {isSelected && (
               <>
-                <div className="ks-editor-chrome no-print absolute -top-9 left-0 flex items-center gap-1 rounded-lg bg-slate-900/95 px-1.5 py-1 shadow-lg text-white z-[50] whitespace-nowrap">
+                <div className="ks-editor-chrome no-print absolute -top-9 left-0 flex items-center gap-0.5 rounded-lg bg-slate-900/95 px-1.5 py-1 shadow-lg text-white z-[50] whitespace-nowrap">
                   {!tb.locked && (
                     <button
                       type="button"
@@ -330,10 +398,83 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                       onPointerCancel={handlePointerUp}
                       style={{ touchAction: 'none' }}
                       title="ចាប់ទាញផ្លាស់ទី (Drag)"
-                      className="inline-flex items-center gap-1 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold cursor-grab active:cursor-grabbing"
+                      className="inline-flex items-center gap-1 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold cursor-grab active:cursor-grabbing mr-0.5"
                     >
                       <Move className="h-3 w-3" />
                       <span className="hidden sm:inline">ទាញ</span>
+                    </button>
+                  )}
+                  {!tb.locked && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingId(tb.id);
+                        }}
+                        title="កែអក្សរផ្ទាល់ (Edit Text)"
+                        className="rounded p-0.5 hover:bg-white/20"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onUpdate(tb.id, { bold: !tb.bold });
+                        }}
+                        title="ដិត (Bold)"
+                        className={`rounded p-0.5 ${tb.bold ? 'bg-indigo-500 text-white' : 'hover:bg-white/20'}`}
+                      >
+                        <Bold className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onUpdate(tb.id, { fontSizePt: Math.max(6, Number((tb.fontSizePt - 0.5).toFixed(1))) });
+                        }}
+                        title="បង្រួមអក្សរ"
+                        className="rounded px-1 py-0.5 text-[9.5px] font-extrabold hover:bg-white/20"
+                      >
+                        A-
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onUpdate(tb.id, { fontSizePt: Math.min(48, Number((tb.fontSizePt + 0.5).toFixed(1))) });
+                        }}
+                        title="ពង្រីកអក្សរ"
+                        className="rounded px-1 py-0.5 text-[9.5px] font-extrabold hover:bg-white/20"
+                      >
+                        A+
+                      </button>
+                      <label
+                        title="ពណ៌អក្សរ"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center justify-center rounded p-0.5 hover:bg-white/20 cursor-pointer"
+                      >
+                        <input
+                          type="color"
+                          value={/^#[0-9a-f]{6}$/i.test(tb.color) ? tb.color : '#000000'}
+                          onChange={(e) => onUpdate(tb.id, { color: e.target.value })}
+                          className="h-3 w-3 cursor-pointer border-0 bg-transparent p-0"
+                        />
+                      </label>
+                    </>
+                  )}
+                  {onQuickSplit && hasMultipleParts && !tb.locked && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onQuickSplit(tb.id);
+                      }}
+                      title="បំបែកជួរជាប្រអប់តូច"
+                      className="rounded p-0.5 hover:bg-indigo-500/50 text-indigo-200"
+                    >
+                      <Scissors className="h-3 w-3" />
                     </button>
                   )}
                   <button
@@ -349,19 +490,6 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                   >
                     {tb.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
                   </button>
-                  {onQuickSplit && hasMultipleParts && !tb.locked && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onQuickSplit(tb.id);
-                      }}
-                      title="បំបែក TextBox"
-                      className="rounded p-0.5 hover:bg-indigo-500/50 text-indigo-200"
-                    >
-                      <Scissors className="h-3 w-3" />
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={(e) => {
@@ -389,7 +517,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                 {/* Live coordinate pill during drag */}
                 {draggingId === tb.id && (
                   <div className="ks-editor-chrome no-print pointer-events-none absolute -bottom-6 left-0 rounded bg-blue-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white shadow tabular-nums whitespace-nowrap z-[50]">
-                    X:{tb.xPct.toFixed(1)}% Y:{tb.yPct.toFixed(1)}% W:{tb.widthPct.toFixed(0)}%
+                    X:{tb.xPct.toFixed(1)}% Y:{tb.yPct.toFixed(1)}% W:{tb.widthPct.toFixed(0)}% • {tb.fontSizePt}pt
                   </div>
                 )}
 
@@ -400,19 +528,32 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                   </div>
                 )}
 
-                {/* Right-edge Width Resize handle (when unlocked) */}
+                {/* Right-edge Width Resize handle + Corner Scale handle (when unlocked) */}
                 {!tb.locked && (
-                  <button
-                    type="button"
-                    onPointerDown={(e) => startPointer(e, tb, 'resize')}
-                    onPointerMove={handlePointerMove}
-                    onPointerUp={handlePointerUp}
-                    onPointerCancel={handlePointerUp}
-                    style={{ touchAction: 'none' }}
-                    aria-label="ពង្រីក-បង្រួមទទឹង"
-                    title="ទាញកែទទឹង"
-                    className="ks-editor-chrome no-print absolute top-1/2 -right-2 -translate-y-1/2 h-5 w-3 rounded-full bg-blue-600 border-2 border-white shadow cursor-ew-resize"
-                  />
+                  <>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => startPointer(e, tb, 'resize')}
+                      onPointerMove={handlePointerMove}
+                      onPointerUp={handlePointerUp}
+                      onPointerCancel={handlePointerUp}
+                      style={{ touchAction: 'none' }}
+                      aria-label="ពង្រីក-បង្រួមទទឹង"
+                      title="ទាញកែទទឹង"
+                      className="ks-editor-chrome no-print absolute top-1/2 -right-2 -translate-y-1/2 h-5 w-3 rounded-full bg-blue-600 border-2 border-white shadow cursor-ew-resize"
+                    />
+                    <button
+                      type="button"
+                      onPointerDown={(e) => startPointer(e, tb, 'scale')}
+                      onPointerMove={handlePointerMove}
+                      onPointerUp={handlePointerUp}
+                      onPointerCancel={handlePointerUp}
+                      style={{ touchAction: 'none' }}
+                      aria-label="ពង្រីក-បង្រួមទំហំ"
+                      title="ទាញកែទំហំ & អក្សរ (Canva Scale)"
+                      className="ks-editor-chrome no-print absolute -bottom-2 -right-2 h-3.5 w-3.5 rounded-full bg-indigo-600 border-2 border-white shadow cursor-nwse-resize"
+                    />
+                  </>
                 )}
               </>
             )}

@@ -246,7 +246,7 @@ interface SelectionInspectorPanelProps {
     delimiter?: string,
     layout?: 'vertical' | 'horizontal'
   ) => void;
-  onDetachRegion: (regionId: PrintRegionId) => void;
+  onDetachRegion: (regionId: PrintRegionId, splitLines?: boolean) => void;
   onOpenDataTab: () => void;
 }
 
@@ -997,21 +997,22 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
               </span>
             </label>
 
-            {/* SPLIT TEXTBOX TOOL (បំបែក TextBox) */}
+            {/* SPLIT TEXTBOX TOOL (បំបែកជួរក្នុង TextBox ជាប្រអប់តូចៗ) */}
             <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-2.5 space-y-2">
               <p className="text-[11px] font-extrabold text-indigo-950 flex items-center gap-1">
                 <Scissors className="h-3.5 w-3.5 text-indigo-600" />
-                បំបែក TextBox (Split Objects)
+                បំបែកជួរជាប្រអប់តូច (Split TextBox)
               </p>
-              <div className="grid grid-cols-3 gap-1">
-                <button
-                  type="button"
-                  disabled={lineCount < 2}
-                  onClick={() => onSplitTextbox(tb.id, 'lines', undefined, 'vertical')}
-                  className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-[10px] font-extrabold text-indigo-900 hover:bg-indigo-100 disabled:opacity-40"
-                >
-                  បន្ទាត់ ({lineCount})
-                </button>
+              <button
+                type="button"
+                disabled={lineCount < 2}
+                onClick={() => onSplitTextbox(tb.id, 'lines', undefined, 'vertical')}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-2 text-[11px] font-extrabold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-40"
+              >
+                <Scissors className="h-3.5 w-3.5" />
+                បំបែកជួរ ({lineCount}) ជាប្រអប់តូចៗ
+              </button>
+              <div className="grid grid-cols-2 gap-1">
                 <button
                   type="button"
                   disabled={paraCount < 2}
@@ -1203,16 +1204,26 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
         )}
       </div>
 
-      {/* Region detach button -> turn rigid header/footer into draggable TextBox! */}
+      {/* Region detach buttons -> keep layout slot frozen (`visibility: hidden`), spawn movable TextBox(es) at EXACT spot! */}
       {selection.kind === 'region' && (
-        <button
-          type="button"
-          onClick={() => onDetachRegion(selection.id)}
-          className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-2 text-[11px] font-extrabold text-indigo-900 hover:bg-indigo-100"
-        >
-          <Scissors className="h-3.5 w-3.5" />
-          បំបែកជា TextBox (អាចទាញ Drag & កែដាច់)
-        </button>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => onDetachRegion(selection.id, false)}
+            className="inline-flex items-center justify-center gap-1 rounded-xl border border-indigo-300 bg-indigo-50 px-2 py-2 text-[10.5px] font-extrabold text-indigo-900 hover:bg-indigo-100"
+          >
+            <Scissors className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">ផ្លាស់ទី/ដោះសេរី</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onDetachRegion(selection.id, true)}
+            className="inline-flex items-center justify-center gap-1 rounded-xl bg-indigo-600 px-2 py-2 text-[10.5px] font-extrabold text-white hover:bg-indigo-700"
+          >
+            <Scissors className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">បំបែកជួរតូចៗ</span>
+          </button>
+        </div>
       )}
 
       {/* Inline text editing for key regions */}

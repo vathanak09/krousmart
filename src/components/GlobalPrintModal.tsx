@@ -57,6 +57,10 @@ import { AppDatePicker } from './ui/SystemControls';
 import { PrintCanvasOverlay } from './PrintCanvasOverlay';
 import { KhmerFontPicker, SelectionInspectorPanel } from './PrintEditorControls';
 import { PrintDataPanel } from './PrintDataPanel';
+import {
+  captureRegionAsTextboxes,
+  captureSplitTextboxLines,
+} from '../utils/printDomMeasure';
 
 interface GlobalPrintModalProps {
   open: boolean;
@@ -577,7 +581,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       const src = cfg.textboxes.find((t) => t.id === id);
       if (!src) return;
       const maxZ = cfg.textboxes.reduce((m, t) => Math.max(m, t.zIndex || 10), 10);
-      const pieces = splitTextboxObjects(src, mode, { delimiter, layout, existingMaxZ: maxZ });
+      const pieces =
+        mode === 'lines'
+          ? captureSplitTextboxLines(paperRef.current, src, maxZ)
+          : splitTextboxObjects(src, mode, { delimiter, layout, existingMaxZ: maxZ });
       if (!pieces) {
         showNotice('មិនអាចបំបែកបានទេ (មានតិចជាង ២ ផ្នែក)');
         return;
@@ -587,7 +594,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         textboxes: [...prev.textboxes.filter((t) => t.id !== id), ...pieces],
       }));
       setSelection({ kind: 'textbox', id: pieces[0].id });
-      showNotice(`បានបំបែកជា ${pieces.length} TextBox ដាច់ដោយឡែក`);
+      showNotice(`បានបំបែកជួរជា ${pieces.length} ប្រអប់តូចៗ (នៅទីតាំងដើម)`);
     },
     [cfg.textboxes, updateCfg, showNotice]
   );
@@ -692,22 +699,38 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   );
 
   const handleDetachRegion = useCallback(
-    (regionId: PrintRegionId) => {
-      const liveKeys = new Set(Object.keys(liveMap));
-      const newBoxes = buildDetachedRegionTextboxes(regionId, cfg, cfg.textboxes.length, liveKeys);
+    (regionId: PrintRegionId, splitLines = false) => {
+      const maxZ = cfg.textboxes.reduce((m, t) => Math.max(m, t.zIndex || 10), 10);
+      const measured = captureRegionAsTextboxes(paperRef.current, regionId, cfg, maxZ);
+
+      let newBoxes: PrintTextboxObject[] = [];
+      if (splitLines && measured.lineBoxes.length > 0) {
+        newBoxes = measured.lineBoxes;
+      } else if (measured.wholeBox) {
+        newBoxes = [measured.wholeBox];
+      } else {
+        const liveKeys = new Set(Object.keys(liveMap));
+        newBoxes = buildDetachedRegionTextboxes(regionId, cfg, cfg.textboxes.length, liveKeys);
+      }
+
+      if (newBoxes.length === 0) return;
+
       updateCfg((prev) => ({
         ...prev,
         regionStyles: {
           ...(prev.regionStyles || {}),
-          [regionId]: { ...(prev.regionStyles?.[regionId] || {}), hidden: true },
+          // Use `detached: true` (`visibility: hidden`) so the original layout slot stays 100% reserved!
+          [regionId]: { ...(prev.regionStyles?.[regionId] || {}), detached: true, hidden: false },
         },
         textboxes: [...prev.textboxes, ...newBoxes],
       }));
-      if (newBoxes[0]) {
-        setSelection({ kind: 'textbox', id: newBoxes[0].id });
-        setActiveTab('select');
-      }
-      showNotice('បានបំបែកជា TextBox — អាចទាញ Drag & កែបានសេរី');
+      setSelection({ kind: 'textbox', id: newBoxes[0].id });
+      setActiveTab('select');
+      showNotice(
+        newBoxes.length > 1
+          ? `បានបំបែកជួរជា ${newBoxes.length} ប្រអប់តូចៗ (អ្វីផ្សេងទៀតនៅកន្លែងដើម)`
+          : 'បានដោះជា TextBox សេរី (អ្វីផ្សេងទៀតនៅកន្លែងដើម)'
+      );
     },
     [liveMap, cfg, updateCfg, showNotice]
   );
@@ -717,7 +740,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       updateCfg((prev) => {
         const nextRegions = { ...(prev.regionStyles || {}) };
         if (nextRegions[regionId]) {
-          nextRegions[regionId] = { ...nextRegions[regionId], hidden: false };
+          nextRegions[regionId] = { ...nextRegions[regionId], hidden: false, detached: false };
         }
         return { ...prev, regionStyles: nextRegions };
       });

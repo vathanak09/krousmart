@@ -38,7 +38,7 @@ interface PrintDataPanelProps {
   onToggleShowRawTokens: () => void;
   onInjectToken: (tokenKey: string, target: InjectTarget) => void;
   onInjectSummaryPreset: (splitLines: boolean) => void;
-  onDetachRegion: (regionId: PrintRegionId) => void;
+  onDetachRegion: (regionId: PrintRegionId, splitLines?: boolean) => void;
   onRestoreRegion: (regionId: PrintRegionId) => void;
   onSelectTextbox: (id: string) => void;
   onToggleLockTextbox: (id: string) => void;
@@ -320,16 +320,17 @@ export const PrintDataPanel: React.FC<PrintDataPanelProps> = ({
         </div>
       )}
 
-      {/* Detach Rigid Header / Footer Sections -> Free Draggable TextBoxes */}
+      {/* Detach Rigid Header / Footer Sections -> Free Draggable TextBoxes (zero layout shift!) */}
       <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">
         <p className="text-[10.5px] font-extrabold text-slate-800 flex items-center gap-1">
           <Scissors className="h-3.5 w-3.5 text-indigo-600" />
-          បំបែកក្បាល/ហត្ថលេខា → TextBox អាចទាញបាន
+          បំបែកជួរក្បាល/ហត្ថលេខា → ប្រអប់តូចអាចទាញ (នៅកន្លែងដើម)
         </p>
         <div className="flex flex-wrap gap-1">
           {REGION_META.map((reg) => {
-            const isHidden = Boolean(cfg.regionStyles?.[reg.id]?.hidden);
-            return isHidden ? (
+            const st = cfg.regionStyles?.[reg.id];
+            const isDetached = Boolean(st?.detached || st?.hidden);
+            return isDetached ? (
               <button
                 key={reg.id}
                 type="button"
@@ -343,7 +344,7 @@ export const PrintDataPanel: React.FC<PrintDataPanelProps> = ({
               <button
                 key={reg.id}
                 type="button"
-                onClick={() => onDetachRegion(reg.id)}
+                onClick={() => onDetachRegion(reg.id, true)}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-bold text-slate-700 hover:border-indigo-400 hover:bg-indigo-50"
               >
                 <Scissors className="h-2.5 w-2.5 text-indigo-500" />

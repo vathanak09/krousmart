@@ -29,6 +29,8 @@ export interface PrintElementStyle {
   paddingY?: number;
   paddingX?: number;
   hidden?: boolean;
+  /** Hides the original block visually while keeping its exact layout slot (`visibility: hidden`), so nothing else shifts! */
+  detached?: boolean;
 }
 
 export interface PrintTextboxObject {
@@ -888,6 +890,10 @@ function cssRulesFromElementStyle(
   isCol = false
 ): string[] {
   const rules: string[] = [];
+  if (st.detached) {
+    rules.push('visibility: hidden !important; pointer-events: none !important;');
+    return rules;
+  }
   if (st.hidden) {
     rules.push('display: none !important;');
     return rules;

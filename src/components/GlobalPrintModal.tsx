@@ -532,6 +532,21 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     return map;
   }, [liveFields]);
 
+  // Resolve {{tokens}} inside header/title/subtitle passed to the document renderer unless viewing raw tags on screen.
+  // Declared BEFORE `if (!open) return null` to satisfy React Rules of Hooks (fixes React error #310).
+  const shouldResolveText = exportingPng || !showRawTokens;
+  const resolvedCfg: GlobalPrintConfig = useMemo(() => {
+    if (!shouldResolveText) return cfg;
+    return {
+      ...cfg,
+      customTitle: resolveLiveTokens(cfg.customTitle, liveMap),
+      customSubtitle: resolveLiveTokens(cfg.customSubtitle, liveMap),
+      deptLine1: resolveLiveTokens(cfg.deptLine1, liveMap),
+      deptLine2: resolveLiveTokens(cfg.deptLine2, liveMap),
+      schoolLine3: resolveLiveTokens(cfg.schoolLine3, liveMap),
+    };
+  }, [cfg, liveMap, shouldResolveText]);
+
   const handleToggleLockTextbox = useCallback(
     (id: string) => {
       updateCfg((prev) => ({
@@ -987,19 +1002,6 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   if (!open) return null;
 
   const cssVars = buildPrintCssVars(cfg);
-  // Resolve {{tokens}} inside header/title/subtitle passed to the document renderer unless viewing raw tags on screen
-  const shouldResolveText = exportingPng || !showRawTokens;
-  const resolvedCfg: GlobalPrintConfig = useMemo(() => {
-    if (!shouldResolveText) return cfg;
-    return {
-      ...cfg,
-      customTitle: resolveLiveTokens(cfg.customTitle, liveMap),
-      customSubtitle: resolveLiveTokens(cfg.customSubtitle, liveMap),
-      deptLine1: resolveLiveTokens(cfg.deptLine1, liveMap),
-      deptLine2: resolveLiveTokens(cfg.deptLine2, liveMap),
-      schoolLine3: resolveLiveTokens(cfg.schoolLine3, liveMap),
-    };
-  }, [cfg, liveMap, shouldResolveText]);
 
   // Decouple monitor/phone preview zoom (`viewZoom`) from document print scale (`cfg.scalePct`).
   // `cfg.scalePct` is applied as CSS `zoom` inside `.ks-a4-content` identically in Modal, PNG, and Chrome Print Preview!

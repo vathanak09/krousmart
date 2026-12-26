@@ -31,6 +31,7 @@ function buildBoxFromElement(
   paperRect: DOMRect,
   cfg: GlobalPrintConfig,
   zIndex: number,
+  effectiveZoom: number,
   label?: string,
   textOverride?: string
 ): PrintTextboxObject | null {
@@ -43,7 +44,7 @@ function buildBoxFromElement(
   }
 
   const cs = window.getComputedStyle(el);
-  const scaleFactor = cfg.scalePct / 100 || 1;
+  const scaleFactor = effectiveZoom > 0 ? effectiveZoom : cfg.scalePct / 100 || 1;
   const rawFontPx = parseFloat(cs.fontSize) || 12;
   const fontSizePt = Math.max(6, Math.min(48, Number((rawFontPx * 0.75 * scaleFactor).toFixed(1))));
   const rawLineH = parseFloat(cs.lineHeight);
@@ -104,7 +105,8 @@ export function captureRegionAsTextboxes(
   paperEl: HTMLElement | null,
   regionId: PrintRegionId,
   cfg: GlobalPrintConfig,
-  existingMaxZ: number
+  existingMaxZ: number,
+  effectiveZoom?: number
 ): { wholeBox: PrintTextboxObject | null; lineBoxes: PrintTextboxObject[]; hasMultipleLines: boolean } {
   if (!paperEl) return { wholeBox: null, lineBoxes: [], hasMultipleLines: false };
   const regEl = paperEl.querySelector(`[data-ks-region="${regionId}"]`) as HTMLElement | null;
@@ -112,6 +114,7 @@ export function captureRegionAsTextboxes(
 
   const paperRect = paperEl.getBoundingClientRect();
   const regLabel = regEl.getAttribute('data-ks-region-label') || regionId;
+  const zoomFactor = effectiveZoom && effectiveZoom > 0 ? effectiveZoom : cfg.scalePct / 100 || 1;
   const pEls = Array.from(regEl.querySelectorAll('p')).filter((p) => {
     const txt = (p.innerText || p.textContent || '').trim();
     const rect = p.getBoundingClientRect();
@@ -125,6 +128,7 @@ export function captureRegionAsTextboxes(
       paperRect,
       cfg,
       existingMaxZ + idx + 1,
+      zoomFactor,
       pEls.length > 1 ? `${regLabel} #${idx + 1}` : regLabel
     );
     if (box) lineBoxes.push(box);
@@ -135,6 +139,7 @@ export function captureRegionAsTextboxes(
     paperRect,
     cfg,
     existingMaxZ + 1,
+    zoomFactor,
     regLabel,
     pEls.length > 0 ? pEls.map((p) => (p.innerText || p.textContent || '').trim()).join('\n') : undefined
   );
@@ -182,6 +187,7 @@ export function captureSplitTextboxLines(
         text: entry.text,
         xPct: source.xPct,
         yPct: Number(Math.min(96, source.yPct + topPaddingPct + entry.lineIdx * stepYPct).toFixed(2)),
+        heightPct: undefined,
         paddingPx: source.borderWidthPx > 0 || source.bgColor !== 'transparent' ? Math.min(source.paddingPx, 2) : 0,
         zIndex: existingMaxZ + idx + 1,
       }));

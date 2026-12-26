@@ -379,7 +379,7 @@ input[type="number"].no-spinner {
     padding: 0 !important;
   }
 
-  /* Keep exact A4 mm width/min-height (296.5mm avoids phantom blank page 2), inline padding (margins via box-decoration-break: clone), and inner zoom for 1:1 WYSIWYG parity */
+  /* Keep exact ISO paper mm width/min-height, inline padding (margins cloned per page), and exact inner content zoom for 1:1 Save-to-PDF parity */
   body.ks-printing-modal .ks-a4-paper {
     margin: 0 !important;
     box-sizing: border-box !important;
@@ -392,6 +392,12 @@ input[type="number"].no-spinner {
     overflow: visible !important;
   }
 
+  body.ks-printing-modal .ks-a4-content {
+    width: auto !important;
+    max-width: none !important;
+    box-sizing: border-box !important;
+  }
+
   body.ks-printing-modal .ks-a4-paper,
   body.ks-printing-modal .ks-a4-paper * {
     -webkit-print-color-adjust: exact !important;
@@ -400,6 +406,10 @@ input[type="number"].no-spinner {
 
   body.ks-printing-modal .ks-a4-paper .overflow-x-auto {
     overflow: visible !important;
+  }
+
+  body.ks-printing-modal .ks-a4-paper table {
+    max-width: 100%;
   }
 
   body.ks-printing-modal .ks-a4-paper thead {

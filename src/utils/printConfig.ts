@@ -8,6 +8,35 @@ import {
 
 export type PrintBorderStyle = 'solid' | 'dashed' | 'dotted' | 'double';
 
+export type PaperSizeKey = 'A2' | 'A3' | 'A4' | 'A5' | 'A6' | 'A7';
+
+export interface PaperSizeDef {
+  key: PaperSizeKey;
+  label: string;
+  widthMm: number;
+  heightMm: number;
+}
+
+/** ISO 216 International A-series paper dimensions (portrait mm). */
+export const PAPER_SIZE_DEFS: PaperSizeDef[] = [
+  { key: 'A2', label: 'A2 (420×594mm)', widthMm: 420, heightMm: 594 },
+  { key: 'A3', label: 'A3 (297×420mm)', widthMm: 297, heightMm: 420 },
+  { key: 'A4', label: 'A4 (210×297mm)', widthMm: 210, heightMm: 297 },
+  { key: 'A5', label: 'A5 (148×210mm)', widthMm: 148, heightMm: 210 },
+  { key: 'A6', label: 'A6 (105×148mm)', widthMm: 105, heightMm: 148 },
+  { key: 'A7', label: 'A7 (74×105mm)', widthMm: 74, heightMm: 105 },
+];
+
+export function getPaperDimensionsMm(
+  paperSize: PaperSizeKey | undefined,
+  orientation: 'portrait' | 'landscape'
+): { widthMm: number; heightMm: number } {
+  const def = PAPER_SIZE_DEFS.find((d) => d.key === paperSize) || PAPER_SIZE_DEFS[2]; // A4 fallback
+  return orientation === 'landscape'
+    ? { widthMm: def.heightMm, heightMm: def.widthMm }
+    : { widthMm: def.widthMm, heightMm: def.heightMm };
+}
+
 export interface PrintElementStyle {
   fontFamily?: string;
   fontSizePt?: number;
@@ -40,6 +69,9 @@ export interface PrintTextboxObject {
   xPct: number;
   yPct: number;
   widthPct: number;
+  /** Optional explicit box height in % of paper height (never alters font size when resized). */
+  heightPct?: number;
+  verticalAlign?: 'top' | 'middle' | 'bottom';
   fontFamily: string;
   fontSizePt: number;
   color: string;
@@ -123,12 +155,15 @@ export type PrintSelection =
 
 export interface GlobalPrintConfig {
   // Page setup
+  paperSize: PaperSizeKey;
   orientation: 'portrait' | 'landscape';
   marginTopMm: number;
   marginRightMm: number;
   marginBottomMm: number;
   marginLeftMm: number;
   scalePct: number;
+  /** Automatically scales wide content/tables to fit strictly inside printable paper width (prevents right-edge PDF clipping). */
+  autoFitWidth: boolean;
   columnMode: 'double' | 'single';
   /** Number of rows in left column when columnMode === 'double' (0 = auto balanced) */
   splitAt: number;
@@ -199,6 +234,7 @@ export interface PrintPreset {
 }
 
 const PRINT_CONFIG_KEY = 'krou_smart_print_config_v1';
+const PRINT_IDENTITY_KEY = 'krou_smart_print_identity_v2';
 const PRINT_PRESETS_KEY = 'krou_smart_print_presets_v1';
 
 export const BUILT_IN_PRINT_PRESETS: PrintPreset[] = [
@@ -298,12 +334,14 @@ export function createDefaultPrintConfig(
   const solar = formatKhmerSolarDate(todayIso, place);
 
   return {
+    paperSize: 'A4',
     orientation: 'portrait',
     marginTopMm: 8,
     marginRightMm: 8,
     marginBottomMm: 8,
     marginLeftMm: 8,
     scalePct: 100,
+    autoFitWidth: true,
     columnMode: 'double',
     splitAt: 0,
 
@@ -374,103 +412,93 @@ export function loadSavedPrintConfig(
     customSubtitle?: string;
     homeroomTeacher?: string;
     teacherPhone?: string;
+    defaultPaperSize?: PaperSizeKey;
     defaultOrientation?: 'portrait' | 'landscape';
     defaultColumnMode?: 'double' | 'single';
     defaultVerticalHeaders?: boolean;
   }
 ): GlobalPrintConfig {
   const base = createDefaultPrintConfig(settings, overrides);
+  const defaultPaper: PaperSizeKey = overrides?.defaultPaperSize || base.paperSize;
+  const defaultOrient = overrides?.defaultOrientation || base.orientation;
+  const defaultColMode = overrides?.defaultColumnMode || base.columnMode;
+  const defaultVert = overrides?.defaultVerticalHeaders ?? base.verticalHeaders;
+
   try {
-    const rawGlobal = localStorage.getItem(PRINT_CONFIG_KEY);
+    // Only inherit shared school identity from global key (never leak another report's paper/orientation/font/margin/table layout!).
+    const rawIdentity = localStorage.getItem(PRINT_IDENTITY_KEY);
+    const idn = rawIdentity ? (JSON.parse(rawIdentity) as Partial<GlobalPrintConfig>) : {};
     const rawScoped = scope ? localStorage.getItem(getScopedKey(PRINT_CONFIG_KEY, scope)) : null;
-    const g = rawGlobal ? (JSON.parse(rawGlobal) as Partial<GlobalPrintConfig>) : {};
     const s = rawScoped ? (JSON.parse(rawScoped) as Partial<GlobalPrintConfig>) : {};
+
     return {
       ...base,
-      ...g,
+      // Apply light shared school identity defaults
+      deptLine1: idn.deptLine1 ?? base.deptLine1,
+      deptLine2: idn.deptLine2 ?? base.deptLine2,
+      schoolLine3: idn.schoolLine3 ?? base.schoolLine3,
+      mottoLine1: idn.mottoLine1 ?? base.mottoLine1,
+      mottoLine2: idn.mottoLine2 ?? base.mottoLine2,
+      placeName: idn.placeName ?? base.placeName,
+      principalNameOverride: idn.principalNameOverride ?? base.principalNameOverride,
+      // Apply ONLY this specific report's saved overrides (falling back to this report's own original defaults)
       ...s,
-      orientation:
-        s.orientation ?? overrides?.defaultOrientation ?? g.orientation ?? base.orientation,
-      columnMode:
-        s.columnMode ?? overrides?.defaultColumnMode ?? g.columnMode ?? base.columnMode,
-      verticalHeaders:
-        s.verticalHeaders ??
-        overrides?.defaultVerticalHeaders ??
-        g.verticalHeaders ??
-        base.verticalHeaders,
-      // Always keep report-specific defaults unless explicitly overridden inside scoped config
+      paperSize: s.paperSize ?? defaultPaper,
+      orientation: s.orientation ?? defaultOrient,
+      columnMode: s.columnMode ?? defaultColMode,
+      verticalHeaders: s.verticalHeaders ?? defaultVert,
+      autoFitWidth: s.autoFitWidth ?? true,
       customTitle: s.customTitle ?? overrides?.customTitle ?? base.customTitle,
       customSubtitle: s.customSubtitle ?? overrides?.customSubtitle ?? base.customSubtitle,
       teacherNameOverride:
         s.teacherNameOverride ?? overrides?.homeroomTeacher ?? base.teacherNameOverride,
       teacherPhoneOverride:
         s.teacherPhoneOverride ?? overrides?.teacherPhone ?? base.teacherPhoneOverride,
-      showSchoolRank: s.showSchoolRank ?? g.showSchoolRank ?? base.showSchoolRank,
-      // Scoped per-report layout overrides (do not leak table col widths or floating textboxes across unrelated reports)
+      showSchoolRank: s.showSchoolRank ?? base.showSchoolRank,
       colStyles: s.colStyles && typeof s.colStyles === 'object' ? s.colStyles : {},
       rowStyles: s.rowStyles && typeof s.rowStyles === 'object' ? s.rowStyles : {},
       regionStyles: s.regionStyles && typeof s.regionStyles === 'object' ? s.regionStyles : {},
       textboxes: Array.isArray(s.textboxes) ? s.textboxes : [],
-      customVars: Array.isArray(s.customVars) ? s.customVars : Array.isArray(g.customVars) ? g.customVars : [],
+      customVars: Array.isArray(s.customVars) ? s.customVars : [],
     };
   } catch {
-    return base;
+    return {
+      ...base,
+      paperSize: defaultPaper,
+      orientation: defaultOrient,
+      columnMode: defaultColMode,
+      verticalHeaders: defaultVert,
+    };
   }
 }
 
 export function savePrintConfig(cfg: GlobalPrintConfig, scope?: string): void {
   try {
-    // Persist global visual/header preferences for reuse across all reports
-    const globalSubset: Partial<GlobalPrintConfig> = {
-      orientation: cfg.orientation,
-      marginTopMm: cfg.marginTopMm,
-      marginRightMm: cfg.marginRightMm,
-      marginBottomMm: cfg.marginBottomMm,
-      marginLeftMm: cfg.marginLeftMm,
-      scalePct: cfg.scalePct,
-      columnMode: cfg.columnMode,
-      titleFont: cfg.titleFont,
-      titleSizePt: cfg.titleSizePt,
-      titleColor: cfg.titleColor,
-      headerFont: cfg.headerFont,
-      headerSizePt: cfg.headerSizePt,
-      bodyFont: cfg.bodyFont,
-      bodySizePt: cfg.bodySizePt,
-      bodyBold: cfg.bodyBold,
-      lineHeight: cfg.lineHeight,
-      letterSpacingPx: cfg.letterSpacingPx,
-      textAlign: cfg.textAlign,
-      colorMode: cfg.colorMode,
-      cellPaddingY: cfg.cellPaddingY,
-      cellPaddingX: cfg.cellPaddingX,
-      borderWidthPx: cfg.borderWidthPx,
-      borderColor: cfg.borderColor,
-      verticalHeaders: cfg.verticalHeaders,
-      showCodeCol: cfg.showCodeCol,
-      showSchoolRank: cfg.showSchoolRank,
-      codeColLabel: cfg.codeColLabel,
-      fillBlankRows: cfg.fillBlankRows,
-      nameColMinPx: cfg.nameColMinPx,
+    // Save ONLY shared school identity globally so editing one report's layout NEVER alters other reports' formats.
+    const identitySubset: Partial<GlobalPrintConfig> = {
       deptLine1: cfg.deptLine1,
       deptLine2: cfg.deptLine2,
       schoolLine3: cfg.schoolLine3,
       mottoLine1: cfg.mottoLine1,
       mottoLine2: cfg.mottoLine2,
       placeName: cfg.placeName,
-      showPrincipalDate: cfg.showPrincipalDate,
-      showSummaryFooter: cfg.showSummaryFooter,
-      showTeacherPhone: cfg.showTeacherPhone,
-      teacherRoleLabel: cfg.teacherRoleLabel,
-      principalApprovalLine: cfg.principalApprovalLine,
-      principalRoleLabel: cfg.principalRoleLabel,
       principalNameOverride: cfg.principalNameOverride,
     };
-    localStorage.setItem(PRINT_CONFIG_KEY, JSON.stringify(globalSubset));
+    localStorage.setItem(PRINT_IDENTITY_KEY, JSON.stringify(identitySubset));
     if (scope) {
       localStorage.setItem(getScopedKey(PRINT_CONFIG_KEY, scope), JSON.stringify(cfg));
     }
   } catch {
     // ignore quota/private mode errors
+  }
+}
+
+export function clearScopedPrintConfig(scope?: string): void {
+  if (!scope) return;
+  try {
+    localStorage.removeItem(getScopedKey(PRINT_CONFIG_KEY, scope));
+  } catch {
+    // ignore
   }
 }
 

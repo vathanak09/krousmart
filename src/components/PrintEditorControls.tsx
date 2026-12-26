@@ -794,20 +794,20 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
         {/* SUB-TAB 3: POSITION, SPLIT & LAYER */}
         {tbSubTab === 'layout' && (
           <div className="space-y-3">
-            {/* Exact Numeric Position & Width */}
-            <div className="grid grid-cols-3 gap-1.5">
+            {/* Exact Numeric Position, Width & Height */}
+            <div className="grid grid-cols-4 gap-1">
               {(
                 [
                   { k: 'xPct', label: 'X %', min: 0, max: 96 },
                   { k: 'yPct', label: 'Y %', min: 0, max: 96 },
-                  { k: 'widthPct', label: 'W %', min: 6, max: 98 },
+                  { k: 'widthPct', label: 'W %', min: 5, max: 99 },
                 ] as const
               ).map(({ k, label, min, max }) => (
                 <label
                   key={k}
-                  className="block rounded-xl border border-slate-200 bg-white px-2 py-1 text-center"
+                  className="block rounded-xl border border-slate-200 bg-white px-1.5 py-1 text-center"
                 >
-                  <span className="block text-[9.5px] font-bold text-slate-500">{label}</span>
+                  <span className="block text-[9px] font-bold text-slate-500">{label}</span>
                   <input
                     type="number"
                     min={min}
@@ -819,11 +819,65 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
                         [k]: Math.max(min, Math.min(max, Number(e.target.value) || 0)),
                       })
                     }
-                    className="w-full text-center text-xs font-extrabold text-slate-900 focus:outline-none tabular-nums"
+                    className="w-full text-center text-[11px] font-extrabold text-slate-900 focus:outline-none tabular-nums"
                   />
                 </label>
               ))}
+              <label className="block rounded-xl border border-slate-200 bg-white px-1.5 py-1 text-center">
+                <span className="block text-[9px] font-bold text-slate-500">H %</span>
+                <input
+                  type="number"
+                  min={2}
+                  max={99}
+                  step={0.5}
+                  placeholder="Auto"
+                  value={tb.heightPct ?? ''}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    onUpdateTextbox(tb.id, {
+                      heightPct: raw === '' ? undefined : Math.max(2, Math.min(99, Number(raw) || 4)),
+                    });
+                  }}
+                  className="w-full text-center text-[11px] font-extrabold text-slate-900 focus:outline-none tabular-nums"
+                />
+              </label>
             </div>
+
+            {typeof tb.heightPct === 'number' && tb.heightPct > 0 && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-slate-600">តម្រឹមអក្សរឈរ៖</span>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 gap-0.5">
+                  {(
+                    [
+                      { id: 'top', label: 'លើ' },
+                      { id: 'middle', label: 'កណ្ដាល' },
+                      { id: 'bottom', label: 'ក្រោម' },
+                    ] as const
+                  ).map((va) => (
+                    <button
+                      key={va.id}
+                      type="button"
+                      onClick={() => onUpdateTextbox(tb.id, { verticalAlign: va.id })}
+                      className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                        (tb.verticalAlign || 'top') === va.id
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {va.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => onUpdateTextbox(tb.id, { heightPct: undefined })}
+                    className="rounded px-1.5 py-0.5 text-[10px] font-bold text-rose-600 hover:bg-rose-50"
+                    title="Auto Height"
+                  >
+                    Auto
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Quick Align to A4 Page */}
             <div className="space-y-1">

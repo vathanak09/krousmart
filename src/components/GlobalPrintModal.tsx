@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { toPng } from 'html-to-image';
 import {
@@ -35,12 +35,16 @@ import {
   buildDetachedRegionTextboxes,
   buildDynamicTableOverrideCss,
   buildPrintCssVars,
+  clearScopedPrintConfig,
   computeAutoFitPrintPatch,
   createDefaultPrintConfig,
   createDefaultTextbox,
+  getPaperDimensionsMm,
   GlobalPrintConfig,
   loadCustomPrintPresets,
   loadSavedPrintConfig,
+  PAPER_SIZE_DEFS,
+  PaperSizeKey,
   PrintCustomVar,
   PrintElementStyle,
   PrintLiveDataField,
@@ -72,6 +76,7 @@ interface GlobalPrintModalProps {
   rowCount?: number;
   defaultTitle?: string;
   defaultSubtitle?: string;
+  defaultPaperSize?: PaperSizeKey;
   defaultOrientation?: 'portrait' | 'landscape';
   defaultColumnMode?: 'single' | 'double';
   defaultVerticalHeaders?: boolean;
@@ -101,6 +106,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   rowCount = 40,
   defaultTitle,
   defaultSubtitle,
+  defaultPaperSize,
   defaultOrientation,
   defaultColumnMode,
   defaultVerticalHeaders,
@@ -116,6 +122,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     loadSavedPrintConfig(settings, scope, {
       customTitle: defaultTitle,
       customSubtitle: defaultSubtitle,
+      defaultPaperSize,
       defaultOrientation,
       defaultColumnMode,
       defaultVerticalHeaders,
@@ -131,6 +138,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [showRawTokens, setShowRawTokens] = useState(false);
   const [viewZoom, setViewZoom] = useState<'fit' | number>('fit');
   const [fitScale, setFitScale] = useState(1);
+  const [autoWidthScale, setAutoWidthScale] = useState(1);
 
   const [customPresets, setCustomPresets] = useState<PrintPreset[]>(() =>
     loadCustomPrintPresets()
@@ -148,8 +156,13 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   } | null>(null);
 
   const paperRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const canvasScrollRef = useRef<HTMLDivElement>(null);
   const dragSnapshotRef = useRef<GlobalPrintConfig | null>(null);
+  const measureAutoFitRef = useRef<(() => void) | null>(null);
+  const loadedScopeRef = useRef<string | null>(null);
+  const skipNextSaveRef = useRef<boolean>(true);
+  const scopeKey = `${open ? '1' : '0'}::${scope || '__default__'}`;
   const colDragRef = useRef<{
     colId: string;
     startClientX: number;
@@ -157,16 +170,28 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     mmPerPx: number;
   } | null>(null);
 
-  const paperWidthMm = cfg.orientation === 'landscape' ? 297 : 210;
-  const paperMinHeightMm = cfg.orientation === 'landscape' ? 210 : 297;
+  const { widthMm: paperWidthMm, heightMm: paperMinHeightMm } = getPaperDimensionsMm(
+    cfg.paperSize,
+    cfg.orientation
+  );
+  const effectiveContentZoom = Number(
+    ((cfg.scalePct / 100) * (cfg.autoFitWidth !== false ? autoWidthScale : 1)).toFixed(4)
+  );
 
   // Refresh scoped config when modal opens for a different report/period
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      loadedScopeRef.current = null;
+      skipNextSaveRef.current = true;
+      return;
+    }
+    loadedScopeRef.current = scopeKey;
+    skipNextSaveRef.current = true;
     setCfg(
       loadSavedPrintConfig(settings, scope, {
         customTitle: defaultTitle,
         customSubtitle: defaultSubtitle,
+        defaultPaperSize,
         defaultOrientation,
         defaultColumnMode,
         defaultVerticalHeaders,
@@ -179,12 +204,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     setSelection(null);
     setShowRawTokens(false);
     setMobileSheetOpen(false);
+    setAutoWidthScale(1);
     ensureKhmerFontsLoaded([], true);
   }, [
     open,
     scope,
+    scopeKey,
     defaultTitle,
     defaultSubtitle,
+    defaultPaperSize,
     defaultOrientation,
     defaultColumnMode,
     defaultVerticalHeaders,
@@ -192,11 +220,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     teacherPhone,
   ]);
 
-  // Persist changes silently so reopening or switching reports keeps the user's setup
+  // Persist changes silently per-report (guard against saving previous report's cfg into new scope on switch!)
   useEffect(() => {
-    if (!open) return;
+    if (!open || loadedScopeRef.current !== scopeKey) return;
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
     savePrintConfig(cfg, scope);
-  }, [cfg, open, scope]);
+  }, [cfg, open, scope, scopeKey]);
 
   // Compute auto-fit preview scale based on container width (crucial for mobile 360px–430px!)
   useEffect(() => {
@@ -219,7 +251,66 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     };
   }, [open, paperWidthMm]);
 
-  // Dynamic @page rule matching A4 Portrait/Landscape & margins
+  // Measure natural unzoomed content/table width vs printable ISO inner width so Modal, PNG 2×, and Save-to-PDF NEVER clip the right edge.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const measure = () => {
+      const el = contentRef.current;
+      if (!el) return;
+      if (cfg.autoFitWidth === false) {
+        setAutoWidthScale((prev) => (prev === 1 ? prev : 1));
+        return;
+      }
+      const prevZoom = el.style.zoom;
+      const prevWidth = el.style.width;
+      const availInnerPx = Math.max(
+        80,
+        (paperWidthMm - cfg.marginLeftMm - cfg.marginRightMm) * 3.7795275591
+      );
+      // Temporarily evaluate natural layout at exact printable inner width & zoom 1
+      el.style.zoom = '1';
+      el.style.width = `${availInnerPx}px`;
+      let maxW = Math.max(el.scrollWidth, availInnerPx);
+      el.querySelectorAll('table, .overflow-x-auto').forEach((node) => {
+        if (node instanceof HTMLElement && node.scrollWidth > maxW) {
+          maxW = node.scrollWidth;
+        }
+      });
+      el.style.zoom = prevZoom;
+      el.style.width = prevWidth;
+
+      const userScale = Math.max(0.4, cfg.scalePct / 100);
+      const next =
+        maxW * userScale > availInnerPx + 1
+          ? Math.max(0.2, Math.min(1, Number((availInnerPx / (maxW * userScale)).toFixed(4))))
+          : 1;
+      setAutoWidthScale((prev) => (Math.abs(prev - next) < 0.002 ? prev : next));
+    };
+
+    measureAutoFitRef.current = measure;
+    measure();
+    const t = window.setTimeout(measure, 180);
+    let cancelled = false;
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (!cancelled) measure();
+      });
+    }
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [
+    open,
+    cfg,
+    paperWidthMm,
+    cfg.marginLeftMm,
+    cfg.marginRightMm,
+    cfg.scalePct,
+    cfg.autoFitWidth,
+  ]);
+
+  // Dynamic @page rule matching selected ISO A-series paper size & orientation (1:1 Save-to-PDF parity)
   useEffect(() => {
     if (!open) return;
     const styleId = 'ks-dynamic-page-style';
@@ -231,11 +322,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     }
     // Set @page margin to 0mm so `.ks-a4-paper`'s physical mm dimensions + padding match the modal 1:1
     // (and suppress Chrome's default URL/date header & footer lines).
-    el.textContent = `@media print { @page { size: A4 ${cfg.orientation}; margin: 0mm; } }`;
+    el.textContent = `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: 0mm; } body.ks-printing-modal .ks-a4-paper { width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; } }`;
     return () => {
       el?.remove();
     };
-  }, [open, cfg.orientation]);
+  }, [open, paperWidthMm, paperMinHeightMm]);
 
   // Dynamic per-column / per-row / per-region override CSS (works on ALL reports!)
   const dynamicOverrideCss = useMemo(() => buildDynamicTableOverrideCss(cfg), [cfg]);
@@ -701,7 +792,13 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const handleDetachRegion = useCallback(
     (regionId: PrintRegionId, splitLines = false) => {
       const maxZ = cfg.textboxes.reduce((m, t) => Math.max(m, t.zIndex || 10), 10);
-      const measured = captureRegionAsTextboxes(paperRef.current, regionId, cfg, maxZ);
+      const measured = captureRegionAsTextboxes(
+        paperRef.current,
+        regionId,
+        cfg,
+        maxZ,
+        effectiveContentZoom
+      );
 
       let newBoxes: PrintTextboxObject[] = [];
       if (splitLines && measured.lineBoxes.length > 0) {
@@ -732,7 +829,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           : 'បានដោះជា TextBox សេរី (អ្វីផ្សេងទៀតនៅកន្លែងដើម)'
       );
     },
-    [liveMap, cfg, updateCfg, showNotice]
+    [liveMap, cfg, effectiveContentZoom, updateCfg, showNotice]
   );
 
   const handleRestoreRegion = useCallback(
@@ -890,19 +987,27 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const handleApplyAutoFit = () => {
     patchCfg(computeAutoFitPrintPatch(rowCount, cfg));
-    showNotice('បានសារ៉េទំហំឱ្យសមល្មម ១ ទំព័រ A4');
+    showNotice(`បានសារ៉េទំហំឱ្យសមល្មម ១ ទំព័រ ${cfg.paperSize}`);
   };
 
   const handleResetDefault = () => {
-    const fresh = createDefaultPrintConfig(settings, {
+    clearScopedPrintConfig(scope);
+    const freshBase = createDefaultPrintConfig(settings, {
       customTitle: defaultTitle,
       customSubtitle: defaultSubtitle,
       homeroomTeacher,
       teacherPhone,
     });
+    const fresh: GlobalPrintConfig = {
+      ...freshBase,
+      paperSize: defaultPaperSize || freshBase.paperSize,
+      orientation: defaultOrientation || freshBase.orientation,
+      columnMode: defaultColumnMode || freshBase.columnMode,
+      verticalHeaders: defaultVerticalHeaders ?? freshBase.verticalHeaders,
+    };
     updateCfg(() => fresh);
     setSelection(null);
-    showNotice('បានកំណត់ឡើងវិញជាទម្រង់ដើម');
+    showNotice('បានកំណត់ឡើងវិញជាទម្រង់ដើម (ឯកសារនេះប៉ុណ្ណោះ)');
   };
 
   const handleSavePreset = (e: React.FormEvent) => {
@@ -915,7 +1020,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         id: `pst_${Date.now()}`,
         name: clean,
         patch: {
+          paperSize: cfg.paperSize,
           orientation: cfg.orientation,
+          autoFitWidth: cfg.autoFitWidth,
           marginTopMm: cfg.marginTopMm,
           marginRightMm: cfg.marginRightMm,
           marginBottomMm: cfg.marginBottomMm,
@@ -975,6 +1082,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   };
 
   const handlePrint = () => {
+    measureAutoFitRef.current?.();
     setSelection(null);
     setShowRawTokens(false);
     document.documentElement.classList.add('ks-printing-modal-html');
@@ -1187,7 +1295,37 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       {activeTab === 'page' && (
         <div className="space-y-3">
           <div>
-            <p className="text-[11px] font-extrabold text-slate-700 mb-1.5">ទិសដៅក្រដាស A4</p>
+            <p className="text-[11px] font-extrabold text-slate-700 mb-1.5">
+              ទំហំក្រដាសអន្តរជាតិ (ISO A-Series)
+            </p>
+            <div className="grid grid-cols-3 gap-1.5">
+              {PAPER_SIZE_DEFS.map((ps) => {
+                const dims = getPaperDimensionsMm(ps.key, cfg.orientation);
+                return (
+                  <button
+                    key={ps.key}
+                    type="button"
+                    onClick={() => patchCfg({ paperSize: ps.key })}
+                    className={`rounded-xl border px-1.5 py-1.5 text-center transition ${
+                      cfg.paperSize === ps.key
+                        ? 'border-indigo-500 bg-indigo-50 text-indigo-900 shadow-xs'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="text-xs font-extrabold">{ps.key}</div>
+                    <div className="text-[9.5px] font-semibold opacity-70 tabular-nums">
+                      {dims.widthMm}×{dims.heightMm}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <p className="text-[11px] font-extrabold text-slate-700 mb-1.5">
+              ទិសដៅក្រដាស {cfg.paperSize}
+            </p>
             <div className="grid grid-cols-2 gap-1.5">
               {(
                 [
@@ -1263,7 +1401,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           <div>
             <div className="flex items-center justify-between mb-1">
               <span className="text-[11px] font-bold text-slate-700">Scale / ពង្រីក-បង្រួម</span>
-              <span className="font-extrabold text-indigo-700">{cfg.scalePct}%</span>
+              <span className="font-extrabold text-indigo-700">
+                {cfg.scalePct}%
+                {cfg.autoFitWidth !== false && autoWidthScale < 0.995
+                  ? ` → ${Math.round(effectiveContentZoom * 100)}%`
+                  : ''}
+              </span>
             </div>
             <input
               type="range"
@@ -1273,6 +1416,22 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               onChange={(e) => patchCfg({ scalePct: Number(e.target.value) })}
               className="w-full accent-indigo-600"
             />
+            <label className="mt-2 flex items-start gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-2.5 py-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={cfg.autoFitWidth !== false}
+                onChange={(e) => patchCfg({ autoFitWidth: e.target.checked })}
+                className="mt-0.5 accent-indigo-600"
+              />
+              <span className="text-[10.5px] font-bold text-indigo-950 leading-snug">
+                សារ៉េទទឹងតារាងស្វ័យប្រវត្តិ (កុំឱ្យដាច់គែមស្ដាំពេល Save PDF)
+                {cfg.autoFitWidth !== false && autoWidthScale < 0.995 && (
+                  <span className="ml-1 inline-block rounded bg-indigo-600 px-1.5 py-0.5 text-[9.5px] font-extrabold text-white">
+                    Auto {Math.round(autoWidthScale * 100)}%
+                  </span>
+                )}
+              </span>
+            </label>
           </div>
 
           <div className="space-y-1.5">
@@ -1312,7 +1471,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-xs font-extrabold text-amber-950 hover:bg-amber-100"
           >
             <Maximize2 className="h-3.5 w-3.5" />
-            សារ៉េឱ្យសមល្មម ១ ទំព័រ A4 (Fit 1 Page)
+            សារ៉េឱ្យសមល្មម ១ ទំព័រ {cfg.paperSize} (Fit 1 Page)
           </button>
         </div>
       )}
@@ -1810,11 +1969,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
-                A4 Studio — កែទម្រង់ & Print
+                {cfg.paperSize} Studio — កែទម្រង់ & Print
               </h3>
               <p className="text-[10px] text-slate-500 truncate">
-                A4 {cfg.orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'} •{' '}
-                {Math.round(effectivePreviewScale * 100)}% • ចុចលើតារាង/អក្សរដើម្បី Select
+                {cfg.paperSize} ({paperWidthMm}×{paperMinHeightMm}mm){' '}
+                {cfg.orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'} •{' '}
+                {Math.round(effectivePreviewScale * 100)}%
+                {cfg.autoFitWidth !== false && autoWidthScale < 0.995
+                  ? ` • Fit ${Math.round(effectiveContentZoom * 100)}%`
+                  : ''}
               </p>
             </div>
           </div>
@@ -1966,8 +2129,13 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   }}
                 >
                   <div
+                    ref={contentRef}
                     className="ks-a4-content"
-                    style={cfg.scalePct !== 100 ? { zoom: cfg.scalePct / 100 } : undefined}
+                    style={
+                      Math.abs(effectiveContentZoom - 1) > 0.002
+                        ? { zoom: effectiveContentZoom }
+                        : undefined
+                    }
                   >
                     {renderContent(resolvedCfg)}
                   </div>

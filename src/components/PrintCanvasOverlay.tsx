@@ -61,6 +61,19 @@ function getShadowCss(shadow: PrintTextboxObject['shadow'], bw: boolean): string
   return '0 8px 20px rgba(15, 23, 42, 0.30)';
 }
 
+type ResizeDir = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
+
+const HANDLE_DEFS: Array<{ dir: ResizeDir; className: string; cursor: string; title: string }> = [
+  { dir: 'n', className: '-top-1.5 left-1/2 -translate-x-1/2 h-2.5 w-6 rounded-full', cursor: 'ns-resize', title: 'ទាញកែកម្ពស់ខាងលើ' },
+  { dir: 's', className: '-bottom-1.5 left-1/2 -translate-x-1/2 h-2.5 w-6 rounded-full', cursor: 'ns-resize', title: 'ទាញកែកម្ពស់ខាងក្រោម' },
+  { dir: 'w', className: 'top-1/2 -left-1.5 -translate-y-1/2 h-6 w-2.5 rounded-full', cursor: 'ew-resize', title: 'ទាញកែទទឹងខាងឆ្វេង' },
+  { dir: 'e', className: 'top-1/2 -right-1.5 -translate-y-1/2 h-6 w-2.5 rounded-full', cursor: 'ew-resize', title: 'ទាញកែទទឹងខាងស្ដាំ' },
+  { dir: 'nw', className: '-top-2 -left-2 h-3.5 w-3.5 rounded-full', cursor: 'nwse-resize', title: 'ទាញជ្រុងលើ-ឆ្វេង' },
+  { dir: 'ne', className: '-top-2 -right-2 h-3.5 w-3.5 rounded-full', cursor: 'nesw-resize', title: 'ទាញជ្រុងលើ-ស្ដាំ' },
+  { dir: 'sw', className: '-bottom-2 -left-2 h-3.5 w-3.5 rounded-full', cursor: 'nesw-resize', title: 'ទាញជ្រុងក្រោម-ឆ្វេង' },
+  { dir: 'se', className: '-bottom-2 -right-2 h-3.5 w-3.5 rounded-full', cursor: 'nwse-resize', title: 'ទាញជ្រុងក្រោម-ស្ដាំ' },
+];
+
 export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
   textboxes,
   selectedId,
@@ -100,13 +113,14 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
 
   const dragRef = useRef<{
     id: string;
-    mode: 'move' | 'resize' | 'scale';
+    mode: 'move' | 'resize';
+    dir?: ResizeDir;
     startClientX: number;
     startClientY: number;
     origX: number;
     origY: number;
     origW: number;
-    origFontPt: number;
+    origH: number;
     paperW: number;
     paperH: number;
     boxW: number;
@@ -125,7 +139,8 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
   const startPointer = (
     e: React.PointerEvent,
     tb: PrintTextboxObject,
-    mode: 'move' | 'resize' | 'scale'
+    mode: 'move' | 'resize',
+    dir?: ResizeDir
   ) => {
     if (hideChrome || editingId === tb.id) return;
     if (tb.locked) {
@@ -140,20 +155,24 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
     const pRect = paperEl.getBoundingClientRect();
     const targetBox = (e.currentTarget as HTMLElement).closest('[data-ks-textbox]') as HTMLElement | null;
     const bRect = targetBox?.getBoundingClientRect();
+    const pW = Math.max(pRect.width, 1);
+    const pH = Math.max(pRect.height, 1);
+    const measuredHPct = bRect ? (bRect.height / pH) * 100 : 8;
 
     onSelect(tb.id);
     setDraggingId(tb.id);
     dragRef.current = {
       id: tb.id,
       mode,
+      dir,
       startClientX: e.clientX,
       startClientY: e.clientY,
       origX: tb.xPct,
       origY: tb.yPct,
       origW: tb.widthPct,
-      origFontPt: tb.fontSizePt,
-      paperW: Math.max(pRect.width, 1),
-      paperH: Math.max(pRect.height, 1),
+      origH: typeof tb.heightPct === 'number' && tb.heightPct > 0 ? tb.heightPct : measuredHPct,
+      paperW: pW,
+      paperH: pH,
       boxW: bRect?.width || 100,
       boxH: bRect?.height || 40,
       moved: false,
@@ -207,14 +226,41 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
         },
         false
       );
-    } else if (d.mode === 'scale') {
-      const nextW = Math.max(6, Math.min(98 - d.origX, d.origW + dxPct));
-      const ratio = nextW / Math.max(d.origW, 1);
-      const nextFont = Math.max(6, Math.min(48, Number((d.origFontPt * ratio).toFixed(1))));
-      onUpdate(d.id, { widthPct: Number(nextW.toFixed(2)), fontSizePt: nextFont }, false);
     } else {
-      const nextW = Math.max(6, Math.min(98 - d.origX, d.origW + dxPct));
-      onUpdate(d.id, { widthPct: Number(nextW.toFixed(2)) }, false);
+      // 8-direction MS Word/Canva box resize — changes ONLY box geometry (xPct/yPct/widthPct/heightPct), NEVER fontSizePt!
+      const dir = d.dir || 'e';
+      let nextX = d.origX;
+      let nextY = d.origY;
+      let nextW = d.origW;
+      let nextH = d.origH;
+      const minW = 5;
+      const minH = 2.2;
+      const patch: Partial<PrintTextboxObject> = {};
+
+      if (dir.includes('e')) {
+        nextW = Math.max(minW, Math.min(99 - d.origX, d.origW + dxPct));
+        patch.widthPct = Number(nextW.toFixed(2));
+      }
+      if (dir.includes('w')) {
+        const clampedDx = Math.max(-d.origX, Math.min(d.origW - minW, dxPct));
+        nextX = d.origX + clampedDx;
+        nextW = d.origW - clampedDx;
+        patch.xPct = Number(nextX.toFixed(2));
+        patch.widthPct = Number(nextW.toFixed(2));
+      }
+      if (dir.includes('s')) {
+        nextH = Math.max(minH, Math.min(99 - d.origY, d.origH + dyPct));
+        patch.heightPct = Number(nextH.toFixed(2));
+      }
+      if (dir.includes('n')) {
+        const clampedDy = Math.max(-d.origY, Math.min(d.origH - minH, dyPct));
+        nextY = d.origY + clampedDy;
+        nextH = d.origH - clampedDy;
+        patch.yPct = Number(nextY.toFixed(2));
+        patch.heightPct = Number(nextH.toFixed(2));
+      }
+
+      onUpdate(d.id, patch, false);
     }
   };
 
@@ -277,6 +323,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
               left: `${tb.xPct}%`,
               top: `${tb.yPct}%`,
               width: `${tb.widthPct}%`,
+              height: typeof tb.heightPct === 'number' && tb.heightPct > 0 ? `${tb.heightPct}%` : undefined,
               zIndex: tb.zIndex || 10,
               transform: tb.rotationDeg ? `rotate(${tb.rotationDeg}deg)` : undefined,
               transformOrigin: 'center center',
@@ -325,6 +372,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                   lineHeight: tb.lineHeight ?? 1.45,
                   letterSpacing: tb.letterSpacingPx ? `${tb.letterSpacingPx}px` : undefined,
                   width: '100%',
+                  height: typeof tb.heightPct === 'number' && tb.heightPct > 0 ? '100%' : undefined,
                   resize: 'none',
                   outline: 'none',
                 }}
@@ -372,6 +420,19 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                   letterSpacing: tb.letterSpacingPx ? `${tb.letterSpacingPx}px` : undefined,
                   whiteSpace: 'pre-wrap',
                   wordBreak: 'break-word',
+                  height: typeof tb.heightPct === 'number' && tb.heightPct > 0 ? '100%' : undefined,
+                  display: typeof tb.heightPct === 'number' && tb.heightPct > 0 ? 'flex' : undefined,
+                  flexDirection: typeof tb.heightPct === 'number' && tb.heightPct > 0 ? 'column' : undefined,
+                  justifyContent:
+                    typeof tb.heightPct === 'number' && tb.heightPct > 0
+                      ? tb.verticalAlign === 'middle'
+                        ? 'center'
+                        : tb.verticalAlign === 'bottom'
+                        ? 'flex-end'
+                        : 'flex-start'
+                      : undefined,
+                  overflow: typeof tb.heightPct === 'number' && tb.heightPct > 0 ? 'hidden' : undefined,
+                  boxSizing: 'border-box',
                 }}
                 className={
                   hideChrome
@@ -514,10 +575,11 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                   </button>
                 </div>
 
-                {/* Live coordinate pill during drag */}
+                {/* Live coordinate pill during drag/resize */}
                 {draggingId === tb.id && (
                   <div className="ks-editor-chrome no-print pointer-events-none absolute -bottom-6 left-0 rounded bg-blue-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white shadow tabular-nums whitespace-nowrap z-[50]">
-                    X:{tb.xPct.toFixed(1)}% Y:{tb.yPct.toFixed(1)}% W:{tb.widthPct.toFixed(0)}% • {tb.fontSizePt}pt
+                    X:{tb.xPct.toFixed(1)}% Y:{tb.yPct.toFixed(1)}% W:{tb.widthPct.toFixed(0)}%
+                    {typeof tb.heightPct === 'number' && tb.heightPct > 0 ? ` H:${tb.heightPct.toFixed(0)}%` : ''}
                   </div>
                 )}
 
@@ -528,33 +590,22 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                   </div>
                 )}
 
-                {/* Right-edge Width Resize handle + Corner Scale handle (when unlocked) */}
-                {!tb.locked && (
-                  <>
+                {/* 8-Direction Resize Handles: Top, Bottom, Left, Right + 4 Corners (resizes box ONLY, font size stays untouched!) */}
+                {!tb.locked &&
+                  HANDLE_DEFS.map((hd) => (
                     <button
+                      key={hd.dir}
                       type="button"
-                      onPointerDown={(e) => startPointer(e, tb, 'resize')}
+                      onPointerDown={(e) => startPointer(e, tb, 'resize', hd.dir)}
                       onPointerMove={handlePointerMove}
                       onPointerUp={handlePointerUp}
                       onPointerCancel={handlePointerUp}
-                      style={{ touchAction: 'none' }}
-                      aria-label="ពង្រីក-បង្រួមទទឹង"
-                      title="ទាញកែទទឹង"
-                      className="ks-editor-chrome no-print absolute top-1/2 -right-2 -translate-y-1/2 h-5 w-3 rounded-full bg-blue-600 border-2 border-white shadow cursor-ew-resize"
+                      style={{ touchAction: 'none', cursor: hd.cursor }}
+                      aria-label={hd.title}
+                      title={hd.title}
+                      className={`ks-editor-chrome no-print absolute bg-blue-600 border-2 border-white shadow ${hd.className}`}
                     />
-                    <button
-                      type="button"
-                      onPointerDown={(e) => startPointer(e, tb, 'scale')}
-                      onPointerMove={handlePointerMove}
-                      onPointerUp={handlePointerUp}
-                      onPointerCancel={handlePointerUp}
-                      style={{ touchAction: 'none' }}
-                      aria-label="ពង្រីក-បង្រួមទំហំ"
-                      title="ទាញកែទំហំ & អក្សរ (Canva Scale)"
-                      className="ks-editor-chrome no-print absolute -bottom-2 -right-2 h-3.5 w-3.5 rounded-full bg-indigo-600 border-2 border-white shadow cursor-nwse-resize"
-                    />
-                  </>
-                )}
+                  ))}
               </>
             )}
           </div>

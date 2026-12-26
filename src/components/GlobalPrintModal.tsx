@@ -51,16 +51,28 @@ import {
   PrintPreset,
   PrintRegionId,
   PrintSelection,
+  PrintTableSheetConfig,
   PrintTextboxObject,
   resolveLiveTokens,
   saveCustomPrintPresets,
   savePrintConfig,
   splitTextboxObjects,
+  TABLE_THEME_PRESETS,
 } from '../utils/printConfig';
 import { AppDatePicker } from './ui/SystemControls';
 import { PrintCanvasOverlay, RichSelectionHandle } from './PrintCanvasOverlay';
 import { KhmerFontPicker, SelectionInspectorPanel } from './PrintEditorControls';
 import { PrintDataPanel } from './PrintDataPanel';
+import { PrintTableToolsPanel } from './PrintTableToolsPanel';
+import {
+  PrintTableContextMenu,
+  TableContextMenuState,
+} from './PrintTableContextMenu';
+import {
+  applyTableSheetEnhancements,
+  CellRangeRef,
+  measureColumnFitWidthMm,
+} from '../utils/printTableDom';
 import {
   captureRegionAsTextboxes,
   captureSplitTextboxLines,
@@ -95,7 +107,6 @@ interface GlobalPrintModalProps {
 type PrintTab = 'data' | 'select' | 'page' | 'font' | 'table' | 'header';
 
 const TITLE_COLOR_SWATCHES = ['#1d4ed8', '#0f172a', '#b91c1c', '#047857', '#6d28d9'];
-const BORDER_COLOR_SWATCHES = ['#000000', '#334155', '#64748b'];
 const MAX_HISTORY = 35;
 
 export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
@@ -159,6 +170,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     heightPx: number;
     currentWidthPx: number;
   } | null>(null);
+  const [cellRange, setCellRange] = useState<CellRangeRef | null>(null);
+  const [tableCtxMenu, setTableCtxMenu] = useState<TableContextMenuState | null>(null);
+  const anchorCellRef = useRef<{ tableIdx: number; row: number; col: number } | null>(null);
 
   const paperRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -526,9 +540,24 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     });
 
     // 2. Clear previous selection classes
-    root.querySelectorAll('.ks-sel-active, .ks-col-selected, .ks-row-selected').forEach((node) => {
-      node.classList.remove('ks-sel-active', 'ks-col-selected', 'ks-row-selected');
+    root.querySelectorAll('.ks-sel-active, .ks-col-selected, .ks-row-selected, .ks-cell-range').forEach((node) => {
+      node.classList.remove('ks-sel-active', 'ks-col-selected', 'ks-row-selected', 'ks-cell-range');
     });
+
+    // 2b. Highlight Shift+Click multi-cell range for Merge / Group
+    if (!exportingPng && cellRange) {
+      const tbl = root.querySelector(`table[data-ks-auto-table="${cellRange.tableIdx}"]`) as HTMLTableElement | null;
+      if (tbl) {
+        const rows = Array.from(tbl.querySelectorAll('tr'));
+        for (let r = cellRange.startRow; r <= cellRange.endRow; r++) {
+          const tr = rows[r];
+          if (!tr) continue;
+          for (let c = cellRange.startCol; c <= cellRange.endCol; c++) {
+            tr.cells[c]?.classList.add('ks-cell-range');
+          }
+        }
+      }
+    }
 
     if (exportingPng || !selection) {
       setColResizeHandle(null);
@@ -599,7 +628,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     }
 
     setColResizeHandle(null);
-  }, [open, selection, cfg, exportingPng, paperWidthMm]);
+  }, [open, selection, cellRange, cfg, exportingPng, paperWidthMm]);
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -637,6 +666,281 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     [updateCfg]
   );
 
+  // Google-Sheets-style table sheet updater
+  const handlePatchTableSheet = useCallback(
+    (patch: Partial<PrintTableSheetConfig>, commitHistory = true) => {
+      updateCfg(
+        (prev) => ({
+          ...prev,
+          tableSheet: { ...(prev.tableSheet || {}), ...patch },
+        }),
+        commitHistory
+      );
+    },
+    [updateCfg]
+  );
+
+  const handleTableCellEdit = useCallback(
+    (cellKey: string, value: string) => {
+      updateCfg((prev) => {
+        const ts = prev.tableSheet || {};
+        return {
+          ...prev,
+          tableSheet: {
+            ...ts,
+            cellOverrides: { ...(ts.cellOverrides || {}), [cellKey]: value },
+          },
+        };
+      }, true);
+    },
+    [updateCfg]
+  );
+
+  // Apply non-destructive Google-Sheets DOM enhancements (inserted rows/cols, bottom rows, cleared cells, number format, merges)
+  useLayoutEffect(() => {
+    if (!open || !paperRef.current) return;
+    applyTableSheetEnhancements(paperRef.current, cfg, handleTableCellEdit);
+  }, [open, cfg.tableSheet, cfg.colStyles, handleTableCellEdit, cfg.columnMode, cfg.splitAt, cfg.showCodeCol, cfg.showSchoolRank, cfg.fillBlankRows]);
+
+  const handleConvertToTable = useCallback(
+    (themeId?: string) => {
+      updateCfg((prev) => {
+        const ts = prev.tableSheet || {};
+        const pickedTheme = TABLE_THEME_PRESETS.find((t) => t.id === (themeId || ts.themeId)) || TABLE_THEME_PRESETS[0];
+        const togglingOff = Boolean(ts.converted) && (!themeId || themeId === ts.themeId);
+        if (togglingOff) {
+          return {
+            ...prev,
+            tableSheet: {
+              ...ts,
+              converted: false,
+              alternatingEnabled: false,
+            },
+          };
+        }
+        return {
+          ...prev,
+          borderWidthPx: prev.borderWidthPx || 1,
+          borderColor: pickedTheme.borderColor,
+          tableSheet: {
+            ...ts,
+            converted: true,
+            themeId: pickedTheme.id,
+            alternatingEnabled: true,
+            headerBg: pickedTheme.headerBg,
+            headerColor: pickedTheme.headerColor,
+            evenRowBg: pickedTheme.evenRowBg,
+            oddRowBg: pickedTheme.oddRowBg,
+            footerBg: pickedTheme.footerBg,
+            borderPreset: ts.borderPreset || 'all',
+            verticalAlign: ts.verticalAlign || 'middle',
+            textWrap: ts.textWrap || 'wrap',
+          },
+        };
+      }, true);
+      showNotice('បានបម្លែងជាទម្រង់តារាង Google Sheets');
+    },
+    [updateCfg, showNotice]
+  );
+
+  const handleInsertRows = useCallback(
+    (position: 'above' | 'below' | 'bottom', count: number, ctx?: { tableIdx: number; rowIndex: number }) => {
+      const tIdx = ctx?.tableIdx ?? (selection && 'tableIdx' in selection ? selection.tableIdx ?? 0 : 0);
+      const rIdx = ctx?.rowIndex ?? (selection && selection.kind === 'row' ? selection.rowIndex ?? 0 : selection && selection.kind === 'col' ? selection.rowIndexFallback ?? 0 : 0);
+      const stamp = Date.now();
+      const added = Array.from({ length: Math.max(1, Math.min(10, count)) }).map((_, i) => ({
+        id: `r_${stamp}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+        tableIdx: tIdx,
+        anchorRow: position === 'bottom' ? 9999 : rIdx,
+        position,
+        cells: [],
+      }));
+      updateCfg((prev) => ({
+        ...prev,
+        tableSheet: {
+          ...(prev.tableSheet || {}),
+          insertedRows: [...(prev.tableSheet?.insertedRows || []), ...added],
+        },
+      }));
+      showNotice(`បានបន្ថែម ${added.length} ជួរដេក (ចុចលើប្រអប់ដើម្បីវាយអក្សរ)`);
+    },
+    [selection, updateCfg, showNotice]
+  );
+
+  const handleInsertCols = useCallback(
+    (position: 'left' | 'right', count: number, ctx?: { tableIdx: number; colIndex: number }) => {
+      const tIdx = ctx?.tableIdx ?? (selection && 'tableIdx' in selection ? selection.tableIdx ?? 0 : 0);
+      const cIdx = ctx?.colIndex ?? (selection && selection.kind === 'col' ? selection.colIndex ?? 0 : selection && selection.kind === 'row' ? selection.colIndexFallback ?? 0 : 0);
+      const stamp = Date.now();
+      const added = Array.from({ length: Math.max(1, Math.min(10, count)) }).map((_, i) => ({
+        id: `c_${stamp}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+        tableIdx: tIdx,
+        anchorCol: cIdx,
+        position,
+        header: `ជួរថ្មី ${i + 1}`,
+        cells: {},
+      }));
+      updateCfg((prev) => ({
+        ...prev,
+        tableSheet: {
+          ...(prev.tableSheet || {}),
+          insertedCols: [...(prev.tableSheet?.insertedCols || []), ...added],
+        },
+      }));
+      showNotice(`បានបន្ថែម ${added.length} ជួរឈរ (ចុចលើប្រអប់ដើម្បីវាយអក្សរ)`);
+    },
+    [selection, updateCfg, showNotice]
+  );
+
+  const handleFitColumnToData = useCallback(
+    (ctx?: { tableIdx: number; colIndex: number; colId: string }) => {
+      const tIdx =
+        ctx?.tableIdx ??
+        (selection && 'tableIdx' in selection ? selection.tableIdx ?? 0 : 0);
+      const cIdx =
+        ctx?.colIndex ??
+        (selection?.kind === 'col'
+          ? selection.colIndex ?? 0
+          : selection?.kind === 'row'
+          ? selection.colIndexFallback ?? 0
+          : 0);
+      const cId =
+        ctx?.colId ??
+        (selection?.kind === 'col'
+          ? selection.colId
+          : selection?.kind === 'row'
+          ? selection.colIdFallback || `t${tIdx}_c${cIdx}`
+          : `t${tIdx}_c${cIdx}`);
+      const mm = measureColumnFitWidthMm(paperRef.current, tIdx, cIdx);
+      if (mm === null) return;
+      updateCfg((prev) => ({
+        ...prev,
+        colStyles: {
+          ...(prev.colStyles || {}),
+          [cId]: { ...(prev.colStyles?.[cId] || {}), widthMm: mm },
+        },
+      }));
+      showNotice(`បាន Fit ទទឹងជួរឈរ ≈ ${mm}mm`);
+    },
+    [selection, updateCfg, showNotice]
+  );
+
+  const handleMergeSelectedCells = useCallback(() => {
+    if (!cellRange) return;
+    if (cellRange.endRow === cellRange.startRow && cellRange.endCol === cellRange.startCol) return;
+    const newMerge = { id: `m_${Date.now()}`, ...cellRange };
+    updateCfg((prev) => ({
+      ...prev,
+      tableSheet: {
+        ...(prev.tableSheet || {}),
+        mergedRanges: [...(prev.tableSheet?.mergedRanges || []), newMerge],
+      },
+    }));
+    showNotice('បានបញ្ចូលប្រអប់ (Merge Cells)');
+  }, [cellRange, updateCfg, showNotice]);
+
+  const handleUnmergeAtSelection = useCallback(() => {
+    updateCfg((prev) => {
+      const existing = prev.tableSheet?.mergedRanges || [];
+      if (existing.length === 0) return prev;
+      const next = cellRange
+        ? existing.filter(
+            (m) =>
+              m.tableIdx !== cellRange.tableIdx ||
+              m.endRow < cellRange.startRow ||
+              m.startRow > cellRange.endRow ||
+              m.endCol < cellRange.startCol ||
+              m.startCol > cellRange.endCol
+          )
+        : existing.slice(0, -1);
+      return {
+        ...prev,
+        tableSheet: { ...(prev.tableSheet || {}), mergedRanges: next },
+      };
+    });
+    showNotice('បានផ្ដាច់ប្រអប់ (Unmerge)');
+  }, [cellRange, updateCfg, showNotice]);
+
+  const handleToggleGroupRows = useCallback(() => {
+    const tIdx = cellRange?.tableIdx ?? (selection && 'tableIdx' in selection ? selection.tableIdx ?? 0 : 0);
+    const startIdx = cellRange?.startRow ?? (selection?.kind === 'row' ? selection.rowIndex ?? 1 : 1);
+    const endIdx = cellRange?.endRow ?? Math.min(startIdx + 4, startIdx + 4);
+    const newGrp = {
+      id: `gr_${Date.now()}`,
+      tableIdx: tIdx,
+      axis: 'row' as const,
+      startIdx,
+      endIdx,
+      label: `ជួរដេក ${startIdx + 1}–${endIdx + 1}`,
+      collapsed: false,
+    };
+    updateCfg((prev) => ({
+      ...prev,
+      tableSheet: {
+        ...(prev.tableSheet || {}),
+        groups: [...(prev.tableSheet?.groups || []), newGrp],
+      },
+    }));
+    showNotice(`បានបង្កើតក្រុមជួរដេក ${startIdx + 1}–${endIdx + 1}`);
+  }, [cellRange, selection, updateCfg, showNotice]);
+
+  const handleToggleGroupCols = useCallback(() => {
+    const tIdx = cellRange?.tableIdx ?? (selection && 'tableIdx' in selection ? selection.tableIdx ?? 0 : 0);
+    const startIdx = cellRange?.startCol ?? (selection?.kind === 'col' ? selection.colIndex ?? 0 : 0);
+    const endIdx = cellRange?.endCol ?? startIdx + 1;
+    const newGrp = {
+      id: `gc_${Date.now()}`,
+      tableIdx: tIdx,
+      axis: 'col' as const,
+      startIdx,
+      endIdx,
+      label: `ជួរឈរ ${startIdx + 1}–${endIdx + 1}`,
+      collapsed: false,
+    };
+    updateCfg((prev) => ({
+      ...prev,
+      tableSheet: {
+        ...(prev.tableSheet || {}),
+        groups: [...(prev.tableSheet?.groups || []), newGrp],
+      },
+    }));
+    showNotice(`បានបង្កើតក្រុមជួរឈរ ${startIdx + 1}–${endIdx + 1}`);
+  }, [cellRange, selection, updateCfg, showNotice]);
+
+  const handleToggleGroupCollapse = useCallback(
+    (groupId: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        tableSheet: {
+          ...(prev.tableSheet || {}),
+          groups: (prev.tableSheet?.groups || []).map((g) =>
+            g.id === groupId ? { ...g, collapsed: !g.collapsed } : g
+          ),
+        },
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleDeleteGroup = useCallback(
+    (groupId: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        tableSheet: {
+          ...(prev.tableSheet || {}),
+          groups: (prev.tableSheet?.groups || []).filter((g) => g.id !== groupId),
+        },
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleClearTableSheet = useCallback(() => {
+    patchCfg({ tableSheet: {} });
+    setCellRange(null);
+    showNotice('បានសម្អាតការកែ Google Sheets ទាំងអស់');
+  }, [patchCfg, showNotice]);
+
   const handleUndo = useCallback(() => {
     if (past.length === 0) return;
     const previous = past[past.length - 1];
@@ -655,7 +959,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     showNotice('Redo (ទៅមុខ)');
   }, [future, cfg, showNotice]);
 
-  // Keyboard shortcuts (Ctrl+Z / Ctrl+Y / Delete textbox)
+  // Keyboard shortcuts (Ctrl+Z / Ctrl+Y / Ctrl+Alt+T Convert to Table / Delete textbox)
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -664,7 +968,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
       if (isEditingText) return;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        handleConvertToTable();
+        setActiveTab('table');
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
@@ -682,7 +990,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, handleUndo, handleRedo, selection, updateCfg]);
+  }, [open, handleUndo, handleRedo, handleConvertToTable, selection, updateCfg]);
 
   // Update per-column, per-row, or per-region style override
   const handleUpdateElementStyle = useCallback(
@@ -1046,6 +1354,25 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       const rowLabel = explicitRowLabel || `ជួរដេកទី ${rIdx + 1}`;
 
       const preferRow = cell.getAttribute('data-ks-row-select') === '1' || (cell.tagName === 'TD' && cIdx === 0);
+
+      // Shift+Click builds a multi-cell rectangle for Merge Cells / Group Rows or Columns!
+      if (e.shiftKey && anchorCellRef.current && anchorCellRef.current.tableIdx === tIdx) {
+        const a = anchorCellRef.current;
+        setCellRange({
+          tableIdx: tIdx,
+          startRow: Math.min(a.row, rIdx),
+          endRow: Math.max(a.row, rIdx),
+          startCol: Math.min(a.col, cIdx),
+          endCol: Math.max(a.col, cIdx),
+        });
+        setActiveTab('table');
+        showNotice('បានជ្រើសជួរប្រអប់ — ចុច Merge ឬ Group ក្នុងផ្ទាំង «តារាង»');
+        return;
+      }
+
+      anchorCellRef.current = { tableIdx: tIdx, row: rIdx, col: cIdx };
+      setCellRange({ tableIdx: tIdx, startRow: rIdx, endRow: rIdx, startCol: cIdx, endCol: cIdx });
+
       if (preferRow) {
         setSelection({
           kind: 'row',
@@ -1096,6 +1423,112 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     }
 
     setSelection(null);
+    setCellRange(null);
+  };
+
+  // Right-click context menu on any table cell (Google Sheets fast structural actions)
+  const handlePaperContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (!target || target.closest('[data-ks-textbox]') || target.closest('.ks-editor-chrome')) return;
+    const cell = target.closest('th, td') as HTMLTableCellElement | null;
+    if (!cell) return;
+    const tr = cell.closest('tr') as HTMLTableRowElement | null;
+    const tbl = cell.closest('table') as HTMLTableElement | null;
+    if (!tr || !tbl) return;
+
+    e.preventDefault();
+    const tIdx = Number(tbl.getAttribute('data-ks-auto-table') || 0);
+    const rIdx = Number(tr.getAttribute('data-ks-auto-row') || 0);
+    const cIdx = cell.cellIndex;
+    const colId = cell.getAttribute('data-ks-col-id') || `t${tIdx}_c${cIdx}`;
+    const rowId = tr.getAttribute('data-ks-row-id') || `t${tIdx}_r${rIdx}`;
+    const thMatch = tbl.querySelector(`thead tr > *:nth-child(${cIdx + 1})`);
+    const colLabel =
+      cell.getAttribute('data-ks-col-label') ||
+      (thMatch?.textContent || '').trim().slice(0, 24) ||
+      `ជួរឈរទី ${cIdx + 1}`;
+    const rowLabel = tr.getAttribute('data-ks-row-label') || `ជួរដេកទី ${rIdx + 1}`;
+
+    setTableCtxMenu({
+      x: e.clientX,
+      y: e.clientY,
+      tableIdx: tIdx,
+      rowIndex: rIdx,
+      colIndex: cIdx,
+      colId,
+      rowId,
+      colLabel,
+      rowLabel,
+    });
+  };
+
+  const handleTableContextAction = (
+    action:
+      | 'insert_row_above'
+      | 'insert_row_below'
+      | 'insert_col_left'
+      | 'insert_col_right'
+      | 'clear_row'
+      | 'clear_col'
+      | 'hide_row'
+      | 'hide_col'
+      | 'delete_row'
+      | 'delete_col'
+      | 'fit_col'
+      | 'merge_cells'
+  ) => {
+    if (!tableCtxMenu) return;
+    const m = tableCtxMenu;
+    switch (action) {
+      case 'insert_row_above':
+        handleInsertRows('above', 1, { tableIdx: m.tableIdx, rowIndex: m.rowIndex });
+        break;
+      case 'insert_row_below':
+        handleInsertRows('below', 1, { tableIdx: m.tableIdx, rowIndex: m.rowIndex });
+        break;
+      case 'insert_col_left':
+        handleInsertCols('left', 1, { tableIdx: m.tableIdx, colIndex: m.colIndex });
+        break;
+      case 'insert_col_right':
+        handleInsertCols('right', 1, { tableIdx: m.tableIdx, colIndex: m.colIndex });
+        break;
+      case 'fit_col':
+        handleFitColumnToData({ tableIdx: m.tableIdx, colIndex: m.colIndex, colId: m.colId });
+        break;
+      case 'merge_cells':
+        handleMergeSelectedCells();
+        break;
+      case 'clear_row':
+        updateCfg((prev) => ({
+          ...prev,
+          tableSheet: {
+            ...(prev.tableSheet || {}),
+            clearedRows: Array.from(new Set([...(prev.tableSheet?.clearedRows || []), `t${m.tableIdx}_r${m.rowIndex}`])),
+          },
+        }));
+        showNotice(`បានសម្អាតទិន្នន័យ${m.rowLabel}`);
+        break;
+      case 'clear_col':
+        updateCfg((prev) => ({
+          ...prev,
+          tableSheet: {
+            ...(prev.tableSheet || {}),
+            clearedCols: Array.from(new Set([...(prev.tableSheet?.clearedCols || []), `t${m.tableIdx}_c${m.colIndex}`])),
+          },
+        }));
+        showNotice(`បានសម្អាតទិន្នន័យ${m.colLabel}`);
+        break;
+      case 'hide_row':
+      case 'delete_row':
+        handleUpdateElementStyle('row', m.rowId, { hidden: true });
+        showNotice(action === 'delete_row' ? `បានលុប${m.rowLabel}` : `បានលាក់${m.rowLabel}`);
+        break;
+      case 'hide_col':
+      case 'delete_col':
+        handleUpdateElementStyle('col', m.colId, { hidden: true });
+        showNotice(action === 'delete_col' ? `បានលុប${m.colLabel}` : `បានលាក់${m.colLabel}`);
+        break;
+    }
   };
 
   // Drag column border handle (mouse/touch)
@@ -1818,133 +2251,28 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         </div>
       )}
 
-      {/* TAB 3: TABLE */}
+      {/* TAB 3: TABLE (Google Sheets Formatting + Row/Col Management) */}
       {activeTab === 'table' && (
-        <div className="space-y-3">
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[11px] font-bold text-slate-700">កម្ពស់ជួរ (Padding លើ-ក្រោម)</span>
-              <span className="font-extrabold text-indigo-700">{cfg.cellPaddingY}px</span>
-            </div>
-            <input
-              type="range"
-              min={0.5}
-              max={8}
-              step={0.5}
-              value={cfg.cellPaddingY}
-              onChange={(e) => patchCfg({ cellPaddingY: Number(e.target.value) })}
-              className="w-full accent-indigo-600"
-            />
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[11px] font-bold text-slate-700">គម្លាតឆ្វេង-ស្ដាំក្នុងប្រអប់</span>
-              <span className="font-extrabold text-indigo-700">{cfg.cellPaddingX}px</span>
-            </div>
-            <input
-              type="range"
-              min={1}
-              max={10}
-              step={0.5}
-              value={cfg.cellPaddingX}
-              onChange={(e) => patchCfg({ cellPaddingX: Number(e.target.value) })}
-              className="w-full accent-indigo-600"
-            />
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[11px] font-bold text-slate-700">ទទឹងជួរឈ្មោះសិស្ស</span>
-              <span className="font-extrabold text-indigo-700">{cfg.nameColMinPx}px</span>
-            </div>
-            <input
-              type="range"
-              min={72}
-              max={220}
-              step={4}
-              value={cfg.nameColMinPx}
-              onChange={(e) => patchCfg({ nameColMinPx: Number(e.target.value) })}
-              className="w-full accent-indigo-600"
-            />
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-bold text-slate-700">កម្រាស់ & ពណ៌បន្ទាត់តារាង</span>
-              <div className="flex items-center gap-1">
-                {BORDER_COLOR_SWATCHES.map((col) => (
-                  <button
-                    key={col}
-                    type="button"
-                    onClick={() => patchCfg({ borderColor: col })}
-                    className={`h-5 w-5 rounded-full border-2 ${
-                      cfg.borderColor === col ? 'border-indigo-500 scale-110' : 'border-white shadow-xs'
-                    }`}
-                    style={{ backgroundColor: col }}
-                    aria-label={col}
-                  />
-                ))}
-              </div>
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {[0.5, 1, 1.5].map((w) => (
-                <button
-                  key={w}
-                  type="button"
-                  onClick={() => patchCfg({ borderWidthPx: w })}
-                  className={`rounded-xl border py-1.5 text-[11px] font-extrabold ${
-                    cfg.borderWidthPx === w
-                      ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-                      : 'border-slate-200 bg-white text-slate-600'
-                  }`}
-                >
-                  {w}px
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-2 pt-1">
-            {(
-              [
-                { k: 'verticalHeaders', label: 'ក្បាលតារាងបញ្ឈរ (Vertical Headers)' },
-                { k: 'showCodeCol', label: 'បង្ហាញជួរលេខកូដ / អត្តលេខ' },
-                ...(showSchoolRankToggle
-                  ? [{ k: 'showSchoolRank' as const, label: 'បង្ហាញជួរ «ចំ.ក្នុងសាលា» (កម្រិតថ្នាក់ដូចគ្នា)' }]
-                  : []),
-                { k: 'fillBlankRows', label: 'បំពេញជួរទទេខាងស្ដាំឱ្យស្មើបាត (២ ជួរ)' },
-                { k: 'showSummaryFooter', label: 'បង្ហាញសង្ខេបនិទ្ទេស A–F & ជាប់/ធ្លាក់' },
-              ] as const
-            ).map(({ k, label }) => (
-              <label
-                key={k}
-                className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2 cursor-pointer"
-              >
-                <input
-                  type="checkbox"
-                  checked={cfg[k] !== false}
-                  onChange={(e) => patchCfg({ [k]: e.target.checked })}
-                  className="h-4 w-4 accent-indigo-600 rounded shrink-0"
-                />
-                <span className="text-[11px] font-bold text-slate-700 leading-snug">{label}</span>
-              </label>
-            ))}
-
-            {cfg.showCodeCol && (
-              <label className="block space-y-1">
-                <span className="text-[11px] font-bold text-slate-700">ឈ្មោះជួរលេខកូដ</span>
-                <input
-                  type="text"
-                  value={cfg.codeColLabel}
-                  onChange={(e) => patchCfg({ codeColLabel: e.target.value })}
-                  placeholder="លេខកូដតេស្ត"
-                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
-                />
-              </label>
-            )}
-          </div>
-        </div>
+        <PrintTableToolsPanel
+          cfg={cfg}
+          selection={selection}
+          cellRange={cellRange}
+          hideColumnMode={hideColumnMode}
+          showSchoolRankToggle={showSchoolRankToggle}
+          onPatchCfg={patchCfg}
+          onPatchTableSheet={handlePatchTableSheet}
+          onConvertToTable={handleConvertToTable}
+          onInsertRows={(pos, count) => handleInsertRows(pos, count)}
+          onInsertCols={(pos, count) => handleInsertCols(pos, count)}
+          onFitColumnToData={() => handleFitColumnToData()}
+          onMergeSelectedCells={handleMergeSelectedCells}
+          onUnmergeAtSelection={handleUnmergeAtSelection}
+          onToggleGroupRows={handleToggleGroupRows}
+          onToggleGroupCols={handleToggleGroupCols}
+          onToggleGroupCollapse={handleToggleGroupCollapse}
+          onDeleteGroup={handleDeleteGroup}
+          onClearTableSheet={handleClearTableSheet}
+        />
       )}
 
       {/* TAB 4: HEADER, TITLES & KHMER DATES */}
@@ -2314,6 +2642,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 <div
                   ref={paperRef}
                   onClick={handlePaperClick}
+                  onContextMenu={handlePaperContextMenu}
                   className={`ks-a4-paper bg-white shadow-xl border border-slate-300/80 ${
                     !exportingPng ? 'ks-a4-interactive' : ''
                   } ${cfg.colorMode === 'bw' ? 'ks-bw-print' : ''}`}
@@ -2397,7 +2726,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     />
                   </div>
 
-                  {/* Interactive Column Width Drag Handle (on selected TH) */}
+                  {/* Interactive Column Width Drag Handle (drag = resize; double-click = Fit to data!) */}
                   {!exportingPng && colResizeHandle && (
                     <button
                       type="button"
@@ -2405,6 +2734,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       onPointerMove={moveColResize}
                       onPointerUp={endColResize}
                       onPointerCancel={endColResize}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        handleFitColumnToData();
+                      }}
                       style={{
                         position: 'absolute',
                         left: `${colResizeHandle.leftPx - 5}px`,
@@ -2414,7 +2747,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                         touchAction: 'none',
                         zIndex: 48,
                       }}
-                      title="ទាញកែទទឹងជួរឈរ"
+                      title="ទាញកែទទឹងជួរឈរ (Double-click = Fit to Data)"
                       aria-label="ទាញកែទទឹងជួរឈរ"
                       className="ks-editor-chrome no-print cursor-col-resize bg-transparent flex items-center justify-center group"
                     >
@@ -2496,6 +2829,16 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Right-click Google Sheets table context menu (desktop clamped popup / mobile z-[65] bottom sheet) */}
+      <PrintTableContextMenu
+        menu={tableCtxMenu}
+        canMerge={Boolean(
+          cellRange && (cellRange.endRow > cellRange.startRow || cellRange.endCol > cellRange.startCol)
+        )}
+        onClose={() => setTableCtxMenu(null)}
+        onAction={handleTableContextAction}
+      />
     </div>,
     document.body
   );

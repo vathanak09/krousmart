@@ -589,6 +589,12 @@ input[type="number"].no-spinner {
   background-color: rgba(219, 234, 254, 0.28) !important;
 }
 
+.ks-a4-interactive .ks-cell-range {
+  outline: 1.5px solid #0284c7 !important;
+  outline-offset: -1px !important;
+  background-color: rgba(186, 230, 253, 0.45) !important;
+}
+
 .ks-a4-paper {
   position: relative;
 }
@@ -601,7 +607,9 @@ input[type="number"].no-spinner {
     outline: none !important;
   }
   .ks-col-selected,
-  .ks-row-selected > * {
+  .ks-row-selected > *,
+  .ks-cell-range {
     box-shadow: none !important;
+    outline: none !important;
   }
 }

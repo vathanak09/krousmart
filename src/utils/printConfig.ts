@@ -37,6 +37,154 @@ export function getPaperDimensionsMm(
     : { widthMm: def.widthMm, heightMm: def.heightMm };
 }
 
+export type PrintBorderPreset = 'all' | 'outer' | 'horizontal' | 'vertical' | 'none';
+export type PrintTextWrapMode = 'wrap' | 'overflow' | 'clip';
+export type PrintVerticalAlign = 'top' | 'middle' | 'bottom';
+export type PrintNumberFormat = 'auto' | 'plain' | 'decimal' | 'percent' | 'usd' | 'khr' | 'accounting';
+
+export interface PrintTableThemePreset {
+  id: string;
+  name: string;
+  headerBg: string;
+  headerColor: string;
+  evenRowBg: string;
+  oddRowBg: string;
+  footerBg: string;
+  borderColor: string;
+}
+
+export const TABLE_THEME_PRESETS: PrintTableThemePreset[] = [
+  {
+    id: 'indigo',
+    name: 'ខៀវផ្លូវការ',
+    headerBg: '#1e3a8a',
+    headerColor: '#ffffff',
+    evenRowBg: '#ffffff',
+    oddRowBg: '#eff6ff',
+    footerBg: '#dbeafe',
+    borderColor: '#93c5fd',
+  },
+  {
+    id: 'slate',
+    name: 'ប្រផេះទំនើប',
+    headerBg: '#334155',
+    headerColor: '#ffffff',
+    evenRowBg: '#ffffff',
+    oddRowBg: '#f1f5f9',
+    footerBg: '#e2e8f0',
+    borderColor: '#cbd5e1',
+  },
+  {
+    id: 'emerald',
+    name: 'បៃតង',
+    headerBg: '#047857',
+    headerColor: '#ffffff',
+    evenRowBg: '#ffffff',
+    oddRowBg: '#ecfdf5',
+    footerBg: '#d1fae5',
+    borderColor: '#6ee7b7',
+  },
+  {
+    id: 'amber',
+    name: 'មាស/ទឹកក្រូច',
+    headerBg: '#b45309',
+    headerColor: '#ffffff',
+    evenRowBg: '#ffffff',
+    oddRowBg: '#fffbeb',
+    footerBg: '#fef3c7',
+    borderColor: '#fcd34d',
+  },
+  {
+    id: 'rose',
+    name: 'ក្រហមស្រាល',
+    headerBg: '#be123c',
+    headerColor: '#ffffff',
+    evenRowBg: '#ffffff',
+    oddRowBg: '#fff1f2',
+    footerBg: '#ffe4e6',
+    borderColor: '#fda4af',
+  },
+  {
+    id: 'purple',
+    name: 'ស្វាយ',
+    headerBg: '#6d28d9',
+    headerColor: '#ffffff',
+    evenRowBg: '#ffffff',
+    oddRowBg: '#f5f3ff',
+    footerBg: '#ede9fe',
+    borderColor: '#c4b5fd',
+  },
+];
+
+export interface PrintMergedRange {
+  id: string;
+  tableIdx: number;
+  startRow: number;
+  startCol: number;
+  endRow: number;
+  endCol: number;
+}
+
+export interface PrintInsertedRow {
+  id: string;
+  tableIdx: number;
+  /** Row index where this row is inserted (relative to original table rows; Infinity = bottom) */
+  anchorRow: number;
+  position: 'above' | 'below' | 'bottom';
+  cells: string[];
+}
+
+export interface PrintInsertedCol {
+  id: string;
+  tableIdx: number;
+  anchorCol: number;
+  position: 'left' | 'right';
+  header: string;
+  cells: Record<string, string>;
+}
+
+export interface PrintTableGroup {
+  id: string;
+  tableIdx: number;
+  axis: 'row' | 'col';
+  startIdx: number;
+  endIdx: number;
+  label: string;
+  collapsed: boolean;
+}
+
+export interface PrintTableSheetConfig {
+  /** True when "Convert to table" (Ctrl+Alt+T) has been activated */
+  converted?: boolean;
+  themeId?: string;
+  alternatingEnabled?: boolean;
+  headerBg?: string;
+  headerColor?: string;
+  evenRowBg?: string;
+  oddRowBg?: string;
+  footerBg?: string;
+  borderPreset?: PrintBorderPreset;
+  borderStyle?: PrintBorderStyle;
+  verticalAlign?: PrintVerticalAlign;
+  textWrap?: PrintTextWrapMode;
+  numberFormat?: PrintNumberFormat;
+  numberDecimals?: number;
+  /** Extra blank rows appended to the bottom of the primary table */
+  extraBottomRows?: number;
+  /** Keys of cleared rows (`t{idx}_r{row}`) or cols (`t{idx}_c{col}`) */
+  clearedRows?: string[];
+  clearedCols?: string[];
+  /** Custom user-typed text overrides keyed by `t{idx}_r{row}_c{col}` */
+  cellOverrides?: Record<string, string>;
+  /** Custom inserted rows / columns */
+  insertedRows?: PrintInsertedRow[];
+  insertedCols?: PrintInsertedCol[];
+  /** Merged cell rectangles */
+  mergedRanges?: PrintMergedRange[];
+  /** Collapsible row / column groups */
+  groups?: PrintTableGroup[];
+}
+
 export interface PrintElementStyle {
   fontFamily?: string;
   fontSizePt?: number;
@@ -53,6 +201,10 @@ export interface PrintElementStyle {
   lineHeight?: number;
   letterSpacingPx?: number;
   align?: 'left' | 'center' | 'right';
+  verticalAlign?: PrintVerticalAlign;
+  textWrap?: PrintTextWrapMode;
+  numberFormat?: PrintNumberFormat;
+  numberDecimals?: number;
   widthMm?: number;
   heightMm?: number;
   paddingY?: number;
@@ -196,10 +348,11 @@ export interface GlobalPrintConfig {
   fillBlankRows: boolean;
   nameColMinPx: number;
 
-  // Word/Canva per-element overrides, floating TextBox objects & user-defined live variables
+  // Word/Canva per-element overrides, floating TextBox objects, Google-Sheets table tools & user-defined live variables
   colStyles: Record<string, PrintElementStyle>;
   rowStyles: Record<string, PrintElementStyle>;
   regionStyles: Record<string, PrintElementStyle>;
+  tableSheet?: PrintTableSheetConfig;
   textboxes: PrintTextboxObject[];
   customVars: PrintCustomVar[];
 
@@ -374,6 +527,7 @@ export function createDefaultPrintConfig(
     colStyles: {},
     rowStyles: {},
     regionStyles: {},
+    tableSheet: {},
     textboxes: [],
     customVars: [],
 
@@ -965,6 +1119,14 @@ function cssRulesFromElementStyle(
     rules.push(`letter-spacing: ${st.letterSpacingPx}px !important;`);
   }
   if (st.align) rules.push(`text-align: ${st.align} !important;`);
+  if (st.verticalAlign) rules.push(`vertical-align: ${st.verticalAlign} !important;`);
+  if (st.textWrap === 'wrap') {
+    rules.push('white-space: normal !important; word-break: break-word !important; overflow: visible !important;');
+  } else if (st.textWrap === 'overflow') {
+    rules.push('white-space: nowrap !important; overflow: visible !important;');
+  } else if (st.textWrap === 'clip') {
+    rules.push('white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important;');
+  }
   if (typeof st.widthMm === 'number' && st.widthMm > 0) {
     rules.push(`width: ${st.widthMm}mm !important;`);
     rules.push(`min-width: ${st.widthMm}mm !important;`);
@@ -1037,6 +1199,87 @@ export function buildDynamicTableOverrideCss(cfg: GlobalPrintConfig): string {
     chunks.push(
       `.ks-a4-paper [data-ks-region="${escapeCssAttr(regId)}"], .ks-a4-paper [data-ks-region="${escapeCssAttr(regId)}"] p { ${rules.join(' ')} }`
     );
+  }
+
+  // Google Sheets-style table formatting rules (alternating colors, border presets, wrapping, vertical align, collapsed groups)
+  const ts = cfg.tableSheet;
+  if (ts) {
+    const borderColor = bw ? '#000000' : cfg.borderColor || '#000000';
+    const borderW = cfg.borderWidthPx ?? 1;
+    const borderSt = ts.borderStyle || 'solid';
+    const bDecl = `${borderW}px ${borderSt} ${borderColor}`;
+
+    if (ts.borderPreset && ts.borderPreset !== 'all') {
+      if (ts.borderPreset === 'none') {
+        chunks.push('.ks-a4-paper table, .ks-a4-paper table th, .ks-a4-paper table td { border: none !important; }');
+      } else if (ts.borderPreset === 'outer') {
+        chunks.push(
+          `.ks-a4-paper table { border: ${bDecl} !important; } .ks-a4-paper table th, .ks-a4-paper table td { border: none !important; }`
+        );
+      } else if (ts.borderPreset === 'horizontal') {
+        chunks.push(
+          `.ks-a4-paper table { border-top: ${bDecl} !important; border-bottom: ${bDecl} !important; border-left: none !important; border-right: none !important; } .ks-a4-paper table th, .ks-a4-paper table td { border-left: none !important; border-right: none !important; border-top: ${bDecl} !important; border-bottom: ${bDecl} !important; }`
+        );
+      } else if (ts.borderPreset === 'vertical') {
+        chunks.push(
+          `.ks-a4-paper table { border-left: ${bDecl} !important; border-right: ${bDecl} !important; border-top: none !important; border-bottom: none !important; } .ks-a4-paper table th, .ks-a4-paper table td { border-top: none !important; border-bottom: none !important; border-left: ${bDecl} !important; border-right: ${bDecl} !important; }`
+        );
+      }
+    } else if (ts.borderStyle && ts.borderStyle !== 'solid') {
+      chunks.push(`.ks-a4-paper table th, .ks-a4-paper table td { border-style: ${borderSt} !important; }`);
+    }
+
+    if (ts.verticalAlign) {
+      chunks.push(`.ks-a4-paper table th, .ks-a4-paper table td { vertical-align: ${ts.verticalAlign} !important; }`);
+    }
+
+    if (ts.textWrap === 'wrap') {
+      chunks.push('.ks-a4-paper table th, .ks-a4-paper table td { white-space: normal !important; word-break: break-word !important; overflow: visible !important; }');
+    } else if (ts.textWrap === 'overflow') {
+      chunks.push('.ks-a4-paper table td { white-space: nowrap !important; overflow: visible !important; }');
+    } else if (ts.textWrap === 'clip') {
+      chunks.push('.ks-a4-paper table td { white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; max-width: 140px; }');
+    }
+
+    if (ts.converted || ts.alternatingEnabled) {
+      const theme = TABLE_THEME_PRESETS.find((t) => t.id === ts.themeId) || TABLE_THEME_PRESETS[0];
+      const hdrBg = bw ? '#e2e8f0' : ts.headerBg || theme.headerBg;
+      const hdrColor = bw ? '#000000' : ts.headerColor || theme.headerColor;
+      const evenBg = bw ? '#ffffff' : ts.evenRowBg || theme.evenRowBg;
+      const oddBg = bw ? '#f1f5f9' : ts.oddRowBg || theme.oddRowBg;
+      const footBg = bw ? '#e2e8f0' : ts.footerBg || theme.footerBg;
+
+      if (ts.converted) {
+        chunks.push(
+          `.ks-a4-paper table thead th { background-color: ${hdrBg} !important; color: ${hdrColor} !important; font-weight: 700 !important; }`
+        );
+      }
+      if (ts.alternatingEnabled || ts.converted) {
+        chunks.push(
+          `.ks-a4-paper table tbody tr:nth-child(odd) > td { background-color: ${evenBg} !important; }`
+        );
+        chunks.push(
+          `.ks-a4-paper table tbody tr:nth-child(even) > td { background-color: ${oddBg} !important; }`
+        );
+        chunks.push(
+          `.ks-a4-paper table tfoot > tr > * { background-color: ${footBg} !important; font-weight: 700 !important; }`
+        );
+      }
+    }
+
+    // Collapsed row & column groups
+    (ts.groups || []).forEach((g) => {
+      if (!g.collapsed) return;
+      if (g.axis === 'row') {
+        for (let r = g.startIdx; r <= g.endIdx; r++) {
+          chunks.push(`.ks-a4-paper [data-ks-auto-table="${g.tableIdx}"] tr[data-ks-auto-row="${r}"] { display: none !important; }`);
+        }
+      } else {
+        for (let c = g.startIdx; c <= g.endIdx; c++) {
+          chunks.push(`.ks-a4-paper [data-ks-auto-table="${g.tableIdx}"] tr > *:nth-child(${c + 1}) { display: none !important; }`);
+        }
+      }
+    });
   }
 
   return chunks.join('\n');

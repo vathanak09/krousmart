@@ -1483,7 +1483,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         regionId,
         cfg,
         maxZ,
-        effectiveContentZoom
+        effectiveContentZoom,
+        liveMap
       );
 
       let newBoxes: PrintTextboxObject[] = [];
@@ -1509,10 +1510,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       }));
       setSelection({ kind: 'textbox', id: newBoxes[0].id });
       setActiveTab('select');
+      const liveHint = measured.tokenizedCount > 0 ? ` • ភ្ជាប់ទិន្នន័យរស់ ${measured.tokenizedCount} ចំណុច` : '';
       showNotice(
         newBoxes.length > 1
-          ? `បានបំបែកជួរជា ${newBoxes.length} ប្រអប់តូចៗ (អ្វីផ្សេងទៀតនៅកន្លែងដើម)`
-          : 'បានដោះជា TextBox សេរី (អ្វីផ្សេងទៀតនៅកន្លែងដើម)'
+          ? `បានបំបែកជួរជា ${newBoxes.length} ប្រអប់តូចៗ${liveHint}`
+          : `បានដោះជា TextBox សេរី (រក្សា Format${liveHint})`
       );
     },
     [liveMap, cfg, effectiveContentZoom, updateCfg, showNotice]

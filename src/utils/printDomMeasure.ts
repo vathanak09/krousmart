@@ -59,7 +59,7 @@ function extractTypographyStyle(el: HTMLElement, zoomFactor: number, fallbackFon
   const align = normalizeAlign(cs.textAlign);
 
   const cssParts = [
-    `font-family: "${fontFamily.replace(/"/g, '')}", sans-serif`,
+    `font-family: '${fontFamily.replace(/["']/g, '')}', sans-serif`,
     `font-size: ${fontSizePt}pt`,
     `color: ${color}`,
     `font-weight: ${Number.isFinite(fontWeightNum) ? fontWeightNum : bold ? 700 : 400}`,
@@ -91,6 +91,160 @@ function extractTypographyStyle(el: HTMLElement, zoomFactor: number, fallbackFon
   };
 }
 
+const REGION_TOKEN_KEYS: Record<PrintRegionId, string[]> = {
+  dept: ['dept_line1', 'dept_line2', 'school_name'],
+  motto: ['motto_line1', 'motto_line2'],
+  title: ['report_title', 'class_name', 'period_label', 'academic_year'],
+  subtitle: ['report_subtitle', 'class_name', 'period_label', 'academic_year'],
+  footer_principal: ['khmer_lunar_date', 'khmer_solar_date', 'principal_approval', 'principal_role', 'principal_name'],
+  footer_teacher: ['khmer_lunar_date', 'khmer_solar_date', 'teacher_role', 'teacher_name', 'teacher_phone'],
+  footer_summary: [],
+};
+
+/**
+ * Safely converts rendered region text back into live `{{token}}` placeholders (without touching HTML tags or styles!)
+ * so detached TextBoxes stay 100% LIVE when dates, teacher info, school name, or student stats change later.
+ */
+function tokenizeTextForRegion(
+  rawText: string,
+  regionId: PrintRegionId,
+  liveMap?: Record<string, string>
+): { text: string; count: number } {
+  if (!rawText || !liveMap || rawText.includes('{{')) return { text: rawText, count: 0 };
+
+  let out = rawText;
+  let count = 0;
+
+  if (regionId === 'footer_summary') {
+    const has = (k: string) => Object.prototype.hasOwnProperty.call(liveMap, k);
+
+    if (has('total_students') && /បញ្ចប់បញ្ជីត្រឹមចំនួន\s*\d+\s*នាក់/.test(out)) {
+      out = out.replace(
+        /(បញ្ចប់បញ្ជីត្រឹមចំនួន\s*)(\d+)(\s*នាក់)/,
+        (_, p1: string, _num: string, p3: string) => {
+          count += 1;
+          return `${p1}{{total_students}}${p3}`;
+        }
+      );
+      if (has('female_students')) {
+        out = out.replace(
+          /(ក្នុងនោះ\s*ស្រីចំនួន\s*)(\d+)(\s*នាក់)/,
+          (_, p1: string, _num: string, p3: string) => {
+            count += 1;
+            return `${p1}{{female_students}}${p3}`;
+          }
+        );
+      }
+    }
+
+    const gradeMatch = /និទ្ទេស\s*([A-F])\s*[៖:]/.exec(out);
+    if (gradeMatch) {
+      const letter = gradeMatch[1].toLowerCase();
+      const totalKey = `grade_${letter}`;
+      const femaleKey = `grade_${letter}_female`;
+      if (has(totalKey)) {
+        out = out.replace(
+          /(និទ្ទេស\s*[A-F]\s*[៖:]\s*)(\d+)(\s*នាក់)/,
+          (_, p1: string, _num: string, p3: string) => {
+            count += 1;
+            return `${p1}{{${totalKey}}}${p3}`;
+          }
+        );
+      }
+      if (has(femaleKey)) {
+        out = out.replace(
+          /(ក្នុងនោះ\s*ស្រីចំនួន\s*)(\d+)(\s*នាក់)/,
+          (_, p1: string, _num: string, p3: string) => {
+            count += 1;
+            return `${p1}{{${femaleKey}}}${p3}`;
+          }
+        );
+      }
+    }
+
+    if (/ជាប់\s*[៖:]/.test(out)) {
+      if (has('passed_total')) {
+        out = out.replace(
+          /(ជាប់\s*[៖:]\s*)(\d+)(\s*នាក់)/,
+          (_, p1: string, _num: string, p3: string) => {
+            count += 1;
+            return `${p1}{{passed_total}}${p3}`;
+          }
+        );
+      }
+      if (has('passed_female')) {
+        out = out.replace(
+          /(ស្រីចំនួន\s*)(\d+)(\s*នាក់)/,
+          (_, p1: string, _num: string, p3: string) => {
+            count += 1;
+            return `${p1}{{passed_female}}${p3}`;
+          }
+        );
+      }
+      if (has('pass_rate')) {
+        const rateVal = (liveMap.pass_rate || '').trim();
+        if (rateVal && out.includes(rateVal)) {
+          out = out.replace(rateVal, '{{pass_rate}}');
+          count += 1;
+        }
+      }
+    }
+
+    if (/ធ្លាក់\s*[៖:]/.test(out)) {
+      if (has('failed_total')) {
+        out = out.replace(
+          /(ធ្លាក់\s*[៖:]\s*)(\d+)(\s*នាក់)/,
+          (_, p1: string, _num: string, p3: string) => {
+            count += 1;
+            return `${p1}{{failed_total}}${p3}`;
+          }
+        );
+      }
+      if (has('failed_female')) {
+        out = out.replace(
+          /(ស្រីចំនួន\s*)(\d+)(\s*នាក់)/,
+          (_, p1: string, _num: string, p3: string) => {
+            count += 1;
+            return `${p1}{{failed_female}}${p3}`;
+          }
+        );
+      }
+      if (has('fail_rate')) {
+        const rateVal = (liveMap.fail_rate || '').trim();
+        if (rateVal && out.includes(rateVal)) {
+          out = out.replace(rateVal, '{{fail_rate}}');
+          count += 1;
+        }
+      }
+    }
+
+    return { text: out, count };
+  }
+
+  // Exact/longest-value-first matching for header/motto/title/subtitle/signature fields (skip short single chars)
+  const keys = REGION_TOKEN_KEYS[regionId] || [];
+  const candidates = keys
+    .map((key) => ({ key, val: (liveMap[key] || '').trim() }))
+    .filter((c) => c.val.length >= 2)
+    .sort((a, b) => b.val.length - a.val.length);
+
+  for (const { key, val } of candidates) {
+    if (out.includes(`{{${key}}}`)) continue;
+    const idx = out.indexOf(val);
+    if (idx !== -1) {
+      // Avoid replacing a substring inside an already-inserted {{token}}
+      const before = out.slice(0, idx);
+      const after = out.slice(idx + val.length);
+      if (before.lastIndexOf('{{') <= before.lastIndexOf('}}')) {
+        out = `${before}{{${key}}}${after}`;
+        count += 1;
+      }
+    }
+  }
+
+  return { text: out, count };
+}
+
 /**
  * Serializes inline children of a text block (`<p>` / `<div>` / `<span>`), preserving per-span
  * computed font/color/size/weight/italic/underline differences inside a single line!
@@ -99,14 +253,16 @@ function serializeInlineChildren(
   el: HTMLElement,
   parentStyle: { color: string; fontFamily: string; fontSizePt: number; bold: boolean; italic: boolean; underline: boolean },
   zoomFactor: number,
-  fallbackFont: string
+  fallbackFont: string,
+  transformText?: (raw: string) => string
 ): { html: string; hasNestedStyles: boolean } {
   let out = '';
   let hasNestedStyles = false;
 
   Array.from(el.childNodes).forEach((child) => {
     if (child.nodeType === Node.TEXT_NODE) {
-      out += escapeHtml(child.textContent || '');
+      const raw = child.textContent || '';
+      out += escapeHtml(transformText ? transformText(raw) : raw);
       return;
     }
     if (child.nodeType !== Node.ELEMENT_NODE) return;
@@ -128,7 +284,7 @@ function serializeInlineChildren(
     const cUnderline = cs.textDecorationLine.includes('underline');
 
     const diffParts: string[] = [];
-    if (cFont !== parentStyle.fontFamily) diffParts.push(`font-family: "${cFont.replace(/"/g, '')}", sans-serif`);
+    if (cFont !== parentStyle.fontFamily) diffParts.push(`font-family: '${cFont.replace(/["']/g, '')}', sans-serif`);
     if (Math.abs(cSizePt - parentStyle.fontSizePt) >= 0.2) diffParts.push(`font-size: ${cSizePt}pt`);
     if (cColor.toLowerCase() !== parentStyle.color.toLowerCase()) diffParts.push(`color: ${cColor}`);
     if (cBold !== parentStyle.bold) diffParts.push(`font-weight: ${Number.isFinite(cWeightNum) ? cWeightNum : cBold ? 700 : 400}`);
@@ -139,13 +295,14 @@ function serializeInlineChildren(
       childEl,
       { color: cColor, fontFamily: cFont, fontSizePt: cSizePt, bold: cBold, italic: cItalic, underline: cUnderline },
       zoomFactor,
-      fallbackFont
+      fallbackFont,
+      transformText
     );
     if (nested.hasNestedStyles) hasNestedStyles = true;
 
     if (diffParts.length > 0) {
       hasNestedStyles = true;
-      out += `<span style="${diffParts.join('; ')}">${nested.html}</span>`;
+      out += `<span style="${escapeHtml(diffParts.join('; '))}">${nested.html}</span>`;
     } else {
       out += nested.html;
     }
@@ -276,11 +433,17 @@ export function captureRegionAsTextboxes(
   regionId: PrintRegionId,
   cfg: GlobalPrintConfig,
   existingMaxZ: number,
-  effectiveZoom?: number
-): { wholeBox: PrintTextboxObject | null; lineBoxes: PrintTextboxObject[]; hasMultipleLines: boolean } {
-  if (!paperEl) return { wholeBox: null, lineBoxes: [], hasMultipleLines: false };
+  effectiveZoom?: number,
+  liveMap?: Record<string, string>
+): {
+  wholeBox: PrintTextboxObject | null;
+  lineBoxes: PrintTextboxObject[];
+  hasMultipleLines: boolean;
+  tokenizedCount: number;
+} {
+  if (!paperEl) return { wholeBox: null, lineBoxes: [], hasMultipleLines: false, tokenizedCount: 0 };
   const regEl = paperEl.querySelector(`[data-ks-region="${regionId}"]`) as HTMLElement | null;
-  if (!regEl) return { wholeBox: null, lineBoxes: [], hasMultipleLines: false };
+  if (!regEl) return { wholeBox: null, lineBoxes: [], hasMultipleLines: false, tokenizedCount: 0 };
 
   const paperRect = paperEl.getBoundingClientRect();
   const paperCssScale = paperRect.width / Math.max(paperEl.offsetWidth || 1, 1) || 1;
@@ -292,6 +455,7 @@ export function captureRegionAsTextboxes(
   const wholeHtmlParts: string[] = [];
   const wholeTextParts: string[] = [];
   let textCount = 0;
+  let tokenizedCount = 0;
 
   blocks.forEach((blk) => {
     if (blk.kind === 'spacer') {
@@ -305,12 +469,20 @@ export function captureRegionAsTextboxes(
     textCount += 1;
 
     const typo = extractTypographyStyle(blk.el, zoomFactor, cfg.bodyFont);
-    const inline = serializeInlineChildren(blk.el, typo, zoomFactor, cfg.bodyFont);
-    wholeHtmlParts.push(`<div style="${typo.cssText}">${inline.html}</div>`);
-    wholeTextParts.push(txt);
+    let lineTokCount = 0;
+    const inline = serializeInlineChildren(blk.el, typo, zoomFactor, cfg.bodyFont, (raw) => {
+      const res = tokenizeTextForRegion(raw, regionId, liveMap);
+      lineTokCount += res.count;
+      return res.text;
+    });
+    const tokenizedLineText = tokenizeTextForRegion(txt, regionId, liveMap);
+    tokenizedCount += Math.max(lineTokCount, tokenizedLineText.count);
+
+    wholeHtmlParts.push(`<div style="${escapeHtml(typo.cssText)}">${inline.html}</div>`);
+    wholeTextParts.push(tokenizedLineText.text);
 
     const lineRichHtml = inline.hasNestedStyles
-      ? `<div style="${typo.cssText}">${inline.html}</div>`
+      ? `<div style="${escapeHtml(typo.cssText)}">${inline.html}</div>`
       : undefined;
 
     const box = buildBoxFromElement(
@@ -320,7 +492,7 @@ export function captureRegionAsTextboxes(
       existingMaxZ + textCount,
       zoomFactor,
       regLabel,
-      txt,
+      tokenizedLineText.text,
       lineRichHtml,
       0.6
     );
@@ -351,6 +523,7 @@ export function captureRegionAsTextboxes(
     wholeBox,
     lineBoxes,
     hasMultipleLines: lineBoxes.length >= 2,
+    tokenizedCount,
   };
 }
 

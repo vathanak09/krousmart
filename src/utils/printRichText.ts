@@ -78,7 +78,8 @@ function sanitizeInlineStyle(rawStyle: string): string {
     const colon = decl.indexOf(':');
     if (colon <= 0) return;
     const prop = decl.slice(0, colon).trim().toLowerCase();
-    const val = decl.slice(colon + 1).trim();
+    let val = decl.slice(colon + 1).trim();
+    if (prop === 'font-family') val = val.replace(/"/g, "'");
     if (ALLOWED_STYLE_PROPS.has(prop) && isSafeStyleValue(prop, val)) {
       safeParts.push(`${prop}: ${val}`);
     }
@@ -92,7 +93,8 @@ function parseStyleMap(rawStyle: string): Map<string, string> {
     const colon = decl.indexOf(':');
     if (colon <= 0) return;
     const prop = decl.slice(0, colon).trim().toLowerCase();
-    const val = decl.slice(colon + 1).trim();
+    let val = decl.slice(colon + 1).trim();
+    if (prop === 'font-family') val = val.replace(/"/g, "'");
     if (ALLOWED_STYLE_PROPS.has(prop) && isSafeStyleValue(prop, val)) {
       map.set(prop, val);
     }
@@ -103,7 +105,8 @@ function parseStyleMap(rawStyle: string): Map<string, string> {
 function serializeStyleMap(map: Map<string, string>): string {
   const parts: string[] = [];
   map.forEach((v, k) => {
-    if (isSafeStyleValue(k, v)) parts.push(`${k}: ${v}`);
+    const safeVal = k === 'font-family' ? v.replace(/"/g, "'") : v;
+    if (isSafeStyleValue(k, safeVal)) parts.push(`${k}: ${safeVal}`);
   });
   return parts.join('; ');
 }
@@ -391,7 +394,7 @@ function patchToCssEntries(patch: RichTextStylePatch): Array<[string, string]> {
   const entries: Array<[string, string]> = [];
   if (patch.fontFamily) {
     const fam = patch.fontFamily.replace(/["';]/g, '').trim();
-    if (fam) entries.push(['font-family', `"${fam}", sans-serif`]);
+    if (fam) entries.push(['font-family', `'${fam}', sans-serif`]);
   }
   if (typeof patch.fontSizePt === 'number' && patch.fontSizePt > 0) {
     entries.push(['font-size', `${patch.fontSizePt}pt`]);

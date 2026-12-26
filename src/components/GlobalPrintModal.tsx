@@ -47,7 +47,9 @@ import {
   PaperSizeKey,
   PrintCustomVar,
   PrintElementStyle,
+  PrintFitMode,
   PrintLiveDataField,
+  PrintManualPageBreak,
   PrintPreset,
   PrintRegionId,
   PrintSelection,
@@ -152,9 +154,34 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [autoWidthScale, setAutoWidthScale] = useState(1);
   const [pageMetrics, setPageMetrics] = useState<{
     count: number;
-    breaks: Array<{ pageAfter: number; yPx: number }>;
+    breaks: Array<{
+      pageAfter: number;
+      yPx: number;
+      tableIdx?: number;
+      beforeRowIndex?: number;
+      manualId?: string;
+    }>;
     totalHeightPx: number;
   }>({ count: 1, breaks: [], totalHeightPx: 0 });
+  const [tableSelectHandle, setTableSelectHandle] = useState<{
+    tableIdx: number;
+    leftPx: number;
+    topPx: number;
+  } | null>(null);
+  const [dragBreakPreview, setDragBreakPreview] = useState<{
+    manualId?: string;
+    pageAfter: number;
+    yPx: number;
+    tableIdx: number;
+    beforeRowIndex: number;
+    rowText: string;
+  } | null>(null);
+  const breakDragRef = useRef<{
+    manualId?: string;
+    pageAfter: number;
+    tableIdx: number;
+    beforeRowIndex: number;
+  } | null>(null);
 
   const [customPresets, setCustomPresets] = useState<PrintPreset[]>(() =>
     loadCustomPrintPresets()
@@ -305,39 +332,55 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     };
   }, [open, paperWidthMm]);
 
-  // Measure natural unzoomed content/table width vs printable ISO inner width so Modal, PNG 2×, and Save-to-PDF NEVER clip the right edge.
+  // Measure natural unzoomed content width & height vs printable ISO inner box (supports continue / fit_width / fit_height / fit_page!)
   useLayoutEffect(() => {
     if (!open) return;
+    const PX_PER_MM = 3.7795275591;
     const measure = () => {
       const el = contentRef.current;
       if (!el) return;
-      if (cfg.autoFitWidth === false) {
-        setAutoWidthScale((prev) => (prev === 1 ? prev : 1));
-        return;
-      }
+      const mode: PrintFitMode = cfg.fitMode || (cfg.autoFitWidth === false ? 'continue' : 'fit_width');
+
       const prevZoom = el.style.zoom;
       const prevWidth = el.style.width;
-      const availInnerPx = Math.max(
+      const availInnerW = Math.max(
         80,
-        (paperWidthMm - cfg.marginLeftMm - cfg.marginRightMm) * 3.7795275591
+        (paperWidthMm - cfg.marginLeftMm - cfg.marginRightMm) * PX_PER_MM
+      );
+      const availInnerH = Math.max(
+        80,
+        (paperMinHeightMm - cfg.marginTopMm - cfg.marginBottomMm) * PX_PER_MM
       );
       // Temporarily evaluate natural layout at exact printable inner width & zoom 1
       el.style.zoom = '1';
-      el.style.width = `${availInnerPx}px`;
-      let maxW = Math.max(el.scrollWidth, availInnerPx);
+      el.style.width = `${availInnerW}px`;
+      let maxW = Math.max(el.scrollWidth, availInnerW);
       el.querySelectorAll('table, .overflow-x-auto').forEach((node) => {
         if (node instanceof HTMLElement && node.scrollWidth > maxW) {
           maxW = node.scrollWidth;
         }
       });
+      const naturalH = el.scrollHeight;
       el.style.zoom = prevZoom;
       el.style.width = prevWidth;
 
       const userScale = Math.max(0.4, cfg.scalePct / 100);
-      const next =
-        maxW * userScale > availInnerPx + 1
-          ? Math.max(0.2, Math.min(1, Number((availInnerPx / (maxW * userScale)).toFixed(4))))
+      const wFit =
+        maxW * userScale > availInnerW + 1
+          ? Math.max(0.2, Math.min(1, availInnerW / (maxW * userScale)))
           : 1;
+      const hFit =
+        naturalH * userScale > availInnerH + 1
+          ? Math.max(0.25, Math.min(1, availInnerH / (naturalH * userScale)))
+          : 1;
+
+      let next = 1;
+      if (mode === 'fit_width') next = wFit;
+      else if (mode === 'fit_height') next = hFit;
+      else if (mode === 'fit_page') next = Math.min(wFit, hFit);
+      else next = cfg.autoFitWidth === false ? 1 : wFit; // 'continue' never shrinks height, keeps width safe if enabled
+
+      next = Number(next.toFixed(4));
       setAutoWidthScale((prev) => (Math.abs(prev - next) < 0.002 ? prev : next));
     };
 
@@ -358,14 +401,17 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     open,
     cfg,
     paperWidthMm,
+    paperMinHeightMm,
+    cfg.marginTopMm,
+    cfg.marginBottomMm,
     cfg.marginLeftMm,
     cfg.marginRightMm,
     cfg.scalePct,
     cfg.autoFitWidth,
+    cfg.fitMode,
   ]);
 
-  // Dynamic @page rule matching selected ISO A-series paper size, orientation & exact margins
-  // (native @page margins eliminate Chrome bottom-padding/box-decoration-break clipping on multi-page prints!)
+  // Dynamic @page rule matching selected ISO A-series paper size, orientation, exact margins & REAL manual CSS page breaks!
   useEffect(() => {
     if (!open) return;
     const styleId = 'ks-dynamic-page-style';
@@ -375,7 +421,13 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       el.id = styleId;
       document.head.appendChild(el);
     }
-    el.textContent = `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm; } body.ks-printing-modal .ks-print-overlay-layer { top: -${cfg.marginTopMm}mm !important; left: -${cfg.marginLeftMm}mm !important; right: -${cfg.marginRightMm}mm !important; bottom: 0 !important; } }`;
+    const manualBreakCss = (cfg.manualPageBreaks || [])
+      .map(
+        (mb) =>
+          `.ks-a4-paper table[data-ks-auto-table="${mb.tableIdx}"] tr[data-ks-auto-row="${mb.beforeRowIndex}"] { break-before: page !important; page-break-before: always !important; }`
+      )
+      .join('\n');
+    el.textContent = `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm; } body.ks-printing-modal .ks-print-overlay-layer { top: -${cfg.marginTopMm}mm !important; left: -${cfg.marginLeftMm}mm !important; right: -${cfg.marginRightMm}mm !important; bottom: 0 !important; }\n${manualBreakCss}\n}`;
     return () => {
       el?.remove();
     };
@@ -387,6 +439,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     cfg.marginRightMm,
     cfg.marginBottomMm,
     cfg.marginLeftMm,
+    cfg.manualPageBreaks,
   ]);
 
   // Measure REAL printed page count & exact page-break Y positions (accounting for repeating <thead>, break-inside:avoid rows & TextBoxes)
@@ -424,7 +477,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       const toPaperBottom = (rectBottom: number) => (rectBottom - paperRect.top) / scale;
 
       // Collect atomic break-safe rows & blocks in document order
-      type AtomicBlock = { top: number; bottom: number; theadH: number };
+      type AtomicBlock = { top: number; bottom: number; theadH: number; tableIdx?: number; rowIndex?: number };
       const blocks: AtomicBlock[] = [];
       const seenTables = new WeakSet<Element>();
       const tableTheadH = new WeakMap<Element, number>();
@@ -439,37 +492,76 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
       const atomicNodes = Array.from(contentEl.querySelectorAll('tbody tr, .break-inside-avoid'));
       atomicNodes.forEach((node) => {
-        // Avoid double-counting a tr inside a break-inside-avoid wrapper that is already smaller than a page
         if (node.tagName !== 'TR' && node.querySelector('tbody tr')) return;
         const r = node.getBoundingClientRect();
         if (r.height <= 0) return;
         const tbl = node.tagName === 'TR' ? node.closest('table') : null;
         const theadH = tbl ? tableTheadH.get(tbl) || 0 : 0;
-        blocks.push({ top: toPaperY(r.top), bottom: toPaperBottom(r.bottom), theadH });
+        const tIdx = tbl ? Number(tbl.getAttribute('data-ks-auto-table') || 0) : undefined;
+        const rIdx = node.tagName === 'TR' ? Number(node.getAttribute('data-ks-auto-row') || 0) : undefined;
+        blocks.push({ top: toPaperY(r.top), bottom: toPaperBottom(r.bottom), theadH, tableIdx: tIdx, rowIndex: rIdx });
       });
       blocks.sort((a, b) => a.top - b.top);
 
       // Subtract tiny 1px print-rounding tolerance so a snug 1-page doc never falsely reports 2 pages
       const contentStart = Math.min(contentTopPx, marginTopPx);
       let limitY = contentStart + pageInnerPx + 1;
-      const breaks: Array<{ pageAfter: number; yPx: number }> = [];
+      const breaks: Array<{
+        pageAfter: number;
+        yPx: number;
+        tableIdx?: number;
+        beforeRowIndex?: number;
+        manualId?: string;
+      }> = [];
 
-      for (const blk of blocks) {
-        if (blk.bottom <= limitY) continue;
-        // Skip impossible single blocks taller than a full page
-        if (blk.bottom - blk.top > pageInnerPx * 0.96) continue;
-        if (blk.top > contentStart + 8 && (breaks.length === 0 || blk.top > breaks[breaks.length - 1].yPx + 12)) {
-          breaks.push({ pageAfter: breaks.length + 1, yPx: Number(blk.top.toFixed(1)) });
-          const nextUsable = Math.max(pageInnerPx * 0.35, pageInnerPx - (blk.theadH > 0 && blk.theadH < pageInnerPx * 0.45 ? blk.theadH : 0));
-          limitY = blk.top + nextUsable;
+      const manualBreaks = cfg.manualPageBreaks || [];
+      if (manualBreaks.length > 0) {
+        // Honor user-dragged manual page breaks FIRST (exact 1:1 with Chrome CSS break-before: page!)
+        const sortedManual = [...manualBreaks]
+          .map((mb) => {
+            const trEl = contentEl.querySelector(
+              `table[data-ks-auto-table="${mb.tableIdx}"] tr[data-ks-auto-row="${mb.beforeRowIndex}"]`
+            ) as HTMLElement | null;
+            if (!trEl) return null;
+            return { mb, yPx: Number(toPaperY(trEl.getBoundingClientRect().top).toFixed(1)) };
+          })
+          .filter((x): x is { mb: PrintManualPageBreak; yPx: number } => Boolean(x))
+          .sort((a, b) => a.yPx - b.yPx);
+
+        sortedManual.forEach(({ mb, yPx }) => {
+          breaks.push({
+            pageAfter: breaks.length + 1,
+            yPx,
+            tableIdx: mb.tableIdx,
+            beforeRowIndex: mb.beforeRowIndex,
+            manualId: mb.id,
+          });
+          limitY = yPx + pageInnerPx;
+        });
+        while (maxBottomPx > limitY + 2 && breaks.length < 40) {
+          breaks.push({ pageAfter: breaks.length + 1, yPx: Number(limitY.toFixed(1)) });
+          limitY += pageInnerPx;
         }
-      }
-
-      // Catch trailing overflow beyond the last atomic block (e.g., long text docs without tables)
-      while (maxBottomPx > limitY + 2 && breaks.length < 40) {
-        const yPx = Number(limitY.toFixed(1));
-        breaks.push({ pageAfter: breaks.length + 1, yPx });
-        limitY += pageInnerPx;
+      } else {
+        for (const blk of blocks) {
+          if (blk.bottom <= limitY) continue;
+          if (blk.bottom - blk.top > pageInnerPx * 0.96) continue;
+          if (blk.top > contentStart + 8 && (breaks.length === 0 || blk.top > breaks[breaks.length - 1].yPx + 12)) {
+            breaks.push({
+              pageAfter: breaks.length + 1,
+              yPx: Number(blk.top.toFixed(1)),
+              tableIdx: blk.tableIdx,
+              beforeRowIndex: blk.rowIndex,
+            });
+            const nextUsable = Math.max(pageInnerPx * 0.35, pageInnerPx - (blk.theadH > 0 && blk.theadH < pageInnerPx * 0.45 ? blk.theadH : 0));
+            limitY = blk.top + nextUsable;
+          }
+        }
+        while (maxBottomPx > limitY + 2 && breaks.length < 40) {
+          const yPx = Number(limitY.toFixed(1));
+          breaks.push({ pageAfter: breaks.length + 1, yPx });
+          limitY += pageInnerPx;
+        }
       }
 
       const count = breaks.length + 1;
@@ -480,7 +572,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           prev.count === count &&
           Math.abs(prev.totalHeightPx - totalHeightPx) < 2 &&
           prev.breaks.length === breaks.length &&
-          prev.breaks.every((b, idx) => Math.abs(b.yPx - breaks[idx].yPx) < 2)
+          prev.breaks.every(
+            (b, idx) =>
+              Math.abs(b.yPx - breaks[idx].yPx) < 2 &&
+              b.manualId === breaks[idx].manualId
+          )
         ) {
           return prev;
         }
@@ -554,12 +650,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
     // 2. Clear previous selection classes
     root.querySelectorAll(
-      '.ks-sel-active, .ks-col-selected, .ks-row-selected, .ks-cell-range, .ks-cell-range-edge-top, .ks-cell-range-edge-bottom, .ks-cell-range-edge-left, .ks-cell-range-edge-right'
+      '.ks-sel-active, .ks-col-selected, .ks-row-selected, .ks-cell-single-selected, .ks-table-selected, .ks-cell-range, .ks-cell-range-edge-top, .ks-cell-range-edge-bottom, .ks-cell-range-edge-left, .ks-cell-range-edge-right'
     ).forEach((node) => {
       node.classList.remove(
         'ks-sel-active',
         'ks-col-selected',
         'ks-row-selected',
+        'ks-cell-single-selected',
+        'ks-table-selected',
         'ks-cell-range',
         'ks-cell-range-edge-top',
         'ks-cell-range-edge-bottom',
@@ -597,6 +695,48 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
     // When a multi-cell range is active, hide single col/row highlight so the exact selected rectangle pops clearly!
     if (exportingPng || isMultiRange || !selection) {
+      setColResizeHandle(null);
+      setTableSelectHandle(null);
+      return;
+    }
+
+    // Show floating ⊞ whole-table handle button whenever any cell/col/row/table is selected!
+    const selTIdx =
+      selection.kind === 'table' || selection.kind === 'cell'
+        ? selection.tableIdx
+        : selection.kind === 'col' || selection.kind === 'row'
+        ? selection.tableIdx ?? 0
+        : -1;
+    if (selTIdx >= 0) {
+      const tblEl = root.querySelector(`table[data-ks-auto-table="${selTIdx}"]`) as HTMLElement | null;
+      if (tblEl) {
+        const pRect = root.getBoundingClientRect();
+        const tRect = tblEl.getBoundingClientRect();
+        const activeScale = Math.max(0.1, pRect.width / (paperWidthMm * 3.7795275591));
+        setTableSelectHandle({
+          tableIdx: selTIdx,
+          leftPx: Math.max(0, (tRect.left - pRect.left) / activeScale),
+          topPx: Math.max(0, (tRect.top - pRect.top) / activeScale - 22),
+        });
+      } else {
+        setTableSelectHandle(null);
+      }
+    } else {
+      setTableSelectHandle(null);
+    }
+
+    if (selection.kind === 'table') {
+      const tblEl = root.querySelector(`table[data-ks-auto-table="${selection.tableIdx}"]`);
+      tblEl?.classList.add('ks-table-selected');
+      setColResizeHandle(null);
+      return;
+    }
+
+    if (selection.kind === 'cell') {
+      const cellEl = root.querySelector(
+        `table[data-ks-auto-table="${selection.tableIdx}"] tr[data-ks-auto-row="${selection.rowIndex}"] > *:nth-child(${selection.colIndex + 1})`
+      );
+      cellEl?.classList.add('ks-cell-single-selected');
       setColResizeHandle(null);
       return;
     }
@@ -1115,17 +1255,25 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, activeEditingTbId, selectedTextboxIds, handleUndo, handleRedo, handleConvertToTable, selection, updateCfg]);
 
-  // Update per-column, per-row, or per-region style override
+  // Update per-cell, per-column, per-row, per-table, or per-region style override
   const handleUpdateElementStyle = useCallback(
     (
-      kind: 'col' | 'row' | 'region',
+      kind: 'col' | 'row' | 'region' | 'cell' | 'table',
       id: string,
       patch: Partial<PrintElementStyle> | null
     ) => {
       updateCfg((prev) => {
         const key =
-          kind === 'col' ? 'colStyles' : kind === 'row' ? 'rowStyles' : 'regionStyles';
-        const map = { ...(prev[key] || {}) };
+          kind === 'col'
+            ? 'colStyles'
+            : kind === 'row'
+            ? 'rowStyles'
+            : kind === 'cell'
+            ? 'cellStyles'
+            : kind === 'table'
+            ? 'tableStyles'
+            : 'regionStyles';
+        const map = { ...((prev[key] as Record<string, PrintElementStyle> | undefined) || {}) };
         if (patch === null) {
           delete map[id];
         } else {
@@ -1661,7 +1809,18 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         return;
       }
 
-      if (preferRow) {
+      if (cell.tagName === 'TH') {
+        setSelection({
+          kind: 'col',
+          colId,
+          tableIdx: tIdx,
+          colIndex: cIdx,
+          label: colLabel,
+          rowIdFallback: rowId,
+          rowIndexFallback: rIdx,
+          rowLabelFallback: rowLabel,
+        });
+      } else if (preferRow) {
         setSelection({
           kind: 'row',
           rowId,
@@ -1674,13 +1833,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         });
       } else {
         setSelection({
-          kind: 'col',
-          colId,
+          kind: 'cell',
+          cellKey: `t${tIdx}_r${rIdx}_c${cIdx}`,
           tableIdx: tIdx,
+          rowIndex: rIdx,
           colIndex: cIdx,
-          label: colLabel,
+          label: `ក្រឡា R${rIdx + 1}:C${cIdx + 1} (${colLabel})`,
+          colIdFallback: colId,
+          colLabelFallback: colLabel,
           rowIdFallback: rowId,
-          rowIndexFallback: rIdx,
           rowLabelFallback: rowLabel,
         });
       }
@@ -2162,6 +2323,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onChangeSelection={setSelection}
           onPatchCfg={patchCfg}
           onUpdateElementStyle={handleUpdateElementStyle}
+          onEditCellText={handleTableCellEdit}
           onAddTextbox={handleAddTextbox}
           onUpdateTextbox={handleUpdateTextbox}
           onDuplicateTextbox={handleDuplicateTextbox}
@@ -2306,22 +2468,58 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               onChange={(e) => patchCfg({ scalePct: Number(e.target.value) })}
               className="w-full accent-indigo-600"
             />
-            <label className="mt-2 flex items-start gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-2.5 py-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={cfg.autoFitWidth !== false}
-                onChange={(e) => patchCfg({ autoFitWidth: e.target.checked })}
-                className="mt-0.5 accent-indigo-600"
-              />
-              <span className="text-[10.5px] font-bold text-indigo-950 leading-snug">
-                សារ៉េទទឹងតារាងស្វ័យប្រវត្តិ (កុំឱ្យដាច់គែមស្ដាំពេល Save PDF)
-                {cfg.autoFitWidth !== false && autoWidthScale < 0.995 && (
-                  <span className="ml-1 inline-block rounded bg-indigo-600 px-1.5 py-0.5 text-[9.5px] font-extrabold text-white">
-                    Auto {Math.round(autoWidthScale * 100)}%
-                  </span>
-                )}
-              </span>
-            </label>
+            {/* Page Overflow Fit Mode: Continue / Fit Width / Fit Height / Fit 1 Page */}
+            <div className="mt-2 space-y-1.5">
+              <p className="text-[11px] font-extrabold text-slate-700">
+                ពេលទំព័រទី ១ វែង / ធំពេក (Page Fit Mode)
+              </p>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { id: 'continue', label: 'បន្តទំព័រ (Continue)' },
+                    { id: 'fit_width', label: 'Fit ទទឹង (Width)' },
+                    { id: 'fit_height', label: 'Fit បណ្ដោយ (Height)' },
+                    { id: 'fit_page', label: 'Fit ១ ទំព័រ (W+H)' },
+                  ] as Array<{ id: PrintFitMode; label: string }>
+                ).map((fm) => {
+                  const activeMode: PrintFitMode =
+                    cfg.fitMode || (cfg.autoFitWidth === false ? 'continue' : 'fit_width');
+                  return (
+                    <button
+                      key={fm.id}
+                      type="button"
+                      onClick={() =>
+                        patchCfg({
+                          fitMode: fm.id,
+                          autoFitWidth: fm.id !== 'continue',
+                        })
+                      }
+                      className={`rounded-xl border px-2 py-2 text-[10.5px] font-extrabold transition ${
+                        activeMode === fm.id
+                          ? 'border-indigo-500 bg-indigo-600 text-white shadow-xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {fm.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {autoWidthScale < 0.995 && (
+                <p className="text-[10px] font-bold text-indigo-800 bg-indigo-50 rounded-lg px-2 py-1">
+                  Auto Fit កំពុងបង្រួមនៅ {Math.round(effectiveContentZoom * 100)}% (ដើម្បីកុំឱ្យដាច់ PDF)
+                </p>
+              )}
+              {(cfg.manualPageBreaks?.length || 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => patchCfg({ manualPageBreaks: [] })}
+                  className="w-full rounded-lg border border-rose-200 bg-rose-50 py-1.5 text-[10.5px] font-extrabold text-rose-800 hover:bg-rose-100"
+                >
+                  ↺ សម្អាតបន្ទាត់បំបែកទំព័រដោយដៃ ({cfg.manualPageBreaks?.length})
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -3036,8 +3234,35 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     {renderContent(resolvedCfg)}
                   </div>
 
-                  {/* Live Page-Break Guides (screen only — shows EXACT split points between Page 1, 2, 3...) */}
-                  {!exportingPng && pageMetrics.count > 1 && (
+                  {/* Floating Whole-Table Select Handle (like MS Word table handle!) */}
+                  {!exportingPng && tableSelectHandle && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCellRange(null);
+                        setSelection({
+                          kind: 'table',
+                          tableIdx: tableSelectHandle.tableIdx,
+                          label: `តារាងទី ${tableSelectHandle.tableIdx + 1} (ទាំងមូល)`,
+                        });
+                        setActiveTab('select');
+                      }}
+                      style={{
+                        position: 'absolute',
+                        left: `${tableSelectHandle.leftPx}px`,
+                        top: `${tableSelectHandle.topPx}px`,
+                        zIndex: 47,
+                      }}
+                      title="ជ្រើសតារាងទាំងមូល"
+                      className="ks-editor-chrome no-print inline-flex items-center gap-1 rounded-md bg-indigo-600 px-1.5 py-0.5 text-[9.5px] font-extrabold text-white shadow-md hover:bg-indigo-700"
+                    >
+                      ⊞ តារាង
+                    </button>
+                  )}
+
+                  {/* DRAGGABLE Page-Break Guides (drag UP/DOWN to snap between rows & apply REAL CSS break-before: page!) */}
+                  {!exportingPng && (pageMetrics.count > 1 || dragBreakPreview) && (
                     <div className="ks-editor-chrome no-print pointer-events-none absolute inset-0 z-[44]">
                       <span
                         style={{ top: '4px', right: '6px' }}
@@ -3045,19 +3270,125 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       >
                         ទំព័រ 1 / {pageMetrics.count}
                       </span>
-                      {pageMetrics.breaks.map((brk) => (
-                        <div
-                          key={brk.pageAfter}
-                          style={{ top: `${brk.yPx}px` }}
-                          className="absolute inset-x-0 -translate-y-1/2 flex items-center"
-                        >
-                          <div className="flex-1 border-t-2 border-dashed border-rose-500 shadow-[0_1px_0_rgba(255,255,255,0.9)]" />
-                          <span className="shrink-0 mx-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[9.5px] font-extrabold text-white shadow-md whitespace-nowrap">
-                            ✂ ឆ្លងទំព័រ {brk.pageAfter} → ទំព័រ {brk.pageAfter + 1} / {pageMetrics.count}
-                          </span>
-                          <div className="flex-1 border-t-2 border-dashed border-rose-500 shadow-[0_1px_0_rgba(255,255,255,0.9)]" />
-                        </div>
-                      ))}
+                      {pageMetrics.breaks.map((brk) => {
+                        const isDraggingThis =
+                          dragBreakPreview &&
+                          (dragBreakPreview.manualId === brk.manualId ||
+                            dragBreakPreview.pageAfter === brk.pageAfter);
+                        const renderY = isDraggingThis ? dragBreakPreview.yPx : brk.yPx;
+                        return (
+                          <div
+                            key={`${brk.pageAfter}_${brk.manualId || 'auto'}`}
+                            style={{ top: `${renderY}px` }}
+                            className="absolute inset-x-0 -translate-y-1/2 flex items-center pointer-events-none"
+                          >
+                            <div className="flex-1 border-t-2 border-dashed border-rose-500 shadow-[0_1px_0_rgba(255,255,255,0.9)]" />
+                            <div className="pointer-events-auto shrink-0 mx-1 flex items-center gap-1 rounded-full bg-rose-600 pl-2.5 pr-1.5 py-0.5 text-[9.5px] font-extrabold text-white shadow-md whitespace-nowrap">
+                              <button
+                                type="button"
+                                style={{ touchAction: 'none' }}
+                                title="ចាប់ទាញឡើង/ចុះដើម្បីប្ដូរកន្លែងឆ្លងទំព័រ"
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  e.preventDefault();
+                                  breakDragRef.current = {
+                                    manualId: brk.manualId,
+                                    pageAfter: brk.pageAfter,
+                                    tableIdx: brk.tableIdx ?? 0,
+                                    beforeRowIndex: brk.beforeRowIndex ?? 1,
+                                  };
+                                  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+                                }}
+                                onPointerMove={(e) => {
+                                  const bd = breakDragRef.current;
+                                  const paperEl = paperRef.current;
+                                  if (!bd || !paperEl) return;
+                                  e.stopPropagation();
+                                  const pRect = paperEl.getBoundingClientRect();
+                                  const scale = pRect.width / Math.max(paperEl.offsetWidth || 1, 1) || 1;
+                                  const targetY = (e.clientY - pRect.top) / scale;
+
+                                  // Snap cleanly to the nearest tbody tr boundary
+                                  let best: { yPx: number; tableIdx: number; rowIndex: number; text: string } | null = null;
+                                  paperEl.querySelectorAll('table').forEach((tbl, tIdx) => {
+                                    const rows = Array.from(tbl.querySelectorAll('tr'));
+                                    rows.forEach((tr, rIdx) => {
+                                      if (tr.parentElement?.tagName !== 'TBODY' || rIdx === 0) return;
+                                      const ry = (tr.getBoundingClientRect().top - pRect.top) / scale;
+                                      if (!best || Math.abs(ry - targetY) < Math.abs(best.yPx - targetY)) {
+                                        best = {
+                                          yPx: ry,
+                                          tableIdx: tIdx,
+                                          rowIndex: rIdx,
+                                          text: (tr.cells[1]?.textContent || tr.cells[0]?.textContent || '').trim().slice(0, 18),
+                                        };
+                                      }
+                                    });
+                                  });
+                                  if (best) {
+                                    const b = best as { yPx: number; tableIdx: number; rowIndex: number; text: string };
+                                    setDragBreakPreview({
+                                      manualId: bd.manualId,
+                                      pageAfter: bd.pageAfter,
+                                      yPx: b.yPx,
+                                      tableIdx: b.tableIdx,
+                                      beforeRowIndex: b.rowIndex,
+                                      rowText: b.text,
+                                    });
+                                  }
+                                }}
+                                onPointerUp={(e) => {
+                                  const bd = breakDragRef.current;
+                                  const snap = dragBreakPreview;
+                                  breakDragRef.current = null;
+                                  setDragBreakPreview(null);
+                                  (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+                                  if (!bd || !snap) return;
+                                  updateCfg((prev) => {
+                                    const existing = [...(prev.manualPageBreaks || [])];
+                                    const idx = bd.manualId ? existing.findIndex((x) => x.id === bd.manualId) : -1;
+                                    const entry: PrintManualPageBreak = {
+                                      id: bd.manualId || `mb_${Date.now()}`,
+                                      tableIdx: snap.tableIdx,
+                                      beforeRowIndex: snap.beforeRowIndex,
+                                      label: snap.rowText,
+                                    };
+                                    if (idx >= 0) existing[idx] = entry;
+                                    else existing.push(entry);
+                                    return { ...prev, manualPageBreaks: existing };
+                                  });
+                                  showNotice(`បានកំណត់ឆ្លងទំព័រមុនជួរទី ${snap.beforeRowIndex + 1}`);
+                                }}
+                                className="cursor-ns-resize inline-flex items-center gap-1"
+                              >
+                                ↕ ✂{' '}
+                                {isDraggingThis
+                                  ? `មុនជួរ ${dragBreakPreview.beforeRowIndex + 1}${dragBreakPreview.rowText ? ` (${dragBreakPreview.rowText})` : ''}`
+                                  : `ទំព័រ ${brk.pageAfter} → ${brk.pageAfter + 1}/${pageMetrics.count}`}
+                              </button>
+                              {brk.manualId && (
+                                <button
+                                  type="button"
+                                  title="ត្រឡប់ទៅ Auto"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updateCfg((prev) => ({
+                                      ...prev,
+                                      manualPageBreaks: (prev.manualPageBreaks || []).filter(
+                                        (x) => x.id !== brk.manualId
+                                      ),
+                                    }));
+                                  }}
+                                  className="rounded-full bg-white/20 hover:bg-white/35 px-1 text-[8.5px]"
+                                >
+                                  ↺
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex-1 border-t-2 border-dashed border-rose-500 shadow-[0_1px_0_rgba(255,255,255,0.9)]" />
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
 

@@ -245,10 +245,11 @@ interface SelectionInspectorPanelProps {
   onChangeSelection: (sel: PrintSelection) => void;
   onPatchCfg: (patch: Partial<GlobalPrintConfig>) => void;
   onUpdateElementStyle: (
-    kind: 'col' | 'row' | 'region',
+    kind: 'col' | 'row' | 'region' | 'cell' | 'table',
     id: string,
     patch: Partial<PrintElementStyle> | null
   ) => void;
+  onEditCellText?: (cellKey: string, value: string) => void;
   onAddTextbox: () => void;
   onUpdateTextbox: (id: string, patch: Partial<PrintTextboxObject>, commit?: boolean) => void;
   onDuplicateTextbox: (id: string) => void;
@@ -279,6 +280,7 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
   onChangeSelection,
   onPatchCfg,
   onUpdateElementStyle,
+  onEditCellText,
   onAddTextbox,
   onUpdateTextbox,
   onDuplicateTextbox,
@@ -1700,34 +1702,61 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
     );
   }
 
-  // COLUMN / ROW / REGION INSPECTOR
+  // CELL / COLUMN / ROW / TABLE / REGION INSPECTOR
   const id =
     selection.kind === 'col'
       ? selection.colId
       : selection.kind === 'row'
       ? selection.rowId
+      : selection.kind === 'cell'
+      ? selection.cellKey
+      : selection.kind === 'table'
+      ? String(selection.tableIdx)
       : selection.id;
   const styleMap =
     selection.kind === 'col'
       ? cfg.colStyles
       : selection.kind === 'row'
       ? cfg.rowStyles
+      : selection.kind === 'cell'
+      ? cfg.cellStyles
+      : selection.kind === 'table'
+      ? cfg.tableStyles
       : cfg.regionStyles;
   const current: PrintElementStyle = styleMap?.[id] || {};
   const update = (patch: Partial<PrintElementStyle>) =>
     onUpdateElementStyle(selection.kind, id, patch);
 
+  const isTableElement =
+    selection.kind === 'cell' ||
+    selection.kind === 'col' ||
+    selection.kind === 'row' ||
+    selection.kind === 'table';
+
+  const switchTargetTableIdx =
+    selection.kind === 'table'
+      ? selection.tableIdx
+      : selection.kind === 'cell'
+      ? selection.tableIdx
+      : selection.kind === 'col' || selection.kind === 'row'
+      ? selection.tableIdx ?? 0
+      : 0;
+
   return (
     <div className="space-y-3">
-      {/* Header + Switch Col/Row toggle */}
+      {/* Header + Instant 4-Way Table Scope Switcher (Cell / Column / Row / Whole Table!) */}
       <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-2.5 space-y-2">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <p className="text-[10px] font-extrabold uppercase tracking-wide text-blue-700">
-              {selection.kind === 'col'
+              {selection.kind === 'cell'
+                ? 'ក្រឡាតែមួយ (Single Cell)'
+                : selection.kind === 'col'
                 ? 'ជួរឈរ (Column)'
                 : selection.kind === 'row'
                 ? 'ជួរដេក (Row)'
+                : selection.kind === 'table'
+                ? 'តារាងទាំងមូល (Whole Table)'
                 : 'តំបន់ (Section)'}
             </p>
             <p className="text-xs font-extrabold text-slate-900 truncate">{selection.label}</p>
@@ -1752,64 +1781,135 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
           </div>
         </div>
 
-        {/* Instant toggle between Column & Row when selecting a table cell */}
-        {selection.kind === 'col' && selection.rowIdFallback && (
-          <div className="grid grid-cols-2 gap-1">
-            <button
-              type="button"
-              className="inline-flex items-center justify-center gap-1 rounded-lg bg-blue-600 px-2 py-1 text-[10.5px] font-extrabold text-white"
-            >
-              <Columns className="h-3 w-3" /> ជួរឈរ
-            </button>
+        {/* 4-Way Switcher: Cell / Col / Row / Whole Table */}
+        {isTableElement && (
+          <div className="grid grid-cols-4 gap-1">
+            {selection.kind !== 'table' && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (selection.kind === 'cell') return;
+                  const tIdx = selection.tableIdx ?? 0;
+                  const rIdx =
+                    selection.kind === 'row'
+                      ? selection.rowIndex ?? 0
+                      : selection.rowIndexFallback ?? 0;
+                  const cIdx =
+                    selection.kind === 'col'
+                      ? selection.colIndex ?? 0
+                      : selection.colIndexFallback ?? 0;
+                  onChangeSelection({
+                    kind: 'cell',
+                    cellKey: `t${tIdx}_r${rIdx}_c${cIdx}`,
+                    tableIdx: tIdx,
+                    rowIndex: rIdx,
+                    colIndex: cIdx,
+                    label: `ក្រឡា R${rIdx + 1}:C${cIdx + 1}`,
+                    colIdFallback: selection.kind === 'col' ? selection.colId : selection.colIdFallback || `t${tIdx}_c${cIdx}`,
+                    colLabelFallback: selection.kind === 'col' ? selection.label : selection.colLabelFallback || `ជួរឈរ ${cIdx + 1}`,
+                    rowIdFallback: selection.kind === 'row' ? selection.rowId : selection.rowIdFallback || `t${tIdx}_r${rIdx}`,
+                    rowLabelFallback: selection.kind === 'row' ? selection.label : selection.rowLabelFallback || `ជួរដេក ${rIdx + 1}`,
+                  });
+                }}
+                className={`rounded-lg py-1 text-[9.5px] font-extrabold border ${
+                  selection.kind === 'cell'
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : 'bg-white border-blue-200 text-blue-800 hover:bg-blue-100'
+                }`}
+              >
+                ក្រឡា
+              </button>
+            )}
+            {selection.kind !== 'table' && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (selection.kind === 'col') return;
+                  const tIdx = selection.tableIdx ?? 0;
+                  const colId = selection.colIdFallback;
+                  if (!colId) return;
+                  onChangeSelection({
+                    kind: 'col',
+                    colId,
+                    tableIdx: tIdx,
+                    colIndex: selection.kind === 'cell' ? selection.colIndex : selection.colIndexFallback,
+                    label: selection.colLabelFallback || 'ជួរឈរ',
+                    rowIdFallback: selection.kind === 'row' ? selection.rowId : selection.rowIdFallback,
+                    rowIndexFallback: selection.kind === 'row' ? selection.rowIndex : selection.rowIndex,
+                    rowLabelFallback: selection.kind === 'row' ? selection.label : selection.rowLabelFallback,
+                  });
+                }}
+                className={`inline-flex items-center justify-center gap-0.5 rounded-lg py-1 text-[9.5px] font-extrabold border ${
+                  selection.kind === 'col'
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : 'bg-white border-blue-200 text-blue-800 hover:bg-blue-100'
+                }`}
+              >
+                <Columns className="h-2.5 w-2.5" /> ឈរ
+              </button>
+            )}
+            {selection.kind !== 'table' && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (selection.kind === 'row') return;
+                  const tIdx = selection.tableIdx ?? 0;
+                  const rowId = selection.rowIdFallback;
+                  if (!rowId) return;
+                  onChangeSelection({
+                    kind: 'row',
+                    rowId,
+                    tableIdx: tIdx,
+                    rowIndex: selection.kind === 'cell' ? selection.rowIndex : selection.rowIndexFallback,
+                    label: selection.rowLabelFallback || 'ជួរដេក',
+                    colIdFallback: selection.kind === 'col' ? selection.colId : selection.colIdFallback,
+                    colIndexFallback: selection.kind === 'col' ? selection.colIndex : selection.colIndex,
+                    colLabelFallback: selection.kind === 'col' ? selection.label : selection.colLabelFallback,
+                  });
+                }}
+                className={`inline-flex items-center justify-center gap-0.5 rounded-lg py-1 text-[9.5px] font-extrabold border ${
+                  selection.kind === 'row'
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : 'bg-white border-blue-200 text-blue-800 hover:bg-blue-100'
+                }`}
+              >
+                <Rows className="h-2.5 w-2.5" /> ដេក
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
                 onChangeSelection({
-                  kind: 'row',
-                  rowId: selection.rowIdFallback!,
-                  tableIdx: selection.tableIdx,
-                  rowIndex: selection.rowIndexFallback,
-                  label: selection.rowLabelFallback || 'ជួរដេក',
-                  colIdFallback: selection.colId,
-                  colIndexFallback: selection.colIndex,
-                  colLabelFallback: selection.label,
+                  kind: 'table',
+                  tableIdx: switchTargetTableIdx,
+                  label: `តារាងទី ${switchTargetTableIdx + 1} (ទាំងមូល)`,
                 })
               }
-              className="inline-flex items-center justify-center gap-1 rounded-lg border border-blue-200 bg-white px-2 py-1 text-[10.5px] font-extrabold text-blue-800 hover:bg-blue-100"
+              className={`rounded-lg py-1 text-[9.5px] font-extrabold border ${
+                selection.kind === 'table'
+                  ? 'col-span-4 bg-indigo-600 border-indigo-600 text-white'
+                  : 'bg-white border-indigo-300 text-indigo-800 hover:bg-indigo-100'
+              }`}
             >
-              <Rows className="h-3 w-3" /> ជួរដេក
-            </button>
-          </div>
-        )}
-        {selection.kind === 'row' && selection.colIdFallback && (
-          <div className="grid grid-cols-2 gap-1">
-            <button
-              type="button"
-              onClick={() =>
-                onChangeSelection({
-                  kind: 'col',
-                  colId: selection.colIdFallback!,
-                  tableIdx: selection.tableIdx,
-                  colIndex: selection.colIndexFallback,
-                  label: selection.colLabelFallback || 'ជួរឈរ',
-                  rowIdFallback: selection.rowId,
-                  rowIndexFallback: selection.rowIndex,
-                  rowLabelFallback: selection.label,
-                })
-              }
-              className="inline-flex items-center justify-center gap-1 rounded-lg border border-blue-200 bg-white px-2 py-1 text-[10.5px] font-extrabold text-blue-800 hover:bg-blue-100"
-            >
-              <Columns className="h-3 w-3" /> ជួរឈរ
-            </button>
-            <button
-              type="button"
-              className="inline-flex items-center justify-center gap-1 rounded-lg bg-blue-600 px-2 py-1 text-[10.5px] font-extrabold text-white"
-            >
-              <Rows className="h-3 w-3" /> ជួរដេក
+              {selection.kind === 'table' ? '✓ កំពុងជ្រើសតារាងទាំងមូល' : '⊞ តារាង'}
             </button>
           </div>
         )}
       </div>
+
+      {/* Inline text editor for Single Cell */}
+      {selection.kind === 'cell' && onEditCellText && (
+        <div className="space-y-1">
+          <span className="text-[10.5px] font-bold text-slate-600">កែអត្ថបទក្រឡានេះ (Cell Value)</span>
+          <input
+            type="text"
+            value={cfg.tableSheet?.cellOverrides?.[selection.cellKey] ?? ''}
+            onChange={(e) => onEditCellText(selection.cellKey, e.target.value)}
+            placeholder="វាយអត្ថបទថ្មីជំនួសក្រឡានេះ..."
+            className="w-full rounded-xl border border-blue-300 bg-white px-2.5 py-2 text-xs font-bold focus:outline-none focus:border-blue-500"
+          />
+        </div>
+      )}
 
       {/* Region detach buttons -> keep layout slot frozen (`visibility: hidden`), spawn movable TextBox(es) at EXACT spot! */}
       {selection.kind === 'region' && (

@@ -589,6 +589,19 @@ input[type="number"].no-spinner {
   background-color: rgba(219, 234, 254, 0.28) !important;
 }
 
+.ks-a4-interactive table tr > *.ks-cell-single-selected {
+  outline: 2.5px solid #2563eb !important;
+  outline-offset: -1px !important;
+  box-shadow: inset 0 0 0 9999px rgba(37, 99, 235, 0.14) !important;
+  position: relative;
+}
+
+.ks-a4-interactive table.ks-table-selected {
+  outline: 2.5px solid #4f46e5 !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.15) !important;
+}
+
 .ks-a4-interactive table tr > *.ks-cell-range,
 .ks-a4-interactive .ks-cell-range {
   outline: 2px solid #0284c7 !important;

@@ -480,7 +480,7 @@ export const OfficialBreakdownSheet: React.FC<OfficialBreakdownSheetProps> = ({
             <div
               data-ks-region="footer_summary"
               data-ks-region-label="សង្ខេបនិទ្ទេស & ជាប់/ធ្លាក់"
-              className="space-y-0.5 text-left leading-relaxed"
+              className="space-y-0.5 text-left leading-snug"
             >
               <p className="font-bold text-slate-900">
                 ~ បញ្ចប់បញ្ជីត្រឹមចំនួន {totalStudents}នាក់ ក្នុងនោះ ស្រីចំនួន {femaleTotal}នាក់ ។
@@ -520,9 +520,13 @@ export const OfficialBreakdownSheet: React.FC<OfficialBreakdownSheetProps> = ({
             <p className="font-extrabold text-slate-900" style={{ fontFamily: `"Moul", serif` }}>
               {cfg.principalRoleLabel || 'នាយក'}
             </p>
-            <div className="h-9" />
-            {cfg.principalNameOverride && (
-              <p className="font-bold text-slate-900">{cfg.principalNameOverride}</p>
+            {cfg.principalNameOverride ? (
+              <>
+                <div className="h-8" />
+                <p className="font-bold text-slate-900">{cfg.principalNameOverride}</p>
+              </>
+            ) : (
+              <div className="h-2" />
             )}
           </div>
 

@@ -346,15 +346,17 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
         </table>
       </div>
 
-      {/* ==================== OFFICIAL SUMMARY & SIGNATURES FOOTER ==================== */}
-      <div className="pt-2 space-y-2 break-inside-avoid">
+      {/* ==================== OFFICIAL 3-COLUMN COMPACT SUMMARY & SIGNATURES FOOTER ==================== */}
+      <div className="pt-1.5 break-inside-avoid">
         <div
-          className={`grid gap-4 items-start ${
+          className={`grid gap-2.5 items-start ${
             cfg.showSummaryFooter
               ? responsiveScreen
-                ? 'grid-cols-1 sm:grid-cols-2'
-                : 'grid-cols-2'
-              : 'grid-cols-1'
+                ? 'grid-cols-1 sm:grid-cols-[1.25fr_0.95fr_1fr]'
+                : 'grid-cols-[1.25fr_0.95fr_1fr]'
+              : responsiveScreen
+              ? 'grid-cols-1 sm:grid-cols-2'
+              : 'grid-cols-2'
           }`}
         >
           {/* Left: Grade A-F & Pass/Fail Summary */}
@@ -362,7 +364,7 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
             <div
               data-ks-region="footer_summary"
               data-ks-region-label="សង្ខេបនិទ្ទេស & ជាប់/ធ្លាក់"
-              className="space-y-0.5 text-left leading-relaxed"
+              className="space-y-0.5 text-left leading-snug"
             >
               <p className="font-bold text-slate-900">
                 ~ បញ្ចប់បញ្ជីត្រឹមចំនួន {totalStudents}នាក់ ក្នុងនោះ ស្រីចំនួន {femaleTotal}នាក់ ។
@@ -375,20 +377,48 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
               ))}
               <p className="font-extrabold pt-0.5 pl-1 tabular-nums" style={{ color: passFailColor }}>
                 ~ ជាប់ ៖ {stats.passedTotal}នាក់ ស្រីចំនួន {stats.passedFemale} នាក់
-                <span className="inline-block ml-5">{passPct}%</span>
+                <span className="inline-block ml-3">{passPct}%</span>
               </p>
               <p className="font-extrabold pl-1 tabular-nums" style={{ color: passFailColor }}>
                 ~ ធ្លាក់ ៖ {stats.failedTotal}នាក់ ស្រីចំនួន {stats.failedFemale} នាក់
-                <span className="inline-block ml-5">{failPct}%</span>
+                <span className="inline-block ml-3">{failPct}%</span>
               </p>
             </div>
           )}
+
+          {/* Center: Principal Approval (aligned side-by-side so 55–60 students fit cleanly on 1 A4 page!) */}
+          <div
+            data-ks-region="footer_principal"
+            data-ks-region-label="ហត្ថលេខានាយក"
+            className={responsiveScreen ? 'text-center space-y-0.5 sm:pt-5' : 'text-center space-y-0.5 pt-5'}
+          >
+            {cfg.showPrincipalDate && cfg.principalLunarDate && (
+              <p className="text-slate-900 leading-snug">{cfg.principalLunarDate}</p>
+            )}
+            {cfg.showPrincipalDate && cfg.principalSolarDate && (
+              <p className="text-slate-900 leading-snug">{cfg.principalSolarDate}</p>
+            )}
+            <p className="font-extrabold text-slate-900 pt-0.5" style={{ fontFamily: `"Moul", serif` }}>
+              {cfg.principalApprovalLine || 'បានឃើញ និងឯកភាព'}
+            </p>
+            <p className="font-extrabold text-slate-900" style={{ fontFamily: `"Moul", serif` }}>
+              {cfg.principalRoleLabel || 'នាយក'}
+            </p>
+            {cfg.principalNameOverride ? (
+              <>
+                <div className="h-8" />
+                <p className="font-bold text-slate-900">{cfg.principalNameOverride}</p>
+              </>
+            ) : (
+              <div className="h-2" />
+            )}
+          </div>
 
           {/* Right: Teacher Date & Signature */}
           <div
             data-ks-region="footer_teacher"
             data-ks-region-label="ហត្ថលេខាគ្រូបន្ទុក"
-            className="text-center space-y-0.5 sm:pt-1"
+            className="text-center space-y-0.5"
           >
             {cfg.teacherLunarDate && (
               <p className="text-slate-900 leading-snug">{cfg.teacherLunarDate}</p>
@@ -397,7 +427,7 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
               <p className="text-slate-900 leading-snug">{cfg.teacherSolarDate}</p>
             )}
             <p
-              className="font-bold pt-1"
+              className="font-bold pt-0.5"
               style={{
                 fontFamily: `"Moul", serif`,
                 color: teacherRoleColor,
@@ -405,7 +435,7 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
             >
               {cfg.teacherRoleLabel || 'គ្រូទទួលបន្ទុកថ្នាក់'}
             </p>
-            <div className="h-9" />
+            <div className="h-8" />
             <p className="font-extrabold" style={{ color: teacherNameColor }}>
               {resolvedTeacherName || '........................'}
             </p>
@@ -415,30 +445,6 @@ export const OfficialResultSheet: React.FC<OfficialResultSheetProps> = ({
               </p>
             )}
           </div>
-        </div>
-
-        {/* Center-Bottom Principal Approval */}
-        <div
-          data-ks-region="footer_principal"
-          data-ks-region-label="ហត្ថលេខានាយក"
-          className="text-center space-y-0.5 pt-1"
-        >
-          {cfg.showPrincipalDate && cfg.principalLunarDate && (
-            <p className="text-slate-900 leading-snug">{cfg.principalLunarDate}</p>
-          )}
-          {cfg.showPrincipalDate && cfg.principalSolarDate && (
-            <p className="text-slate-900 leading-snug">{cfg.principalSolarDate}</p>
-          )}
-          <p className="font-extrabold text-slate-900 pt-0.5" style={{ fontFamily: `"Moul", serif` }}>
-            {cfg.principalApprovalLine || 'បានឃើញ និងឯកភាព'}
-          </p>
-          <p className="font-extrabold text-slate-900" style={{ fontFamily: `"Moul", serif` }}>
-            {cfg.principalRoleLabel || 'នាយក'}
-          </p>
-          <div className="h-9" />
-          {cfg.principalNameOverride && (
-            <p className="font-bold text-slate-900">{cfg.principalNameOverride}</p>
-          )}
         </div>
       </div>
     </div>

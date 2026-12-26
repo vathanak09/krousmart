@@ -298,11 +298,37 @@ export type PrintRegionId =
   | 'footer_principal'
   | 'footer_teacher';
 
+export type PrintFitMode = 'continue' | 'fit_width' | 'fit_height' | 'fit_page';
+
+export interface PrintManualPageBreak {
+  id: string;
+  tableIdx: number;
+  beforeRowIndex: number;
+  label?: string;
+}
+
 export type PrintSelection =
   | null
   | {
       kind: 'region';
       id: PrintRegionId;
+      label: string;
+    }
+  | {
+      kind: 'cell';
+      cellKey: string;
+      tableIdx: number;
+      rowIndex: number;
+      colIndex: number;
+      label: string;
+      colIdFallback: string;
+      colLabelFallback: string;
+      rowIdFallback: string;
+      rowLabelFallback: string;
+    }
+  | {
+      kind: 'table';
+      tableIdx: number;
       label: string;
     }
   | {
@@ -342,6 +368,10 @@ export interface GlobalPrintConfig {
   scalePct: number;
   /** Automatically scales wide content/tables to fit strictly inside printable paper width (prevents right-edge PDF clipping). */
   autoFitWidth: boolean;
+  /** Page overflow mode: continue across pages, fit width, fit height, or fit entire report on 1 page. */
+  fitMode?: PrintFitMode;
+  /** Manual user-dragged page-break positions between table rows (synced to real CSS break-before: page). */
+  manualPageBreaks?: PrintManualPageBreak[];
   columnMode: 'double' | 'single';
   /** Number of rows in left column when columnMode === 'double' (0 = auto balanced) */
   splitAt: number;
@@ -375,6 +405,8 @@ export interface GlobalPrintConfig {
   // Word/Canva per-element overrides, floating TextBox objects, Google-Sheets table tools & user-defined live variables
   colStyles: Record<string, PrintElementStyle>;
   rowStyles: Record<string, PrintElementStyle>;
+  cellStyles?: Record<string, PrintElementStyle>;
+  tableStyles?: Record<string, PrintElementStyle>;
   regionStyles: Record<string, PrintElementStyle>;
   tableSheet?: PrintTableSheetConfig;
   textboxes: PrintTextboxObject[];
@@ -521,6 +553,8 @@ export function createDefaultPrintConfig(
     marginLeftMm: 8,
     scalePct: 100,
     autoFitWidth: true,
+    fitMode: 'fit_width',
+    manualPageBreaks: [],
     columnMode: 'double',
     splitAt: 0,
 
@@ -550,6 +584,8 @@ export function createDefaultPrintConfig(
 
     colStyles: {},
     rowStyles: {},
+    cellStyles: {},
+    tableStyles: {},
     regionStyles: {},
     tableSheet: {},
     textboxes: [],
@@ -1222,6 +1258,33 @@ export function buildDynamicTableOverrideCss(cfg: GlobalPrintConfig): string {
     if (rules.length === 0) continue;
     chunks.push(
       `.ks-a4-paper [data-ks-region="${escapeCssAttr(regId)}"], .ks-a4-paper [data-ks-region="${escapeCssAttr(regId)}"] p { ${rules.join(' ')} }`
+    );
+  }
+
+  // Whole-table style overrides (selected via Table handle / switcher)
+  for (const [tKey, st] of Object.entries(cfg.tableStyles || {})) {
+    if (!st) continue;
+    const tIdx = Number(tKey);
+    if (!Number.isFinite(tIdx)) continue;
+    const rules = cssRulesFromElementStyle(st, bw, false);
+    if (rules.length === 0) continue;
+    const body = rules.join(' ');
+    chunks.push(`.ks-a4-paper table[data-ks-auto-table="${tIdx}"] { ${body} }`);
+    chunks.push(`.ks-a4-paper table[data-ks-auto-table="${tIdx}"] th, .ks-a4-paper table[data-ks-auto-table="${tIdx}"] td { ${body} }`);
+  }
+
+  // Single-cell style overrides (highest specificity so 1 cell overrides col/row/table/zebra!)
+  for (const [cKey, st] of Object.entries(cfg.cellStyles || {})) {
+    if (!st) continue;
+    const m = /^t(\d+)_r(\d+)_c(\d+)$/.exec(cKey);
+    if (!m) continue;
+    const tIdx = Number(m[1]);
+    const rIdx = Number(m[2]);
+    const cNum = Number(m[3]) + 1;
+    const rules = cssRulesFromElementStyle(st, bw, false);
+    if (rules.length === 0) continue;
+    chunks.push(
+      `.ks-a4-paper table[data-ks-auto-table="${tIdx}"] tr[data-ks-auto-row="${rIdx}"] > *:nth-child(${cNum}) { ${rules.join(' ')} }`
     );
   }
 

@@ -214,38 +214,62 @@ export interface PrintElementStyle {
   detached?: boolean;
 }
 
+export type PrintTextboxShape = 'rect' | 'rounded' | 'pill' | 'circle' | 'diamond' | 'arrow' | 'speech';
+export type PrintTextboxFillMode = 'none' | 'solid' | 'gradient';
+export type PrintTextboxDirection = 'horizontal' | 'vertical-rl' | 'rotate-90' | 'rotate-270';
+
 export interface PrintTextboxObject {
   id: string;
   label?: string;
   text: string;
-  /** Optional sanitized inline rich HTML (mixed fonts, colors, sizes, bold/italic/underline & spacer lines inside one TextBox). */
+  /** Optional sanitized inline rich HTML (mixed fonts, colors, sizes, bold/italic/underline/strike & spacer lines inside one TextBox). */
   richHtml?: string;
   xPct: number;
   yPct: number;
   widthPct: number;
   /** Optional explicit box height in % of paper height (never alters font size when resized). */
   heightPct?: number;
+  autoFitHeight?: boolean;
   verticalAlign?: 'top' | 'middle' | 'bottom';
   fontFamily: string;
   fontSizePt: number;
   color: string;
+  highlightColor?: string;
+  textStrokeWidthPx?: number;
+  textStrokeColor?: string;
+  textShadow?: 'none' | 'soft' | 'strong';
   textOpacity?: number;
+  fillMode?: PrintTextboxFillMode;
   bgColor: string;
+  gradientColor2?: string;
+  gradientAngleDeg?: number;
   fillOpacity?: number;
   borderColor: string;
   borderWidthPx: number;
   strokeStyle?: PrintBorderStyle;
   strokeOpacity?: number;
+  shape?: PrintTextboxShape;
   bold: boolean;
   italic: boolean;
   underline?: boolean;
+  strikethrough?: boolean;
   lineHeight?: number;
+  paragraphGapPx?: number;
   letterSpacingPx?: number;
+  textDirection?: PrintTextboxDirection;
   shadow?: 'none' | 'soft' | 'strong';
-  align: 'left' | 'center' | 'right';
+  align: 'left' | 'center' | 'right' | 'justify';
   rotationDeg: number;
   paddingPx: number;
+  paddingTopPx?: number;
+  paddingRightPx?: number;
+  paddingBottomPx?: number;
+  paddingLeftPx?: number;
   zIndex: number;
+  /** Layer wrap relative to main document flow: front (above document) or behind (watermark/background). */
+  wrapLayer?: 'front' | 'behind';
+  /** Optional group ID so multiple boxes move & align together. */
+  groupId?: string;
   borderRadiusPx: number;
   locked?: boolean;
   hidden?: boolean;

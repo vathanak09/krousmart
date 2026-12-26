@@ -192,6 +192,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const measurePagesRef = useRef<(() => void) | null>(null);
   const richSelectionRef = useRef<RichSelectionHandle | null>(null);
   const [richSelectionMeta, setRichSelectionMeta] = useState<{ tbId: string; text: string } | null>(null);
+  const [selectedTextboxIds, setSelectedTextboxIds] = useState<string[]>([]);
+  const [enterEditSignal, setEnterEditSignal] = useState(0);
+  const [activeEditingTbId, setActiveEditingTbId] = useState<string | null>(null);
   const loadedScopeRef = useRef<string | null>(null);
   const skipNextSaveRef = useRef<boolean>(true);
   const scopeKey = `${open ? '1' : '0'}::${scope || '__default__'}`;
@@ -1020,38 +1023,97 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     showNotice('Redo (ទៅមុខ)');
   }, [future, cfg, showNotice]);
 
-  // Keyboard shortcuts (Ctrl+Z / Ctrl+Y / Ctrl+Alt+T Convert to Table / Delete textbox)
+  // Keyboard shortcuts: Undo/Redo, Convert to Table (Ctrl+Alt+T), Object Mode (Arrow nudge, Enter edit, Ctrl+D duplicate, Delete/Backspace, Esc)
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isEditingText =
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
-      if (isEditingText) return;
+        Boolean(activeEditingTbId) ||
+        (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable));
 
       if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 't') {
         e.preventDefault();
         handleConvertToTable();
         setActiveTab('table');
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        return;
+      }
+      if (isEditingText) return;
+
+      const isObjMode = selection?.kind === 'textbox';
+      const activeIds =
+        selectedTextboxIds.length > 0
+          ? selectedTextboxIds
+          : selection?.kind === 'textbox'
+          ? [selection.id]
+          : [];
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         handleRedo();
-      } else if (e.key === 'Delete' && selection?.kind === 'textbox') {
+      } else if (isObjMode && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        updateCfg((prev) => {
+          const copies: PrintTextboxObject[] = [];
+          prev.textboxes.forEach((src) => {
+            if (!activeIds.includes(src.id)) return;
+            copies.push({
+              ...src,
+              id: `tb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              xPct: Math.min(84, src.xPct + 3),
+              yPct: Math.min(88, src.yPct + 3),
+              zIndex: (src.zIndex || 10) + 1,
+            });
+          });
+          if (copies.length === 0) return prev;
+          setSelection({ kind: 'textbox', id: copies[0].id });
+          setSelectedTextboxIds(copies.map((c) => c.id));
+          return { ...prev, textboxes: [...prev.textboxes, ...copies] };
+        });
+      } else if (isObjMode && e.key === 'Enter') {
+        e.preventDefault();
+        setEnterEditSignal((s) => s + 1);
+      } else if (isObjMode && e.key === 'Escape') {
+        e.preventDefault();
+        setSelection(null);
+        setSelectedTextboxIds([]);
+      } else if (isObjMode && (e.key === 'Delete' || e.key === 'Backspace')) {
         e.preventDefault();
         updateCfg((prev) => ({
           ...prev,
-          textboxes: prev.textboxes.filter((t) => t.id !== selection.id),
+          textboxes: prev.textboxes.filter((t) => !activeIds.includes(t.id)),
         }));
         setSelection(null);
+        setSelectedTextboxIds([]);
+      } else if (
+        isObjMode &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown')
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 1.5 : 0.25;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        updateCfg((prev) => ({
+          ...prev,
+          textboxes: prev.textboxes.map((t) =>
+            activeIds.includes(t.id) && !t.locked
+              ? {
+                  ...t,
+                  xPct: Number(Math.max(0, Math.min(96, t.xPct + dx)).toFixed(2)),
+                  yPct: Number(Math.max(0, Math.min(96, t.yPct + dy)).toFixed(2)),
+                }
+              : t
+          ),
+        }));
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, handleUndo, handleRedo, handleConvertToTable, selection, updateCfg]);
+  }, [open, activeEditingTbId, selectedTextboxIds, handleUndo, handleRedo, handleConvertToTable, selection, updateCfg]);
 
   // Update per-column, per-row, or per-region style override
   const handleUpdateElementStyle = useCallback(
@@ -1128,22 +1190,115 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     [updateCfg]
   );
 
+  const handleBatchUpdateTextboxes = useCallback(
+    (updates: Array<{ id: string; patch: Partial<PrintTextboxObject> }>, commitHistory = true) => {
+      const map = new Map(updates.map((u) => [u.id, u.patch]));
+      updateCfg(
+        (prev) => ({
+          ...prev,
+          textboxes: prev.textboxes.map((t) => {
+            const p = map.get(t.id);
+            return p ? { ...t, ...p } : t;
+          }),
+        }),
+        commitHistory
+      );
+    },
+    [updateCfg]
+  );
+
   const handleReorderTextbox = useCallback(
-    (id: string, dir: 'front' | 'back') => {
+    (id: string, dir: 'front' | 'forward' | 'backward' | 'back') => {
       updateCfg((prev) => {
-        const zVals = prev.textboxes.map((t) => t.zIndex || 10);
-        const maxZ = zVals.length ? Math.max(...zVals) : 10;
-        const minZ = zVals.length ? Math.min(...zVals) : 10;
+        const sorted = [...prev.textboxes].sort((a, b) => (a.zIndex || 10) - (b.zIndex || 10));
+        const idx = sorted.findIndex((t) => t.id === id);
+        if (idx === -1) return prev;
+        if (dir === 'front') {
+          const maxZ = sorted[sorted.length - 1]?.zIndex || 10;
+          return { ...prev, textboxes: prev.textboxes.map((t) => (t.id === id ? { ...t, zIndex: maxZ + 1 } : t)) };
+        }
+        if (dir === 'back') {
+          const minZ = sorted[0]?.zIndex || 10;
+          return { ...prev, textboxes: prev.textboxes.map((t) => (t.id === id ? { ...t, zIndex: Math.max(1, minZ - 1) } : t)) };
+        }
+        const swapIdx = dir === 'forward' ? idx + 1 : idx - 1;
+        if (swapIdx < 0 || swapIdx >= sorted.length) return prev;
+        const a = sorted[idx];
+        const b = sorted[swapIdx];
+        const zA = a.zIndex || 10;
+        const zB = b.zIndex || 10;
         return {
           ...prev,
-          textboxes: prev.textboxes.map((t) =>
-            t.id === id ? { ...t, zIndex: dir === 'front' ? maxZ + 1 : Math.max(1, minZ - 1) } : t
-          ),
+          textboxes: prev.textboxes.map((t) => {
+            if (t.id === a.id) return { ...t, zIndex: zB === zA ? (dir === 'forward' ? zA + 1 : Math.max(1, zA - 1)) : zB };
+            if (t.id === b.id) return { ...t, zIndex: zA };
+            return t;
+          }),
         };
       });
     },
     [updateCfg]
   );
+
+  const handleAlignSelectedTextboxes = useCallback(
+    (mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'dist_h' | 'dist_v') => {
+      const ids = selectedTextboxIds;
+      if (ids.length < 2) return;
+      updateCfg((prev) => {
+        const items = prev.textboxes.filter((t) => ids.includes(t.id) && !t.locked);
+        if (items.length < 2) return prev;
+        const minX = Math.min(...items.map((t) => t.xPct));
+        const maxR = Math.max(...items.map((t) => t.xPct + t.widthPct));
+        const midX = (minX + maxR) / 2;
+        const minY = Math.min(...items.map((t) => t.yPct));
+        const maxY = Math.max(...items.map((t) => t.yPct));
+        const midY = (minY + maxY) / 2;
+
+        const nextPos = new Map<string, { xPct?: number; yPct?: number }>();
+        if (mode === 'left') items.forEach((t) => nextPos.set(t.id, { xPct: minX }));
+        else if (mode === 'right') items.forEach((t) => nextPos.set(t.id, { xPct: Math.max(0, maxR - t.widthPct) }));
+        else if (mode === 'center') items.forEach((t) => nextPos.set(t.id, { xPct: Math.max(0, midX - t.widthPct / 2) }));
+        else if (mode === 'top') items.forEach((t) => nextPos.set(t.id, { yPct: minY }));
+        else if (mode === 'bottom') items.forEach((t) => nextPos.set(t.id, { yPct: maxY }));
+        else if (mode === 'middle') items.forEach((t) => nextPos.set(t.id, { yPct: midY }));
+        else if (mode === 'dist_h' && items.length >= 3) {
+          const sorted = [...items].sort((a, b) => a.xPct - b.xPct);
+          const span = sorted[sorted.length - 1].xPct - sorted[0].xPct;
+          const step = span / (sorted.length - 1);
+          sorted.forEach((t, i) => nextPos.set(t.id, { xPct: Number((sorted[0].xPct + step * i).toFixed(2)) }));
+        } else if (mode === 'dist_v' && items.length >= 3) {
+          const sorted = [...items].sort((a, b) => a.yPct - b.yPct);
+          const span = sorted[sorted.length - 1].yPct - sorted[0].yPct;
+          const step = span / (sorted.length - 1);
+          sorted.forEach((t, i) => nextPos.set(t.id, { yPct: Number((sorted[0].yPct + step * i).toFixed(2)) }));
+        }
+
+        return {
+          ...prev,
+          textboxes: prev.textboxes.map((t) => {
+            const p = nextPos.get(t.id);
+            return p ? { ...t, ...p } : t;
+          }),
+        };
+      });
+      showNotice('បានតម្រឹម TextBox ទាំងអស់រួចរាល់');
+    },
+    [selectedTextboxIds, updateCfg, showNotice]
+  );
+
+  const handleToggleGroupTextboxes = useCallback(() => {
+    if (selectedTextboxIds.length < 2) return;
+    updateCfg((prev) => {
+      const items = prev.textboxes.filter((t) => selectedTextboxIds.includes(t.id));
+      const allGrouped = items.length > 0 && items.every((t) => t.groupId && t.groupId === items[0].groupId);
+      const gid = allGrouped ? undefined : `grp_${Date.now()}`;
+      return {
+        ...prev,
+        textboxes: prev.textboxes.map((t) => (selectedTextboxIds.includes(t.id) ? { ...t, groupId: gid } : t)),
+      };
+    });
+    showNotice('បាន Group / Ungroup TextBox');
+  }, [selectedTextboxIds, updateCfg, showNotice]);
 
   // Merge built-in school/date/teacher fields + caller report liveData + user customVars
   const liveFields = useMemo(
@@ -2012,6 +2167,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onToggleLockTextbox={handleToggleLockTextbox}
           onToggleHideTextbox={handleToggleHideTextbox}
           onReorderTextbox={handleReorderTextbox}
+          selectedTextboxIds={selectedTextboxIds}
+          onAlignSelectedTextboxes={handleAlignSelectedTextboxes}
+          onToggleGroupTextboxes={handleToggleGroupTextboxes}
           onSplitTextbox={handleSplitTextbox}
           onDetachRegion={handleDetachRegion}
           onOpenDataTab={() => setActiveTab('data')}
@@ -2827,14 +2985,51 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     ...cssVars,
                   }}
                 >
+                  {/* Behind-Text TextBox Layer (watermarks & background shapes behind document!) */}
+                  <div className="ks-print-overlay-layer pointer-events-none absolute inset-0 overflow-visible" style={{ zIndex: 0 }}>
+                    <PrintCanvasOverlay
+                      layerFilter="behind"
+                      textboxes={cfg.textboxes || []}
+                      selectedId={selection?.kind === 'textbox' ? selection.id : null}
+                      selectedIds={selectedTextboxIds}
+                      enterEditSignal={enterEditSignal}
+                      paperRef={paperRef}
+                      bw={cfg.colorMode === 'bw'}
+                      hideChrome={exportingPng}
+                      liveMap={liveMap}
+                      showRawTokens={showRawTokens && !exportingPng}
+                      onSelect={(id, opts) => {
+                        setSelection({ kind: 'textbox', id });
+                        if (opts?.shiftKey) {
+                          setSelectedTextboxIds((prev) =>
+                            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                          );
+                        } else {
+                          setSelectedTextboxIds([id]);
+                        }
+                        setActiveTab('select');
+                      }}
+                      onUpdate={handleUpdateTextbox}
+                      onBatchUpdate={handleBatchUpdateTextboxes}
+                      onDuplicate={handleDuplicateTextbox}
+                      onDelete={handleDeleteTextbox}
+                      onToggleLock={handleToggleLockTextbox}
+                      onRichSelectionChange={handleRichSelectionChange}
+                      onEditingChange={setActiveEditingTbId}
+                      onCommitDrag={commitPendingDrag}
+                    />
+                  </div>
+
                   <div
                     ref={contentRef}
                     className="ks-a4-content"
-                    style={
-                      Math.abs(effectiveContentZoom - 1) > 0.002
+                    style={{
+                      position: 'relative',
+                      zIndex: 1,
+                      ...(Math.abs(effectiveContentZoom - 1) > 0.002
                         ? { zoom: effectiveContentZoom }
-                        : undefined
-                    }
+                        : {}),
+                    }}
                   >
                     {renderContent(resolvedCfg)}
                   </div>
@@ -2864,24 +3059,35 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     </div>
                   )}
 
-                  {/* Free-floating draggable TextBox objects (exact outer-edge alignment on print!) */}
-                  <div className="ks-print-overlay-layer pointer-events-none absolute inset-0 overflow-visible">
+                  {/* Front-of-Text Free-floating draggable TextBox objects (exact outer-edge alignment on print!) */}
+                  <div className="ks-print-overlay-layer pointer-events-none absolute inset-0 overflow-visible" style={{ zIndex: 10 }}>
                     <PrintCanvasOverlay
+                      layerFilter="front"
                       textboxes={cfg.textboxes || []}
                       selectedId={selection?.kind === 'textbox' ? selection.id : null}
+                      selectedIds={selectedTextboxIds}
+                      enterEditSignal={enterEditSignal}
                       paperRef={paperRef}
                       bw={cfg.colorMode === 'bw'}
                       hideChrome={exportingPng}
                       liveMap={liveMap}
                       showRawTokens={showRawTokens && !exportingPng}
-                      onSelect={(id) => {
+                      onSelect={(id, opts) => {
                         setSelection({ kind: 'textbox', id });
+                        if (opts?.shiftKey) {
+                          setSelectedTextboxIds((prev) =>
+                            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                          );
+                        } else {
+                          setSelectedTextboxIds([id]);
+                        }
                         setActiveTab('select');
-                        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                        if (typeof window !== 'undefined' && window.innerWidth < 1024 && !opts?.shiftKey) {
                           setMobileSheetOpen(true);
                         }
                       }}
                       onUpdate={handleUpdateTextbox}
+                      onBatchUpdate={handleBatchUpdateTextboxes}
                       onDuplicate={handleDuplicateTextbox}
                       onDelete={handleDeleteTextbox}
                       onToggleLock={handleToggleLockTextbox}
@@ -2890,6 +3096,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                         if (tb) handleSplitTextbox(id, /\r?\n/.test(tb.text) ? 'lines' : 'words');
                       }}
                       onRichSelectionChange={handleRichSelectionChange}
+                      onEditingChange={setActiveEditingTbId}
                       onCommitDrag={commitPendingDrag}
                     />
                   </div>

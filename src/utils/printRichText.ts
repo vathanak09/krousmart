@@ -6,6 +6,7 @@ export interface RichTextStylePatch {
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
+  strikethrough?: boolean;
 }
 
 const ALLOWED_TAGS = new Set([
@@ -399,8 +400,11 @@ function patchToCssEntries(patch: RichTextStylePatch): Array<[string, string]> {
   if (patch.bgColor) entries.push(['background-color', patch.bgColor]);
   if (typeof patch.bold === 'boolean') entries.push(['font-weight', patch.bold ? '700' : '400']);
   if (typeof patch.italic === 'boolean') entries.push(['font-style', patch.italic ? 'italic' : 'normal']);
-  if (typeof patch.underline === 'boolean') {
-    entries.push(['text-decoration', patch.underline ? 'underline' : 'none']);
+  if (typeof patch.underline === 'boolean' || typeof patch.strikethrough === 'boolean') {
+    const parts: string[] = [];
+    if (patch.underline) parts.push('underline');
+    if (patch.strikethrough) parts.push('line-through');
+    entries.push(['text-decoration', parts.length > 0 ? parts.join(' ') : 'none']);
   }
   return entries;
 }

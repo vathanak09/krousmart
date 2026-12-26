@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import {
   AlignCenter,
+  AlignJustify,
   AlignLeft,
   AlignRight,
   ArrowDown,
@@ -24,6 +25,7 @@ import {
   Rows,
   Scissors,
   Search,
+  Strikethrough,
   Trash2,
   Underline,
   Unlock,
@@ -37,7 +39,10 @@ import {
   PrintLiveDataField,
   PrintRegionId,
   PrintSelection,
+  PrintTextboxDirection,
+  PrintTextboxFillMode,
   PrintTextboxObject,
+  PrintTextboxShape,
 } from '../utils/printConfig';
 import {
   applyStyleToRichRange,
@@ -250,7 +255,10 @@ interface SelectionInspectorPanelProps {
   onDeleteTextbox: (id: string) => void;
   onToggleLockTextbox: (id: string) => void;
   onToggleHideTextbox: (id: string) => void;
-  onReorderTextbox: (id: string, dir: 'front' | 'back') => void;
+  onReorderTextbox: (id: string, dir: 'front' | 'forward' | 'backward' | 'back') => void;
+  selectedTextboxIds?: string[];
+  onAlignSelectedTextboxes?: (mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'dist_h' | 'dist_v') => void;
+  onToggleGroupTextboxes?: () => void;
   onSplitTextbox: (
     id: string,
     mode: 'lines' | 'paragraphs' | 'words' | 'delimiter',
@@ -278,6 +286,9 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
   onToggleLockTextbox,
   onToggleHideTextbox,
   onReorderTextbox,
+  selectedTextboxIds = [],
+  onAlignSelectedTextboxes,
+  onToggleGroupTextboxes,
   onSplitTextbox,
   onDetachRegion,
   onOpenDataTab,
@@ -765,13 +776,26 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => applyRichOrWholeStyle(tb, { underline: !tb.underline })}
-                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-extrabold ${
+                className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-[11px] font-extrabold ${
                   tb.underline && !hasTextSelection
                     ? 'border-indigo-500 bg-indigo-600 text-white'
                     : 'border-slate-200 bg-white text-slate-700'
                 }`}
               >
-                <Underline className="h-3.5 w-3.5" /> U
+                <Underline className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyRichOrWholeStyle(tb, { strikethrough: !tb.strikethrough })}
+                title="គូសឆូតកណ្ដាល (Strikethrough)"
+                className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-[11px] font-extrabold ${
+                  tb.strikethrough && !hasTextSelection
+                    ? 'border-indigo-500 bg-indigo-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-700'
+                }`}
+              >
+                <Strikethrough className="h-3.5 w-3.5" />
               </button>
               <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 ml-auto">
                 {(
@@ -779,6 +803,7 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
                     { id: 'left', icon: <AlignLeft className="h-3.5 w-3.5" /> },
                     { id: 'center', icon: <AlignCenter className="h-3.5 w-3.5" /> },
                     { id: 'right', icon: <AlignRight className="h-3.5 w-3.5" /> },
+                    { id: 'justify', icon: <AlignJustify className="h-3.5 w-3.5" /> },
                   ] as const
                 ).map((al) => (
                   <button
@@ -801,6 +826,98 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
               swatches={TEXT_COLORS}
               onChange={(c) => applyRichOrWholeStyle(tb, { color: c })}
             />
+
+            <ColorControl
+              label="ពណ៌ Highlight ក្រោយអក្សរ"
+              value={tb.highlightColor || 'transparent'}
+              swatches={['transparent', '#fef08a', '#bbf7d0', '#bfdbfe', '#fecaca', '#e9d5ff']}
+              allowTransparent
+              onChange={(c) =>
+                onUpdateTextbox(tb.id, { highlightColor: c === 'transparent' ? undefined : c })
+              }
+            />
+
+            {/* Text Stroke, Text Shadow & Text Direction */}
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <div className="flex justify-between text-[10px] font-bold text-slate-600 mb-0.5">
+                  <span>ស៊ុមអក្សរ (Stroke)</span>
+                  <span>{tb.textStrokeWidthPx ?? 0}px</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={3}
+                  step={0.25}
+                  value={tb.textStrokeWidthPx ?? 0}
+                  onChange={(e) => onUpdateTextbox(tb.id, { textStrokeWidthPx: Number(e.target.value) })}
+                  className="w-full accent-indigo-600"
+                />
+              </div>
+              <label className="flex flex-col gap-0.5">
+                <span className="text-[10px] font-bold text-slate-600">ពណ៌ Stroke អក្សរ</span>
+                <input
+                  type="color"
+                  value={tb.textStrokeColor || '#000000'}
+                  onChange={(e) => onUpdateTextbox(tb.id, { textStrokeColor: e.target.value })}
+                  className="h-6 w-full rounded border border-slate-200 p-0.5 bg-white cursor-pointer"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <span className="text-[10px] font-bold text-slate-600 block mb-1">ស្រមោលអក្សរ</span>
+                <div className="grid grid-cols-3 gap-0.5">
+                  {(
+                    [
+                      { id: 'none', label: 'គ្មាន' },
+                      { id: 'soft', label: 'ស្រាល' },
+                      { id: 'strong', label: 'ច្បាស់' },
+                    ] as const
+                  ).map((ts) => (
+                    <button
+                      key={ts.id}
+                      type="button"
+                      onClick={() => onUpdateTextbox(tb.id, { textShadow: ts.id })}
+                      className={`rounded-md border py-1 text-[9.5px] font-extrabold ${
+                        (tb.textShadow || 'none') === ts.id
+                          ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      {ts.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <span className="text-[10px] font-bold text-slate-600 block mb-1">ទិសដៅអក្សរ</span>
+                <div className="grid grid-cols-4 gap-0.5">
+                  {(
+                    [
+                      { id: 'horizontal', label: '→' },
+                      { id: 'vertical-rl', label: '↓' },
+                      { id: 'rotate-90', label: '90°' },
+                      { id: 'rotate-270', label: '270°' },
+                    ] as Array<{ id: PrintTextboxDirection; label: string }>
+                  ).map((dr) => (
+                    <button
+                      key={dr.id}
+                      type="button"
+                      onClick={() => onUpdateTextbox(tb.id, { textDirection: dr.id })}
+                      className={`rounded-md border py-1 text-[9.5px] font-extrabold ${
+                        (tb.textDirection || 'horizontal') === dr.id
+                          ? 'border-indigo-500 bg-indigo-600 text-white'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      {dr.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
 
             <div className="grid grid-cols-2 gap-2">
               <div>
@@ -841,32 +958,124 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
         {/* SUB-TAB 2: FILL & STROKE */}
         {tbSubTab === 'box' && (
           <div className="space-y-3">
-            {/* Fill */}
+            {/* Fill Mode: None / Solid / Gradient (Opacity applies ONLY to background!) */}
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
-              <ColorControl
-                label="ពណ៌ផ្ទៃ (Fill Color)"
-                value={tb.bgColor}
-                swatches={BG_COLORS}
-                allowTransparent
-                onChange={(c) => onUpdateTextbox(tb.id, { bgColor: c })}
-              />
-              {tb.bgColor !== 'transparent' && (
-                <div>
-                  <div className="flex justify-between text-[10.5px] font-bold text-slate-600 mb-0.5">
-                    <span>ភាពច្បាស់ផ្ទៃ (Fill Opacity)</span>
-                    <span>{tb.fillOpacity ?? 100}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={tb.fillOpacity ?? 100}
-                    onChange={(e) => onUpdateTextbox(tb.id, { fillOpacity: Number(e.target.value) })}
-                    className="w-full accent-indigo-600"
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'none', label: 'គ្មានផ្ទៃ' },
+                    { id: 'solid', label: 'ពណ៌ទោល' },
+                    { id: 'gradient', label: 'Gradient' },
+                  ] as Array<{ id: PrintTextboxFillMode; label: string }>
+                ).map((fm) => {
+                  const curMode = tb.fillMode || (tb.bgColor && tb.bgColor !== 'transparent' ? 'solid' : 'none');
+                  return (
+                    <button
+                      key={fm.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateTextbox(tb.id, {
+                          fillMode: fm.id,
+                          bgColor: fm.id === 'none' ? 'transparent' : tb.bgColor === 'transparent' ? '#dbeafe' : tb.bgColor,
+                        })
+                      }
+                      className={`rounded-lg border py-1 text-[10px] font-extrabold ${
+                        curMode === fm.id
+                          ? 'border-indigo-500 bg-indigo-600 text-white'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      {fm.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(tb.fillMode || (tb.bgColor && tb.bgColor !== 'transparent' ? 'solid' : 'none')) !== 'none' && (
+                <>
+                  <ColorControl
+                    label={tb.fillMode === 'gradient' ? 'ពណ៌ទី ១ (Gradient)' : 'ពណ៌ផ្ទៃ (Fill Color)'}
+                    value={tb.bgColor}
+                    swatches={BG_COLORS}
+                    allowTransparent
+                    onChange={(c) => onUpdateTextbox(tb.id, { bgColor: c, fillMode: c === 'transparent' ? 'none' : tb.fillMode || 'solid' })}
                   />
-                </div>
+                  {tb.fillMode === 'gradient' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block space-y-0.5">
+                        <span className="text-[10px] font-bold text-slate-600">ពណ៌ទី ២</span>
+                        <input
+                          type="color"
+                          value={tb.gradientColor2 || '#c7d2fe'}
+                          onChange={(e) => onUpdateTextbox(tb.id, { gradientColor2: e.target.value })}
+                          className="h-6 w-full rounded border border-slate-200 bg-white p-0.5 cursor-pointer"
+                        />
+                      </label>
+                      <div>
+                        <div className="flex justify-between text-[10px] font-bold text-slate-600 mb-0.5">
+                          <span>មុំ</span>
+                          <span>{tb.gradientAngleDeg ?? 135}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={360}
+                          step={15}
+                          value={tb.gradientAngleDeg ?? 135}
+                          onChange={(e) => onUpdateTextbox(tb.id, { gradientAngleDeg: Number(e.target.value) })}
+                          className="w-full accent-indigo-600"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <div>
+                    <div className="flex justify-between text-[10.5px] font-bold text-slate-600 mb-0.5">
+                      <span>Opacity ផ្ទៃ (អក្សរនៅច្បាស់ 100%)</span>
+                      <span>{tb.fillOpacity ?? 100}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={tb.fillOpacity ?? 100}
+                      onChange={(e) => onUpdateTextbox(tb.id, { fillOpacity: Number(e.target.value) })}
+                      className="w-full accent-indigo-600"
+                    />
+                  </div>
+                </>
               )}
+            </div>
+
+            {/* Shapes */}
+            <div className="space-y-1">
+              <span className="text-[10.5px] font-bold text-slate-600">ទម្រង់រាង (Shape)</span>
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    { id: 'rect', label: 'កែង' },
+                    { id: 'rounded', label: 'មូលជ្រុង' },
+                    { id: 'pill', label: 'ថ្នាំ' },
+                    { id: 'circle', label: 'រង្វង់' },
+                    { id: 'diamond', label: 'ពេជ្រ' },
+                    { id: 'arrow', label: 'ព្រួញ' },
+                    { id: 'speech', label: 'ពពុះ' },
+                  ] as Array<{ id: PrintTextboxShape; label: string }>
+                ).map((sh) => (
+                  <button
+                    key={sh.id}
+                    type="button"
+                    onClick={() => onUpdateTextbox(tb.id, { shape: sh.id })}
+                    className={`rounded-lg border py-1 text-[10px] font-extrabold ${
+                      (tb.shape || 'rect') === sh.id
+                        ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
+                        : 'border-slate-200 bg-white text-slate-600'
+                    }`}
+                  >
+                    {sh.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Stroke */}
@@ -892,7 +1101,7 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
                   <input
                     type="range"
                     min={0}
-                    max={8}
+                    max={10}
                     step={0.5}
                     value={tb.borderWidthPx}
                     onChange={(e) => onUpdateTextbox(tb.id, { borderWidthPx: Number(e.target.value) })}
@@ -942,8 +1151,8 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
               </div>
             </div>
 
-            {/* Radius, Padding & Shadow */}
-            <div className="grid grid-cols-2 gap-2">
+            {/* Radius, 4-side Padding & Auto-Fit Height */}
+            <div className="space-y-2">
               <div>
                 <div className="flex justify-between text-[10.5px] font-bold text-slate-600 mb-0.5">
                   <span>កោងជ្រុង (Radius)</span>
@@ -952,28 +1161,72 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
                 <input
                   type="range"
                   min={0}
-                  max={32}
+                  max={60}
                   step={1}
                   value={tb.borderRadiusPx}
                   onChange={(e) => onUpdateTextbox(tb.id, { borderRadiusPx: Number(e.target.value) })}
                   className="w-full accent-indigo-600"
                 />
               </div>
-              <div>
-                <div className="flex justify-between text-[10.5px] font-bold text-slate-600 mb-0.5">
-                  <span>គម្លាតក្នុង (Pad)</span>
-                  <span>{tb.paddingPx}px</span>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-bold text-slate-600">គម្លាតក្នុង (Padding T/R/B/L px)</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateTextbox(tb.id, {
+                        paddingTopPx: undefined,
+                        paddingRightPx: undefined,
+                        paddingBottomPx: undefined,
+                        paddingLeftPx: undefined,
+                      })
+                    }
+                    className="text-[9.5px] font-bold text-indigo-700 hover:underline"
+                  >
+                    ស្មើគ្នា
+                  </button>
                 </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={24}
-                  step={1}
-                  value={tb.paddingPx}
-                  onChange={(e) => onUpdateTextbox(tb.id, { paddingPx: Number(e.target.value) })}
-                  className="w-full accent-indigo-600"
-                />
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      { k: 'paddingTopPx', label: 'លើ' },
+                      { k: 'paddingRightPx', label: 'ស្ដាំ' },
+                      { k: 'paddingBottomPx', label: 'ក្រោម' },
+                      { k: 'paddingLeftPx', label: 'ឆ្វេង' },
+                    ] as const
+                  ).map(({ k, label }) => (
+                    <label key={k} className="block rounded-lg border border-slate-200 bg-white px-1 py-0.5 text-center">
+                      <span className="block text-[8.5px] font-bold text-slate-400">{label}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={40}
+                        value={tb[k] ?? tb.paddingPx ?? 4}
+                        onChange={(e) => onUpdateTextbox(tb.id, { [k]: Math.max(0, Math.min(40, Number(e.target.value) || 0)) })}
+                        className="w-full text-center text-[10.5px] font-extrabold focus:outline-none"
+                      />
+                    </label>
+                  ))}
+                </div>
               </div>
+
+              <label className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 cursor-pointer">
+                <span className="text-[10.5px] font-bold text-slate-700">
+                  Auto-Fit Height (ពន្លាតតាមអក្សរ)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(tb.autoFitHeight ?? !tb.heightPct)}
+                  onChange={(e) =>
+                    onUpdateTextbox(tb.id, {
+                      autoFitHeight: e.target.checked,
+                      ...(e.target.checked ? { heightPct: undefined } : {}),
+                    })
+                  }
+                  className="h-4 w-4 accent-indigo-600 rounded"
+                />
+              </label>
             </div>
 
             <div>
@@ -1231,25 +1484,112 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
                   </button>
                 </div>
 
-                <div className="flex items-center gap-1">
-                  <Layers className="h-3 w-3 text-slate-500" />
+                <div className="flex items-center gap-0.5">
+                  <Layers className="h-3 w-3 text-slate-500 mr-0.5" />
                   <button
                     type="button"
                     onClick={() => onReorderTextbox(tb.id, 'back')}
-                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold hover:bg-slate-100"
+                    title="Send to Back"
+                    className="rounded border border-slate-200 bg-white px-1.5 py-1 text-[9.5px] font-bold hover:bg-slate-100"
                   >
-                    ក្រោយ
+                    ↓↓
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onReorderTextbox(tb.id, 'backward')}
+                    title="Send Backward"
+                    className="rounded border border-slate-200 bg-white px-1.5 py-1 text-[9.5px] font-bold hover:bg-slate-100"
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onReorderTextbox(tb.id, 'forward')}
+                    title="Bring Forward"
+                    className="rounded border border-slate-200 bg-white px-1.5 py-1 text-[9.5px] font-bold hover:bg-slate-100"
+                  >
+                    ↑
                   </button>
                   <button
                     type="button"
                     onClick={() => onReorderTextbox(tb.id, 'front')}
-                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold hover:bg-slate-100"
+                    title="Bring to Front"
+                    className="rounded border border-slate-200 bg-white px-1.5 py-1 text-[9.5px] font-bold hover:bg-slate-100"
                   >
-                    មុខ
+                    ↑↑
                   </button>
                 </div>
               </div>
+
+              {/* Wrap Relative to Document: In Front of Text / Behind Text */}
+              <div className="grid grid-cols-2 gap-1 pt-1 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => onUpdateTextbox(tb.id, { wrapLayer: 'front' })}
+                  className={`rounded-lg border py-1 text-[10px] font-extrabold ${
+                    (tb.wrapLayer || 'front') === 'front'
+                      ? 'border-indigo-500 bg-indigo-600 text-white'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  មុខអត្ថបទ (Front)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateTextbox(tb.id, { wrapLayer: 'behind' })}
+                  className={`rounded-lg border py-1 text-[10px] font-extrabold ${
+                    tb.wrapLayer === 'behind'
+                      ? 'border-indigo-500 bg-indigo-600 text-white'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  ក្រោយអត្ថបទ (Behind)
+                </button>
+              </div>
             </div>
+
+            {/* Multi-Select Align, Distribute & Grouping (Shift+Click 2+ TextBoxes!) */}
+            {selectedTextboxIds.length >= 2 && onAlignSelectedTextboxes && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-extrabold text-blue-950">
+                    ជ្រើស {selectedTextboxIds.length} TextBox (Multi-Select)
+                  </span>
+                  {onToggleGroupTextboxes && (
+                    <button
+                      type="button"
+                      onClick={onToggleGroupTextboxes}
+                      className="rounded-lg bg-blue-600 px-2 py-0.5 text-[9.5px] font-extrabold text-white"
+                    >
+                      {tb.groupId ? 'Ungroup' : 'Group'}
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      { id: 'left', label: 'ឆ្វេង' },
+                      { id: 'center', label: 'កណ្ដាល' },
+                      { id: 'right', label: 'ស្ដាំ' },
+                      { id: 'dist_h', label: 'ចន្លោះ X' },
+                      { id: 'top', label: 'លើ' },
+                      { id: 'middle', label: 'កណ្ដាល Y' },
+                      { id: 'bottom', label: 'ក្រោម' },
+                      { id: 'dist_v', label: 'ចន្លោះ Y' },
+                    ] as const
+                  ).map((al) => (
+                    <button
+                      key={al.id}
+                      type="button"
+                      onClick={() => onAlignSelectedTextboxes(al.id)}
+                      className="rounded-lg border border-blue-200 bg-white py-1 text-[9.5px] font-bold text-blue-900 hover:bg-blue-100"
+                    >
+                      {al.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Print Visibility Guide Flag */}
             <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2 cursor-pointer">

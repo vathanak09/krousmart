@@ -7,7 +7,9 @@ import {
   Lock,
   Move,
   Pencil,
+  RotateCw,
   Scissors,
+  Strikethrough,
   Trash2,
   Underline,
   Unlock,
@@ -37,18 +39,25 @@ export interface RichSelectionHandle {
 interface PrintCanvasOverlayProps {
   textboxes: PrintTextboxObject[];
   selectedId: string | null;
+  selectedIds?: string[];
+  /** Incrementing trigger from parent (e.g. pressing Enter in Object Mode) enters Text Editing Mode on selectedId */
+  enterEditSignal?: number;
+  /** Optional filter to split rendering behind vs in front of main document content */
+  layerFilter?: 'behind' | 'front';
   paperRef: React.RefObject<HTMLDivElement | null>;
   bw: boolean;
   hideChrome?: boolean;
   liveMap: Record<string, string>;
   showRawTokens?: boolean;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, opts?: { shiftKey?: boolean }) => void;
   onUpdate: (id: string, patch: Partial<PrintTextboxObject>, commitHistory?: boolean) => void;
+  onBatchUpdate?: (updates: Array<{ id: string; patch: Partial<PrintTextboxObject> }>, commitHistory?: boolean) => void;
   onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
   onToggleLock: (id: string) => void;
   onQuickSplit?: (id: string) => void;
   onRichSelectionChange?: (handle: RichSelectionHandle | null) => void;
+  onEditingChange?: (editingId: string | null) => void;
   onCommitDrag: () => void;
 }
 
@@ -90,6 +99,50 @@ function getShadowCss(shadow: PrintTextboxObject['shadow'], bw: boolean): string
   return '0 8px 20px rgba(15, 23, 42, 0.30)';
 }
 
+function getTextShadowCss(shadow: PrintTextboxObject['textShadow'], bw: boolean): string | undefined {
+  if (bw || !shadow || shadow === 'none') return undefined;
+  if (shadow === 'soft') return '0 1px 2px rgba(15, 23, 42, 0.32)';
+  return '0 2px 5px rgba(15, 23, 42, 0.55)';
+}
+
+function getShapeClipPath(shape?: PrintTextboxObject['shape']): string | undefined {
+  switch (shape) {
+    case 'diamond':
+      return 'polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)';
+    case 'arrow':
+      return 'polygon(0% 18%, 70% 18%, 70% 0%, 100% 50%, 70% 100%, 70% 82%, 0% 82%)';
+    case 'speech':
+      return 'polygon(0% 0%, 100% 0%, 100% 78%, 62% 78%, 48% 100%, 42% 78%, 0% 78%)';
+    default:
+      return undefined;
+  }
+}
+
+function getShapeRadius(tb: PrintTextboxObject): string {
+  switch (tb.shape) {
+    case 'pill':
+      return '9999px';
+    case 'circle':
+      return '50%';
+    case 'rounded':
+      return `${Math.max(10, tb.borderRadiusPx || 12)}px`;
+    default:
+      return `${tb.borderRadiusPx || 0}px`;
+  }
+}
+
+function resolveBackgroundCss(tb: PrintTextboxObject, bw: boolean): string {
+  const mode = tb.fillMode || (tb.bgColor && tb.bgColor !== 'transparent' ? 'solid' : 'none');
+  if (mode === 'none') return 'transparent';
+  if (mode === 'gradient') {
+    const c1 = bw ? '#e2e8f0' : tb.bgColor === 'transparent' ? '#dbeafe' : tb.bgColor;
+    const c2 = bw ? '#cbd5e1' : tb.gradientColor2 || '#c7d2fe';
+    const angle = typeof tb.gradientAngleDeg === 'number' ? tb.gradientAngleDeg : 135;
+    return `linear-gradient(${angle}deg, ${c1}, ${c2})`;
+  }
+  return bw ? (tb.bgColor === 'transparent' ? 'transparent' : '#f1f5f9') : tb.bgColor;
+}
+
 type ResizeDir = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
 
 const HANDLE_DEFS: Array<{ dir: ResizeDir; className: string; cursor: string; title: string }> = [
@@ -97,15 +150,18 @@ const HANDLE_DEFS: Array<{ dir: ResizeDir; className: string; cursor: string; ti
   { dir: 's', className: '-bottom-1.5 left-1/2 -translate-x-1/2 h-2.5 w-6 rounded-full', cursor: 'ns-resize', title: 'ទាញកែកម្ពស់ខាងក្រោម' },
   { dir: 'w', className: 'top-1/2 -left-1.5 -translate-y-1/2 h-6 w-2.5 rounded-full', cursor: 'ew-resize', title: 'ទាញកែទទឹងខាងឆ្វេង' },
   { dir: 'e', className: 'top-1/2 -right-1.5 -translate-y-1/2 h-6 w-2.5 rounded-full', cursor: 'ew-resize', title: 'ទាញកែទទឹងខាងស្ដាំ' },
-  { dir: 'nw', className: '-top-2 -left-2 h-3.5 w-3.5 rounded-full', cursor: 'nwse-resize', title: 'ទាញជ្រុងលើ-ឆ្វេង' },
-  { dir: 'ne', className: '-top-2 -right-2 h-3.5 w-3.5 rounded-full', cursor: 'nesw-resize', title: 'ទាញជ្រុងលើ-ស្ដាំ' },
-  { dir: 'sw', className: '-bottom-2 -left-2 h-3.5 w-3.5 rounded-full', cursor: 'nesw-resize', title: 'ទាញជ្រុងក្រោម-ឆ្វេង' },
-  { dir: 'se', className: '-bottom-2 -right-2 h-3.5 w-3.5 rounded-full', cursor: 'nwse-resize', title: 'ទាញជ្រុងក្រោម-ស្ដាំ' },
+  { dir: 'nw', className: '-top-2 -left-2 h-3.5 w-3.5 rounded-full', cursor: 'nwse-resize', title: 'ទាញជ្រុងលើ-ឆ្វេង (Shift = រក្សាសមាមាត្រ)' },
+  { dir: 'ne', className: '-top-2 -right-2 h-3.5 w-3.5 rounded-full', cursor: 'nesw-resize', title: 'ទាញជ្រុងលើ-ស្ដាំ (Shift = រក្សាសមាមាត្រ)' },
+  { dir: 'sw', className: '-bottom-2 -left-2 h-3.5 w-3.5 rounded-full', cursor: 'nesw-resize', title: 'ទាញជ្រុងក្រោម-ឆ្វេង (Shift = រក្សាសមាមាត្រ)' },
+  { dir: 'se', className: '-bottom-2 -right-2 h-3.5 w-3.5 rounded-full', cursor: 'nwse-resize', title: 'ទាញជ្រុងក្រោម-ស្ដាំ (Shift = រក្សាសមាមាត្រ)' },
 ];
 
 export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
   textboxes,
   selectedId,
+  selectedIds = [],
+  enterEditSignal = 0,
+  layerFilter,
   paperRef,
   bw,
   hideChrome = false,
@@ -113,16 +169,19 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
   showRawTokens = false,
   onSelect,
   onUpdate,
+  onBatchUpdate,
   onDuplicate,
   onDelete,
   onToggleLock,
   onQuickSplit,
   onRichSelectionChange,
+  onEditingChange,
   onCommitDrag,
 }) => {
   const [snapX, setSnapX] = useState<number | null>(null);
   const [snapY, setSnapY] = useState<number | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragModeLabel, setDragModeLabel] = useState<'move' | 'resize' | 'rotate' | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [localHasSelection, setLocalHasSelection] = useState(false);
 
@@ -130,17 +189,42 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
   const savedRangeRef = useRef<Range | null>(null);
   const lastHtmlRef = useRef<string>('');
   const editingTbRef = useRef<PrintTextboxObject | null>(null);
+  const prevEditSignalRef = useRef(enterEditSignal);
 
   const activeEditingBox = editingId ? textboxes.find((x) => x.id === editingId) || null : null;
   editingTbRef.current = activeEditingBox;
 
-  const finishEditing = useCallback(() => {
-    setEditingId(null);
+  const selectedSet = new Set(selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : []);
+
+  const setEditing = useCallback(
+    (id: string | null) => {
+      setEditingId(id);
+      onEditingChange?.(id);
+    },
+    [onEditingChange]
+  );
+
+  // Allow pressing Enter in Object Mode to enter Text Editing Mode
+  useEffect(() => {
+    if (enterEditSignal !== prevEditSignalRef.current) {
+      prevEditSignalRef.current = enterEditSignal;
+      if (selectedId && !hideChrome) {
+        const tb = textboxes.find((x) => x.id === selectedId);
+        if (tb && !tb.locked && (!layerFilter || (tb.wrapLayer || 'front') === layerFilter)) {
+          setEditing(tb.id);
+        }
+      }
+    }
+  }, [enterEditSignal, selectedId, hideChrome, textboxes, layerFilter, setEditing]);
+
+  // Esc while in Editing Mode exits back to Object Mode (NOT Idle!)
+  const exitToObjectMode = useCallback(() => {
+    setEditing(null);
     savedRangeRef.current = null;
     setLocalHasSelection(false);
     onRichSelectionChange?.(null);
     onCommitDrag();
-  }, [onCommitDrag, onRichSelectionChange]);
+  }, [onCommitDrag, onRichSelectionChange, setEditing]);
 
   const applySelectionStyle = useCallback(
     (patch: RichTextStylePatch): boolean => {
@@ -169,14 +253,14 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
   // Clear edit mode if selected TextBox changed externally
   useEffect(() => {
     if (editingId && selectedId !== editingId) {
-      setEditingId(null);
+      setEditing(null);
       savedRangeRef.current = null;
       setLocalHasSelection(false);
       onRichSelectionChange?.(null);
     }
-  }, [selectedId, editingId, onRichSelectionChange]);
+  }, [selectedId, editingId, onRichSelectionChange, setEditing]);
 
-  // Initialize contentEditable HTML once on entering edit mode (and sync external Undo/Redo or inspector edits)
+  // Initialize / sync contentEditable HTML without jumping caret
   useEffect(() => {
     if (!editingId || !editDivRef.current || !activeEditingBox) return;
     const targetHtml = sanitizePrintRichHtml(
@@ -188,7 +272,6 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
     }
   }, [editingId, activeEditingBox?.richHtml, activeEditingBox?.text]);
 
-  // Focus editor once when opening edit mode
   useEffect(() => {
     if (!editingId) return;
     lastHtmlRef.current = '';
@@ -204,7 +287,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
     }
   }, [editingId]);
 
-  // Track highlighted text selection inside the inline canvas editor so sidebar Font/Color/B-I-U can apply directly!
+  // Track highlighted text selection inside inline editor so sidebar Font/Color/B-I-U-S apply directly!
   useEffect(() => {
     if (!editingId) return;
     const handleSelChange = () => {
@@ -225,7 +308,6 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
           clearSelection,
         });
       } else {
-        // Don't wipe savedRange when user clicks into the inspector panel or font picker modal
         const activeEl = document.activeElement as HTMLElement | null;
         if (activeEl?.closest('[data-ks-keep-edit="1"]') || activeEl?.closest('.ks-editor-chrome')) {
           return;
@@ -239,7 +321,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
     return () => document.removeEventListener('selectionchange', handleSelChange);
   }, [editingId, applySelectionStyle, clearSelection, onRichSelectionChange]);
 
-  // Exit edit mode ONLY when clicking outside the textbox, floating toolbar, inspector sidebar, mobile sheet, and font picker modal
+  // Clicking outside exits Text Editing Mode cleanly back to Object Mode
   useEffect(() => {
     if (!editingId) return;
     const handleOutside = (e: PointerEvent) => {
@@ -252,15 +334,15 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
       ) {
         return;
       }
-      finishEditing();
+      exitToObjectMode();
     };
     document.addEventListener('pointerdown', handleOutside, true);
     return () => document.removeEventListener('pointerdown', handleOutside, true);
-  }, [editingId, finishEditing]);
+  }, [editingId, exitToObjectMode]);
 
   const dragRef = useRef<{
     id: string;
-    mode: 'move' | 'resize';
+    mode: 'move' | 'resize' | 'rotate';
     dir?: ResizeDir;
     startClientX: number;
     startClientY: number;
@@ -268,27 +350,30 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
     origY: number;
     origW: number;
     origH: number;
+    origRot: number;
+    centerX: number;
+    centerY: number;
     paperW: number;
     paperH: number;
     boxW: number;
     boxH: number;
+    multiOrigins: Array<{ id: string; xPct: number; yPct: number }>;
     moved: boolean;
   } | null>(null);
 
   const visibleBoxes = (textboxes || []).filter((tb) => {
     if (tb.hidden) return false;
     if (hideChrome && tb.autoHideInPrint) return false;
+    if (layerFilter && (tb.wrapLayer || 'front') !== layerFilter) return false;
     return true;
   });
 
   if (visibleBoxes.length === 0) return null;
 
   const applyQuickFormat = (tb: PrintTextboxObject, patch: RichTextStylePatch) => {
-    // 1. If text is highlighted inside inline editor, apply strictly to the selection!
     if (editingId === tb.id && localHasSelection && applySelectionStyle(patch)) {
       return;
     }
-    // 2. Otherwise apply to the whole box while stripping ONLY that single property from inner rich spans
     const stripProps: Array<
       'color' | 'font-family' | 'font-size' | 'font-weight' | 'font-style' | 'text-decoration' | 'background-color'
     > = [];
@@ -307,6 +392,10 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
     }
     if (typeof patch.underline === 'boolean') {
       boxPatch.underline = patch.underline;
+      stripProps.push('text-decoration');
+    }
+    if (typeof patch.strikethrough === 'boolean') {
+      boxPatch.strikethrough = patch.strikethrough;
       stripProps.push('text-decoration');
     }
     if (typeof patch.fontSizePt === 'number') {
@@ -331,15 +420,16 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
   const startPointer = (
     e: React.PointerEvent,
     tb: PrintTextboxObject,
-    mode: 'move' | 'resize',
+    mode: 'move' | 'resize' | 'rotate',
     dir?: ResizeDir
   ) => {
-    if (hideChrome || editingId === tb.id) return;
-    if (tb.locked) {
-      e.stopPropagation();
-      onSelect(tb.id);
+    if (hideChrome) return;
+    // Inside Text Editing Mode, disable drag-to-move on the text body (outer handles/move button still work!)
+    if (mode === 'move' && editingId === tb.id && !(e.currentTarget as HTMLElement).hasAttribute('data-ks-move-btn')) {
       return;
     }
+    if (tb.locked) return;
+
     e.stopPropagation();
     e.preventDefault();
     const paperEl = paperRef.current;
@@ -351,8 +441,22 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
     const pH = Math.max(pRect.height, 1);
     const measuredHPct = bRect ? (bRect.height / pH) * 100 : 8;
 
-    onSelect(tb.id);
+    // Multi-select drag moves ALL selected boxes (or same groupId!) together
+    let moveGroupIds = selectedSet.has(tb.id) ? Array.from(selectedSet) : [tb.id];
+    if (tb.groupId) {
+      const grouped = textboxes.filter((x) => x.groupId === tb.groupId && !x.locked).map((x) => x.id);
+      moveGroupIds = Array.from(new Set([...moveGroupIds, ...grouped]));
+    }
+    const multiOrigins = textboxes
+      .filter((x) => moveGroupIds.includes(x.id) && !x.locked)
+      .map((x) => ({ id: x.id, xPct: x.xPct, yPct: x.yPct }));
+
+    if (!e.shiftKey || !selectedSet.has(tb.id)) {
+      onSelect(tb.id, { shiftKey: e.shiftKey });
+    }
+
     setDraggingId(tb.id);
+    setDragModeLabel(mode);
     dragRef.current = {
       id: tb.id,
       mode,
@@ -363,10 +467,14 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
       origY: tb.yPct,
       origW: tb.widthPct,
       origH: typeof tb.heightPct === 'number' && tb.heightPct > 0 ? tb.heightPct : measuredHPct,
+      origRot: tb.rotationDeg || 0,
+      centerX: bRect ? bRect.left + bRect.width / 2 : e.clientX,
+      centerY: bRect ? bRect.top + bRect.height / 2 : e.clientY,
       paperW: pW,
       paperH: pH,
       boxW: bRect?.width || 100,
       boxH: bRect?.height || 40,
+      multiOrigins,
       moved: false,
     };
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
@@ -376,79 +484,148 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
     const d = dragRef.current;
     if (!d) return;
     e.stopPropagation();
-    const dxPct = ((e.clientX - d.startClientX) / d.paperW) * 100;
-    const dyPct = ((e.clientY - d.startClientY) / d.paperH) * 100;
+
+    if (d.mode === 'rotate') {
+      d.moved = true;
+      // Exact rotation formula: θ = atan2(mouseY - cy, mouseX - cx) * (180/π) + 90°
+      let angle = Math.atan2(e.clientY - d.centerY, e.clientX - d.centerX) * (180 / Math.PI) + 90;
+      if (e.shiftKey) {
+        angle = Math.round(angle / 15) * 15;
+      }
+      // Normalize to -180..180
+      while (angle > 180) angle -= 360;
+      while (angle < -180) angle += 360;
+      onUpdate(d.id, { rotationDeg: Math.round(angle) }, false);
+      return;
+    }
+
+    let dxPct = ((e.clientX - d.startClientX) / d.paperW) * 100;
+    let dyPct = ((e.clientY - d.startClientY) / d.paperH) * 100;
     if (Math.abs(dxPct) > 0.1 || Math.abs(dyPct) > 0.1) d.moved = true;
 
     if (d.mode === 'move') {
+      // Shift key = Axis Lock (strictly horizontal or vertical!)
+      if (e.shiftKey) {
+        if (Math.abs(dxPct) >= Math.abs(dyPct)) dyPct = 0;
+        else dxPct = 0;
+      }
+
       let nextX = Math.max(0, Math.min(96, d.origX + dxPct));
       let nextY = Math.max(0, Math.min(96, d.origY + dyPct));
 
-      const boxCenterXPct = nextX + d.origW / 2;
-      const boxRightPct = nextX + d.origW;
-      const boxHalfHPct = (d.boxH / d.paperH) * 50;
-      const boxCenterYPct = nextY + boxHalfHPct;
+      // Smart snapping to page center/margins + OTHER visible TextBoxes' edges/centers (~5px threshold)
+      const snapTolX = Math.max(0.7, (5 / d.paperW) * 100);
+      const snapTolY = Math.max(0.6, (5 / d.paperH) * 100);
+      const boxHPct = (d.boxH / d.paperH) * 100;
 
-      if (Math.abs(boxCenterXPct - 50) <= 1.4) {
-        nextX = Math.max(0, 50 - d.origW / 2);
-        setSnapX(50);
-      } else if (Math.abs(nextX - 4) <= 1.1) {
-        nextX = 4;
-        setSnapX(4);
-      } else if (Math.abs(boxRightPct - 96) <= 1.1) {
-        nextX = Math.max(0, 96 - d.origW);
-        setSnapX(96);
-      } else {
-        setSnapX(null);
+      const xTargets: number[] = [4, 50, 96];
+      const yTargets: number[] = [4, 50, 96];
+      textboxes.forEach((other) => {
+        if (other.id === d.id || other.hidden) return;
+        xTargets.push(other.xPct, other.xPct + other.widthPct / 2, other.xPct + other.widthPct);
+        yTargets.push(other.yPct);
+      });
+
+      let snappedXLine: number | null = null;
+      const myLeft = nextX;
+      const myCenterX = nextX + d.origW / 2;
+      const myRight = nextX + d.origW;
+      for (const tx of xTargets) {
+        if (Math.abs(myCenterX - tx) <= snapTolX) {
+          nextX = Math.max(0, tx - d.origW / 2);
+          snappedXLine = tx;
+          break;
+        }
+        if (Math.abs(myLeft - tx) <= snapTolX) {
+          nextX = Math.max(0, tx);
+          snappedXLine = tx;
+          break;
+        }
+        if (Math.abs(myRight - tx) <= snapTolX) {
+          nextX = Math.max(0, tx - d.origW);
+          snappedXLine = tx;
+          break;
+        }
       }
+      setSnapX(snappedXLine);
 
-      if (Math.abs(boxCenterYPct - 50) <= 1.4) {
-        nextY = Math.max(0, 50 - boxHalfHPct);
-        setSnapY(50);
-      } else {
-        setSnapY(null);
+      let snappedYLine: number | null = null;
+      const myTop = nextY;
+      const myCenterY = nextY + boxHPct / 2;
+      for (const ty of yTargets) {
+        if (Math.abs(myCenterY - ty) <= snapTolY) {
+          nextY = Math.max(0, ty - boxHPct / 2);
+          snappedYLine = ty;
+          break;
+        }
+        if (Math.abs(myTop - ty) <= snapTolY) {
+          nextY = Math.max(0, ty);
+          snappedYLine = ty;
+          break;
+        }
       }
+      setSnapY(snappedYLine);
 
-      onUpdate(
-        d.id,
-        {
-          xPct: Number(nextX.toFixed(2)),
-          yPct: Number(nextY.toFixed(2)),
-        },
-        false
-      );
+      const finalDx = nextX - d.origX;
+      const finalDy = nextY - d.origY;
+
+      if (d.multiOrigins.length > 1 && onBatchUpdate) {
+        onBatchUpdate(
+          d.multiOrigins.map((m) => ({
+            id: m.id,
+            patch: {
+              xPct: Number(Math.max(0, Math.min(96, m.xPct + finalDx)).toFixed(2)),
+              yPct: Number(Math.max(0, Math.min(96, m.yPct + finalDy)).toFixed(2)),
+            },
+          })),
+          false
+        );
+      } else {
+        onUpdate(
+          d.id,
+          {
+            xPct: Number(nextX.toFixed(2)),
+            yPct: Number(nextY.toFixed(2)),
+          },
+          false
+        );
+      }
     } else {
-      // 8-direction box resize — changes ONLY box geometry (xPct/yPct/widthPct/heightPct), NEVER fontSizePt!
+      // 8-direction box resize — NEVER changes fontSizePt! Minimum 24px bounds + Shift aspect-ratio lock on corners!
       const dir = d.dir || 'e';
-      let nextX = d.origX;
-      let nextY = d.origY;
-      let nextW = d.origW;
-      let nextH = d.origH;
-      const minW = 5;
-      const minH = 2.2;
-      const patch: Partial<PrintTextboxObject> = {};
+      const minW = Math.max(3.5, (24 / d.paperW) * 100);
+      const minH = Math.max(2.2, (24 / d.paperH) * 100);
+      const isCorner = dir.length === 2;
+      let effDx = dxPct;
+      let effDy = dyPct;
 
+      if (isCorner && e.shiftKey && d.origH > 0) {
+        const ratio = (d.origW * d.paperW) / Math.max(1, d.origH * d.paperH);
+        const signedW = dir.includes('e') ? effDx : -effDx;
+        const nextWPx = Math.max(24, (d.origW + signedW) * (d.paperW / 100));
+        const targetHPx = nextWPx / Math.max(0.1, ratio);
+        const targetHPct = (targetHPx / d.paperH) * 100;
+        effDy = dir.includes('s') ? targetHPct - d.origH : d.origH - targetHPct;
+      }
+
+      const patch: Partial<PrintTextboxObject> = {};
       if (dir.includes('e')) {
-        nextW = Math.max(minW, Math.min(99 - d.origX, d.origW + dxPct));
-        patch.widthPct = Number(nextW.toFixed(2));
+        patch.widthPct = Number(Math.max(minW, Math.min(99 - d.origX, d.origW + effDx)).toFixed(2));
       }
       if (dir.includes('w')) {
-        const clampedDx = Math.max(-d.origX, Math.min(d.origW - minW, dxPct));
-        nextX = d.origX + clampedDx;
-        nextW = d.origW - clampedDx;
-        patch.xPct = Number(nextX.toFixed(2));
-        patch.widthPct = Number(nextW.toFixed(2));
+        const clampedDx = Math.max(-d.origX, Math.min(d.origW - minW, effDx));
+        patch.xPct = Number((d.origX + clampedDx).toFixed(2));
+        patch.widthPct = Number((d.origW - clampedDx).toFixed(2));
       }
       if (dir.includes('s')) {
-        nextH = Math.max(minH, Math.min(99 - d.origY, d.origH + dyPct));
-        patch.heightPct = Number(nextH.toFixed(2));
+        patch.heightPct = Number(Math.max(minH, Math.min(99 - d.origY, d.origH + effDy)).toFixed(2));
+        patch.autoFitHeight = false;
       }
       if (dir.includes('n')) {
-        const clampedDy = Math.max(-d.origY, Math.min(d.origH - minH, dyPct));
-        nextY = d.origY + clampedDy;
-        nextH = d.origH - clampedDy;
-        patch.yPct = Number(nextY.toFixed(2));
-        patch.heightPct = Number(nextH.toFixed(2));
+        const clampedDy = Math.max(-d.origY, Math.min(d.origH - minH, effDy));
+        patch.yPct = Number((d.origY + clampedDy).toFixed(2));
+        patch.heightPct = Number((d.origH - clampedDy).toFixed(2));
+        patch.autoFitHeight = false;
       }
 
       onUpdate(d.id, patch, false);
@@ -463,6 +640,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
     const hadMove = d.moved;
     dragRef.current = null;
     setDraggingId(null);
+    setDragModeLabel(null);
     setSnapX(null);
     setSnapY(null);
     if (hadMove) onCommitDrag();
@@ -485,12 +663,15 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
       )}
 
       {visibleBoxes.map((tb) => {
-        const isSelected = !hideChrome && selectedId === tb.id;
+        const isPrimarySelected = !hideChrome && selectedId === tb.id;
+        const isInSelection = !hideChrome && selectedSet.has(tb.id);
         const isEditing = !hideChrome && editingId === tb.id;
-        const fillResolved = colorWithOpacity(
-          bw ? (tb.bgColor === 'transparent' ? 'transparent' : '#f1f5f9') : tb.bgColor,
-          tb.fillOpacity ?? 100
-        );
+        const useExplicitHeight = !tb.autoFitHeight && typeof tb.heightPct === 'number' && tb.heightPct > 0;
+        const shapeClip = getShapeClipPath(tb.shape);
+        const shapeRadius = getShapeRadius(tb);
+
+        const bgCss = resolveBackgroundCss(tb, bw);
+        const bgOpacity = Math.max(0, Math.min(1, (tb.fillOpacity ?? 100) / 100));
         const strokeResolved = colorWithOpacity(
           bw ? '#000000' : tb.borderColor || '#000000',
           tb.strokeOpacity ?? 100
@@ -499,42 +680,59 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
           bw ? '#000000' : tb.color || '#0f172a',
           tb.textOpacity ?? 100
         );
+
+        const padT = tb.paddingTopPx ?? tb.paddingPx ?? 4;
+        const padR = tb.paddingRightPx ?? tb.paddingPx ?? 4;
+        const padB = tb.paddingBottomPx ?? tb.paddingPx ?? 4;
+        const padL = tb.paddingLeftPx ?? tb.paddingPx ?? 4;
+
+        const decoParts: string[] = [];
+        if (tb.underline) decoParts.push('underline');
+        if (tb.strikethrough) decoParts.push('line-through');
+
+        const isVerticalRl = tb.textDirection === 'vertical-rl';
+        const innerRotateDeg =
+          tb.textDirection === 'rotate-90' ? 90 : tb.textDirection === 'rotate-270' ? -90 : 0;
+
         const hasMultipleParts =
           /\r?\n/.test(tb.text || '') || (tb.text || '').trim().split(/\s+/).length >= 2;
 
-        const baseSurfaceStyle: React.CSSProperties = {
+        const textSurfaceStyle: React.CSSProperties = {
+          position: 'relative',
+          zIndex: 1,
           fontFamily: `"${(tb.fontFamily || 'Kantumruy Pro').replace(/"/g, '')}", sans-serif`,
           fontSize: `${tb.fontSizePt}pt`,
           color: textResolved,
-          backgroundColor: isEditing && fillResolved === 'transparent' ? '#ffffff' : fillResolved,
-          border: isEditing
-            ? '1.5px solid #2563eb'
-            : tb.borderWidthPx > 0
-            ? `${tb.borderWidthPx}px ${tb.strokeStyle || 'solid'} ${strokeResolved}`
-            : 'none',
-          borderRadius: `${tb.borderRadiusPx || 0}px`,
-          boxShadow: isEditing ? '0 0 0 3px rgba(37, 99, 235, 0.14)' : getShadowCss(tb.shadow, bw),
+          backgroundColor: tb.highlightColor && !bw ? tb.highlightColor : undefined,
+          WebkitTextStroke:
+            tb.textStrokeWidthPx && tb.textStrokeWidthPx > 0
+              ? `${tb.textStrokeWidthPx}px ${bw ? '#000000' : tb.textStrokeColor || '#000000'}`
+              : undefined,
+          textShadow: getTextShadowCss(tb.textShadow, bw),
           fontWeight: tb.bold ? 700 : 400,
           fontStyle: tb.italic ? 'italic' : 'normal',
-          textDecoration: tb.underline ? 'underline' : 'none',
+          textDecoration: decoParts.length > 0 ? decoParts.join(' ') : 'none',
           textAlign: tb.align,
-          padding: `${tb.paddingPx}px`,
+          padding: `${padT}px ${padR}px ${padB}px ${padL}px`,
           lineHeight: tb.lineHeight ?? 1.45,
           letterSpacing: tb.letterSpacingPx ? `${tb.letterSpacingPx}px` : undefined,
+          writingMode: isVerticalRl ? 'vertical-rl' : undefined,
+          transform: innerRotateDeg ? `rotate(${innerRotateDeg}deg)` : undefined,
           whiteSpace: tb.richHtml ? 'normal' : 'pre-wrap',
           wordBreak: 'break-word',
-          height: typeof tb.heightPct === 'number' && tb.heightPct > 0 ? '100%' : undefined,
-          display: !isEditing && typeof tb.heightPct === 'number' && tb.heightPct > 0 ? 'flex' : undefined,
-          flexDirection: !isEditing && typeof tb.heightPct === 'number' && tb.heightPct > 0 ? 'column' : undefined,
+          width: '100%',
+          height: useExplicitHeight ? '100%' : undefined,
+          display: !isEditing && useExplicitHeight ? 'flex' : undefined,
+          flexDirection: !isEditing && useExplicitHeight ? 'column' : undefined,
           justifyContent:
-            !isEditing && typeof tb.heightPct === 'number' && tb.heightPct > 0
+            !isEditing && useExplicitHeight
               ? tb.verticalAlign === 'middle'
                 ? 'center'
                 : tb.verticalAlign === 'bottom'
                 ? 'flex-end'
                 : 'flex-start'
               : undefined,
-          overflow: !isEditing && typeof tb.heightPct === 'number' && tb.heightPct > 0 ? 'hidden' : undefined,
+          overflow: !isEditing && useExplicitHeight ? 'hidden' : undefined,
           boxSizing: 'border-box',
           outline: 'none',
         };
@@ -544,33 +742,54 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
             key={tb.id}
             data-ks-textbox={tb.id}
             onClick={(e) => {
-              if (hideChrome) return;
+              if (hideChrome || tb.locked) return;
               e.stopPropagation();
-              onSelect(tb.id);
+              onSelect(tb.id, { shiftKey: e.shiftKey });
             }}
             style={{
               position: 'absolute',
               left: `${tb.xPct}%`,
               top: `${tb.yPct}%`,
               width: `${tb.widthPct}%`,
-              height: typeof tb.heightPct === 'number' && tb.heightPct > 0 ? `${tb.heightPct}%` : undefined,
+              height: useExplicitHeight ? `${tb.heightPct}%` : undefined,
               zIndex: isEditing ? Math.max(46, tb.zIndex || 10) : tb.zIndex || 10,
               transform: tb.rotationDeg ? `rotate(${tb.rotationDeg}deg)` : undefined,
               transformOrigin: 'center center',
+              pointerEvents: !hideChrome && tb.locked && !isPrimarySelected ? 'none' : 'auto',
             }}
-            className={`pointer-events-auto group ${
+            className={`group ${
               hideChrome
                 ? ''
-                : isSelected
+                : isEditing
+                ? 'outline-[1.5px] outline-dashed outline-blue-600/75'
+                : isInSelection
                 ? tb.locked
-                  ? 'ring-2 ring-amber-500 ring-offset-0'
-                  : isEditing
-                  ? ''
-                  : 'ring-2 ring-blue-600 ring-offset-0'
-                : 'hover:outline hover:outline-1 hover:outline-dashed hover:outline-indigo-500'
+                  ? 'ring-[1.5px] ring-amber-500 ring-offset-0'
+                  : 'ring-[1.5px] ring-blue-600 ring-offset-0'
+                : 'hover:outline hover:outline-1 hover:outline-blue-400/75'
             }`}
           >
-            {/* Actual TextBox printable surface (rich inline contentEditable when editing!) */}
+            {/* Separate Background Layer (opacity applies ONLY to fill/shape, text stays 100% crisp!) */}
+            <div
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                background: isEditing && bgCss === 'transparent' ? 'rgba(255,255,255,0.92)' : bgCss,
+                opacity: isEditing && bgCss === 'transparent' ? 1 : bgOpacity,
+                border:
+                  !shapeClip && tb.borderWidthPx > 0
+                    ? `${tb.borderWidthPx}px ${tb.strokeStyle || 'solid'} ${strokeResolved}`
+                    : 'none',
+                borderRadius: shapeClip ? undefined : shapeRadius,
+                clipPath: shapeClip,
+                boxShadow: getShadowCss(tb.shadow, bw),
+                pointerEvents: 'none',
+                zIndex: 0,
+              }}
+            />
+
+            {/* State C: Text Editing Mode (contentEditable rich editor) */}
             {isEditing ? (
               <div
                 ref={editDivRef}
@@ -586,19 +805,20 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') {
                     e.stopPropagation();
-                    finishEditing();
+                    exitToObjectMode();
                   }
                 }}
-                style={{ ...baseSurfaceStyle, whiteSpace: 'normal', cursor: 'text' }}
+                style={{ ...textSurfaceStyle, whiteSpace: 'normal', cursor: 'text' }}
                 className="ks-rt-content block select-text min-h-[1.5em]"
               />
             ) : (
+              /* State A (Idle) / State B (Object Mode) */
               <div
                 onDoubleClick={(e) => {
                   if (hideChrome || tb.locked) return;
                   e.stopPropagation();
                   onSelect(tb.id);
-                  setEditingId(tb.id);
+                  setEditing(tb.id);
                 }}
                 onPointerDown={(e) => {
                   if (e.pointerType === 'mouse' && !tb.locked && !hideChrome) {
@@ -614,14 +834,14 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                 onPointerCancel={(e) => {
                   if (e.pointerType === 'mouse') handlePointerUp(e);
                 }}
-                style={baseSurfaceStyle}
+                style={textSurfaceStyle}
                 className={
                   hideChrome
                     ? tb.richHtml
                       ? 'ks-rt-content'
                       : ''
                     : `${tb.richHtml ? 'ks-rt-content ' : ''}${
-                        tb.locked ? 'cursor-pointer select-none' : 'cursor-move select-none'
+                        tb.locked ? 'cursor-default select-none' : 'cursor-move select-none'
                       }`
                 }
                 {...(tb.richHtml
@@ -636,26 +856,46 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
               </div>
             )}
 
-            {/* Editor Chrome: Dedicated Move Handle, Quick Selection-Aware Format, Edit, Split Lines, Lock, Duplicate, Delete */}
-            {isSelected && (
+            {/* Editor Chrome on Primary Selected Box */}
+            {isPrimarySelected && (
               <>
+                {/* Floating Rotation Handle (24px above top-center!) */}
+                {!tb.locked && !isEditing && (
+                  <div className="ks-editor-chrome no-print absolute -top-7 left-1/2 -translate-x-1/2 flex flex-col items-center z-[51]">
+                    <button
+                      type="button"
+                      onPointerDown={(e) => startPointer(e, tb, 'rotate')}
+                      onPointerMove={handlePointerMove}
+                      onPointerUp={handlePointerUp}
+                      onPointerCancel={handlePointerUp}
+                      style={{ touchAction: 'none' }}
+                      title="ទាញបង្វិល (Shift = ម្ដង 15°)"
+                      aria-label="បង្វិល TextBox"
+                      className="h-5 w-5 rounded-full bg-white border-2 border-blue-600 shadow flex items-center justify-center text-blue-700 hover:bg-blue-50 cursor-grab active:cursor-grabbing"
+                    >
+                      <RotateCw className="h-2.5 w-2.5" />
+                    </button>
+                    <div className="w-[1.5px] h-2 bg-blue-600 pointer-events-none" />
+                  </div>
+                )}
+
+                {/* Floating Quick Toolbar */}
                 <div
                   onMouseDown={(e) => {
-                    // Keep highlighted text selection active inside contentEditable when clicking toolbar buttons!
                     if (isEditing && (e.target as HTMLElement).tagName !== 'INPUT') {
                       e.preventDefault();
                     }
                   }}
-                  className="ks-editor-chrome no-print absolute -top-9 left-0 flex items-center gap-0.5 rounded-lg bg-slate-900/95 px-1.5 py-1 shadow-lg text-white z-[50] whitespace-nowrap"
+                  className="ks-editor-chrome no-print absolute -top-16 left-0 flex items-center gap-0.5 rounded-lg bg-slate-900/95 px-1.5 py-1 shadow-lg text-white z-[52] whitespace-nowrap"
                 >
                   {isEditing ? (
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        finishEditing();
+                        exitToObjectMode();
                       }}
-                      title="រួចរាល់ (Done Editing)"
+                      title="រួចរាល់ / Object Mode (Esc)"
                       className="inline-flex items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold hover:bg-emerald-500 mr-0.5"
                     >
                       <Check className="h-3 w-3" />
@@ -665,12 +905,13 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                     !tb.locked && (
                       <button
                         type="button"
+                        data-ks-move-btn="1"
                         onPointerDown={(e) => startPointer(e, tb, 'move')}
                         onPointerMove={handlePointerMove}
                         onPointerUp={handlePointerUp}
                         onPointerCancel={handlePointerUp}
                         style={{ touchAction: 'none' }}
-                        title="ចាប់ទាញផ្លាស់ទី (Drag)"
+                        title="ចាប់ទាញផ្លាស់ទី (Shift = ត្រង់ដេក/ឈរ)"
                         className="inline-flex items-center gap-1 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold cursor-grab active:cursor-grabbing mr-0.5"
                       >
                         <Move className="h-3 w-3" />
@@ -686,9 +927,9 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setEditingId(tb.id);
+                            setEditing(tb.id);
                           }}
-                          title="កែអក្សរផ្ទាល់ (Edit / Select ពាក្យ)"
+                          title="កែអក្សរផ្ទាល់ (Enter / Double-click)"
                           className="rounded p-0.5 hover:bg-white/20"
                         >
                           <Pencil className="h-3 w-3" />
@@ -700,7 +941,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                           e.stopPropagation();
                           applyQuickFormat(tb, { bold: !tb.bold });
                         }}
-                        title={localHasSelection ? 'ដិតលើផ្នែកជ្រើស (Bold Selection)' : 'ដិត (Bold)'}
+                        title={localHasSelection ? 'ដិតលើផ្នែកជ្រើស' : 'ដិត (Bold)'}
                         className={`rounded p-0.5 ${
                           localHasSelection
                             ? 'bg-sky-500/80 hover:bg-sky-500 text-white'
@@ -717,7 +958,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                           e.stopPropagation();
                           applyQuickFormat(tb, { italic: !tb.italic });
                         }}
-                        title={localHasSelection ? 'ទ្រេតលើផ្នែកជ្រើស (Italic Selection)' : 'ទ្រេត (Italic)'}
+                        title="ទ្រេត (Italic)"
                         className={`rounded p-0.5 ${tb.italic && !localHasSelection ? 'bg-indigo-500 text-white' : 'hover:bg-white/20'}`}
                       >
                         <Italic className="h-3 w-3" />
@@ -728,10 +969,21 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                           e.stopPropagation();
                           applyQuickFormat(tb, { underline: !tb.underline });
                         }}
-                        title={localHasSelection ? 'គូសបន្ទាត់ក្រោមលើផ្នែកជ្រើស' : 'គូសបន្ទាត់ក្រោម'}
+                        title="គូសបន្ទាត់ក្រោម"
                         className={`rounded p-0.5 ${tb.underline && !localHasSelection ? 'bg-indigo-500 text-white' : 'hover:bg-white/20'}`}
                       >
                         <Underline className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          applyQuickFormat(tb, { strikethrough: !tb.strikethrough });
+                        }}
+                        title="គូសឆូតកណ្ដាល (Strike)"
+                        className={`rounded p-0.5 ${tb.strikethrough && !localHasSelection ? 'bg-indigo-500 text-white' : 'hover:bg-white/20'}`}
+                      >
+                        <Strikethrough className="h-3 w-3" />
                       </button>
                       <button
                         type="button"
@@ -760,7 +1012,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                         A+
                       </button>
                       <label
-                        title={localHasSelection ? 'ពណ៌អក្សរ (ផ្នែកជ្រើស)' : 'ពណ៌អក្សរ'}
+                        title="ពណ៌អក្សរ"
                         onClick={(e) => e.stopPropagation()}
                         className="inline-flex items-center justify-center rounded p-0.5 hover:bg-white/20 cursor-pointer"
                       >
@@ -794,7 +1046,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                           e.stopPropagation();
                           onToggleLock(tb.id);
                         }}
-                        title={tb.locked ? 'ដោះសោ (Unlock)' : 'ចាក់សោទីតាំង (Lock)'}
+                        title={tb.locked ? 'ដោះសោ' : 'ចាក់សោ'}
                         className={`rounded p-0.5 ${
                           tb.locked ? 'bg-amber-500 text-slate-950' : 'hover:bg-white/20'
                         }`}
@@ -807,7 +1059,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                           e.stopPropagation();
                           onDuplicate(tb.id);
                         }}
-                        title="ចម្លង (Duplicate)"
+                        title="ចម្លង (Ctrl+D)"
                         className="rounded p-0.5 hover:bg-white/20"
                       >
                         <Copy className="h-3 w-3" />
@@ -827,31 +1079,31 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                   )}
                 </div>
 
-                {/* Live coordinate pill during drag/resize */}
+                {/* Live coordinate / angle pill during drag/resize/rotate */}
                 {draggingId === tb.id && (
                   <div className="ks-editor-chrome no-print pointer-events-none absolute -bottom-6 left-0 rounded bg-blue-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white shadow tabular-nums whitespace-nowrap z-[50]">
-                    X:{tb.xPct.toFixed(1)}% Y:{tb.yPct.toFixed(1)}% W:{tb.widthPct.toFixed(0)}%
-                    {typeof tb.heightPct === 'number' && tb.heightPct > 0 ? ` H:${tb.heightPct.toFixed(0)}%` : ''}
+                    {dragModeLabel === 'rotate'
+                      ? `↻ ${tb.rotationDeg || 0}°`
+                      : `X:${tb.xPct.toFixed(1)}% Y:${tb.yPct.toFixed(1)}% W:${tb.widthPct.toFixed(0)}%${
+                          useExplicitHeight ? ` H:${tb.heightPct!.toFixed(0)}%` : ''
+                        }`}
                   </div>
                 )}
 
-                {/* Rich selection tip pill when highlighting text inside editor */}
                 {isEditing && localHasSelection && (
                   <div className="ks-editor-chrome no-print pointer-events-none absolute -bottom-6 left-0 rounded bg-indigo-700 px-1.5 py-0.5 text-[9px] font-bold text-white shadow whitespace-nowrap z-[50]">
                     ✨ ជ្រើស Font / ពណ៌ ក្នុងផ្ទាំង «ជ្រើស» ដើម្បីកែតែផ្នែកនេះ
                   </div>
                 )}
 
-                {/* Guide-only badge */}
                 {tb.autoHideInPrint && draggingId !== tb.id && !isEditing && (
                   <div className="ks-editor-chrome no-print pointer-events-none absolute -bottom-5 right-0 rounded bg-amber-100 border border-amber-300 px-1 py-0 text-[8.5px] font-extrabold text-amber-900 whitespace-nowrap">
                     មិន Print
                   </div>
                 )}
 
-                {/* 8-Direction Resize Handles: Top, Bottom, Left, Right + 4 Corners (resizes box ONLY, font size stays untouched!) */}
+                {/* 8-Direction Resize Handles — stay usable on BOTH Object Mode AND Text Editing Mode! */}
                 {!tb.locked &&
-                  !isEditing &&
                   HANDLE_DEFS.map((hd) => (
                     <button
                       key={hd.dir}

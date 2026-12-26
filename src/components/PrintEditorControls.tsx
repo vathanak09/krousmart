@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlignCenter,
@@ -39,6 +39,15 @@ import {
   PrintSelection,
   PrintTextboxObject,
 } from '../utils/printConfig';
+import {
+  applyStyleToRichRange,
+  plainTextToRichHtml,
+  RichTextStylePatch,
+  sanitizePrintRichHtml,
+  stripHtmlToPlainText,
+  stripInlineStylePropsFromHtml,
+} from '../utils/printRichText';
+import type { RichSelectionHandle } from './PrintCanvasOverlay';
 
 const TEXT_COLORS = ['#000000', '#0f172a', '#1d4ed8', '#b91c1c', '#15803d', '#a21caf', '#d97706', '#ffffff'];
 const BG_COLORS = ['transparent', '#fef08a', '#dbeafe', '#dcfce7', '#fee2e2', '#f3e8ff', '#f1f5f9', '#0f172a'];
@@ -88,6 +97,7 @@ const ColorControl: React.FC<{
             <button
               key={c}
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => onChange(c)}
               className={`h-6 w-6 rounded-full border-2 text-[9px] font-extrabold ${
                 value === c ? 'border-blue-600 scale-110' : 'border-slate-200'
@@ -151,6 +161,7 @@ export const KhmerFontPicker: React.FC<{
         createPortal(
           <div
             className="ks-picker-backdrop no-print"
+            data-ks-keep-edit="1"
             onClick={(e) => {
               if (e.target === e.currentTarget) setOpen(false);
             }}
@@ -248,6 +259,9 @@ interface SelectionInspectorPanelProps {
   ) => void;
   onDetachRegion: (regionId: PrintRegionId, splitLines?: boolean) => void;
   onOpenDataTab: () => void;
+  richSelectionMeta?: { tbId: string; text: string } | null;
+  onApplyRichSelection?: (patch: RichTextStylePatch) => boolean;
+  onClearRichSelection?: () => void;
 }
 
 export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = ({
@@ -267,11 +281,130 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
   onSplitTextbox,
   onDetachRegion,
   onOpenDataTab,
+  richSelectionMeta,
+  onApplyRichSelection,
+  onClearRichSelection,
 }) => {
   const [tbSubTab, setTbSubTab] = useState<'text' | 'box' | 'layout'>('text');
   const [nudgeStep, setNudgeStep] = useState<number>(1);
   const [customDelim, setCustomDelim] = useState<string>(',');
   const [splitLayout, setSplitLayout] = useState<'vertical' | 'horizontal'>('horizontal');
+
+  // Rich mini-editor state (works cleanly on mobile 360px–430px as well as desktop!)
+  const miniEditorRef = useRef<HTMLDivElement>(null);
+  const miniRangeRef = useRef<Range | null>(null);
+  const miniLastHtmlRef = useRef<string>('');
+  const [miniSelectedText, setMiniSelectedText] = useState<string>('');
+
+  const selectedTb =
+    selection?.kind === 'textbox' ? cfg.textboxes.find((x) => x.id === selection.id) || null : null;
+  const selectedTbId = selectedTb?.id || null;
+
+  // Keep mini contentEditable synced when switching TextBoxes or when canvas/Undo changes richHtml
+  useEffect(() => {
+    if (!selectedTb || tbSubTab !== 'text') return;
+    const el = miniEditorRef.current;
+    if (!el) return;
+    const targetHtml = sanitizePrintRichHtml(
+      selectedTb.richHtml || plainTextToRichHtml(selectedTb.text)
+    );
+    if (targetHtml !== miniLastHtmlRef.current) {
+      el.innerHTML = targetHtml;
+      miniLastHtmlRef.current = targetHtml;
+    }
+  }, [selectedTb?.id, selectedTb?.richHtml, selectedTb?.text, tbSubTab]);
+
+  // Clear mini selection when switching selected TextBox
+  useEffect(() => {
+    miniRangeRef.current = null;
+    miniLastHtmlRef.current = '';
+    setMiniSelectedText('');
+  }, [selectedTbId]);
+
+  // Track text highlighted inside the Inspector mini rich editor
+  useEffect(() => {
+    if (!selectedTbId || tbSubTab !== 'text') return;
+    const onSelChange = () => {
+      const el = miniEditorRef.current;
+      if (!el) return;
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      if (!el.contains(range.commonAncestorContainer)) return;
+      if (!range.collapsed && sel.toString().length > 0) {
+        miniRangeRef.current = range.cloneRange();
+        setMiniSelectedText(sel.toString());
+      } else {
+        const active = document.activeElement as HTMLElement | null;
+        if (active?.closest('[data-ks-keep-edit="1"]')) {
+          return;
+        }
+        miniRangeRef.current = null;
+        setMiniSelectedText('');
+      }
+    };
+    document.addEventListener('selectionchange', onSelChange);
+    return () => document.removeEventListener('selectionchange', onSelChange);
+  }, [selectedTbId, tbSubTab]);
+
+  const applyRichOrWholeStyle = useCallback(
+    (tb: PrintTextboxObject, patch: RichTextStylePatch) => {
+      // 1. Prefer highlighted text inside the Inspector mini-editor
+      if (miniEditorRef.current && miniRangeRef.current && !miniRangeRef.current.collapsed) {
+        const res = applyStyleToRichRange(miniEditorRef.current, miniRangeRef.current, patch);
+        if (res) {
+          miniLastHtmlRef.current = res.html;
+          if (res.newRange) miniRangeRef.current = res.newRange.cloneRange();
+          onUpdateTextbox(tb.id, { richHtml: res.html, text: res.text }, true);
+          return;
+        }
+      }
+      // 2. Next prefer highlighted text directly on the A4 canvas
+      if (richSelectionMeta?.tbId === tb.id && onApplyRichSelection?.(patch)) {
+        return;
+      }
+      // 3. Otherwise update the whole TextBox while keeping all other mixed formats & spacer gaps intact
+      const stripProps: Array<
+        'color' | 'font-family' | 'font-size' | 'font-weight' | 'font-style' | 'text-decoration' | 'background-color'
+      > = [];
+      const wholePatch: Partial<PrintTextboxObject> = {};
+      if (patch.fontFamily) {
+        wholePatch.fontFamily = patch.fontFamily;
+        stripProps.push('font-family');
+      }
+      if (typeof patch.fontSizePt === 'number') {
+        wholePatch.fontSizePt = patch.fontSizePt;
+        stripProps.push('font-size');
+      }
+      if (patch.color) {
+        wholePatch.color = patch.color;
+        stripProps.push('color');
+      }
+      if (typeof patch.bold === 'boolean') {
+        wholePatch.bold = patch.bold;
+        stripProps.push('font-weight');
+      }
+      if (typeof patch.italic === 'boolean') {
+        wholePatch.italic = patch.italic;
+        stripProps.push('font-style');
+      }
+      if (typeof patch.underline === 'boolean') {
+        wholePatch.underline = patch.underline;
+        stripProps.push('text-decoration');
+      }
+      if (tb.richHtml && stripProps.length > 0) {
+        const cleaned = stripInlineStylePropsFromHtml(tb.richHtml, stripProps);
+        wholePatch.richHtml = cleaned;
+        miniLastHtmlRef.current = cleaned;
+        if (miniEditorRef.current) miniEditorRef.current.innerHTML = cleaned;
+      }
+      onUpdateTextbox(tb.id, wholePatch, true);
+    },
+    [onApplyRichSelection, onUpdateTextbox, richSelectionMeta?.tbId]
+  );
+
+  // Silence unused type import warning if only consumed via ref prop elsewhere
+  void (undefined as unknown as RichSelectionHandle);
 
   // Empty selection helper + TextBox list
   if (!selection) {
@@ -451,38 +584,84 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
           ))}
         </div>
 
-        {/* SUB-TAB 1: TEXT */}
-        {tbSubTab === 'text' && (
+        {/* SUB-TAB 1: TEXT (Selection-aware rich formatting for mixed fonts/colors inside one TextBox!) */}
+        {tbSubTab === 'text' && (() => {
+          const canvasSelText = richSelectionMeta?.tbId === tb.id ? richSelectionMeta.text : '';
+          const activeSelPreview = (miniSelectedText || canvasSelText).trim();
+          const hasTextSelection = activeSelPreview.length > 0;
+          return (
           <div className="space-y-2.5">
             <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <span className="text-[10.5px] font-bold text-slate-600">អត្ថបទ (គាំទ្រ `{'{{token}}'}`)</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-bold text-slate-600">
+                  អត្ថបទ (ជ្រើសពាក្យដើម្បីប្តូរ Font / ពណ៌ដោយឡែក)
+                </span>
                 <button
                   type="button"
                   onClick={onOpenDataTab}
-                  className="text-[10px] font-extrabold text-emerald-700 hover:underline"
+                  className="shrink-0 text-[10px] font-extrabold text-emerald-700 hover:underline"
                 >
-                  + បញ្ចូលទិន្នន័យរស់
+                  + ទិន្នន័យរស់
                 </button>
               </div>
-              <textarea
-                rows={3}
-                value={tb.text}
-                onChange={(e) => onUpdateTextbox(tb.id, { text: e.target.value })}
-                placeholder="វាយអត្ថបទ ឬ {{class_name}}..."
-                className="w-full rounded-xl border border-indigo-300 bg-indigo-50/30 px-2.5 py-2 text-xs font-bold leading-relaxed focus:outline-none focus:border-indigo-500"
+              <div
+                ref={miniEditorRef}
+                data-ks-rich-editor={tb.id}
+                contentEditable
+                suppressContentEditableWarning
+                onInput={(e) => {
+                  const html = sanitizePrintRichHtml((e.currentTarget as HTMLDivElement).innerHTML);
+                  miniLastHtmlRef.current = html;
+                  const text = stripHtmlToPlainText(html);
+                  onUpdateTextbox(tb.id, { richHtml: html, text }, false);
+                }}
+                style={{
+                  fontFamily: `"${(tb.fontFamily || 'Kantumruy Pro').replace(/"/g, '')}", sans-serif`,
+                  color: tb.color || '#0f172a',
+                  textAlign: tb.align,
+                  lineHeight: 1.5,
+                }}
+                className="ks-rt-content w-full min-h-[76px] max-h-[180px] overflow-y-auto rounded-xl border border-indigo-300 bg-white px-2.5 py-2 text-xs leading-relaxed focus:outline-none focus:border-indigo-500 select-text"
               />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[9.5px] text-slate-500">
+                  {hasTextSelection ? 'ចុច Font / ពណ៌ / B-I-U ខាងក្រោមដើម្បីអនុវត្ត' : 'អូសជ្រើសពាក្យខាងលើ ឬចុចពីរដងលើក្រដាស'}
+                </span>
+                {tb.richHtml && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const plain = stripHtmlToPlainText(tb.richHtml || '') || tb.text;
+                      miniLastHtmlRef.current = '';
+                      miniRangeRef.current = null;
+                      setMiniSelectedText('');
+                      onUpdateTextbox(tb.id, { richHtml: undefined, text: plain }, true);
+                    }}
+                    className="shrink-0 text-[9.5px] font-bold text-rose-600 hover:underline"
+                    title="សម្អាត Format ចម្រុះទាំងអស់ឱ្យទៅជាធម្មតា"
+                  >
+                    ↺ សម្អាត Format
+                  </button>
+                )}
+              </div>
               {liveFields.length > 0 && (
                 <div className="flex gap-1 overflow-x-auto no-scrollbar pb-0.5">
                   {liveFields.slice(0, 8).map((f) => (
                     <button
                       key={f.key}
                       type="button"
-                      onClick={() =>
-                        onUpdateTextbox(tb.id, {
-                          text: `${tb.text}${tb.text && !tb.text.endsWith(' ') && !tb.text.endsWith('\n') ? ' ' : ''}{{${f.key}}}`,
-                        })
-                      }
+                      onClick={() => {
+                        const tok = `{{${f.key}}}`;
+                        const nextText = `${tb.text}${tb.text && !tb.text.endsWith(' ') && !tb.text.endsWith('\n') ? ' ' : ''}${tok}`;
+                        if (tb.richHtml) {
+                          const nextHtml = sanitizePrintRichHtml(`${tb.richHtml}<span> ${tok}</span>`);
+                          miniLastHtmlRef.current = nextHtml;
+                          if (miniEditorRef.current) miniEditorRef.current.innerHTML = nextHtml;
+                          onUpdateTextbox(tb.id, { richHtml: nextHtml, text: nextText }, true);
+                        } else {
+                          onUpdateTextbox(tb.id, { text: nextText }, true);
+                        }
+                      }}
                       className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9.5px] font-bold text-indigo-800 hover:bg-indigo-50"
                     >
                       +{f.label}
@@ -492,18 +671,40 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
               )}
             </div>
 
+            {hasTextSelection && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-300 bg-blue-50 px-2.5 py-1.5">
+                <span className="text-[10px] font-extrabold text-blue-900 truncate">
+                  ✨ កំពុងជ្រើស៖ «{activeSelPreview.slice(0, 24)}{activeSelPreview.length > 24 ? '…' : ''}»
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    miniRangeRef.current = null;
+                    setMiniSelectedText('');
+                    window.getSelection()?.removeAllRanges();
+                    onClearRichSelection?.();
+                  }}
+                  className="shrink-0 rounded-md border border-blue-200 bg-white px-1.5 py-0.5 text-[9.5px] font-bold text-blue-800"
+                >
+                  បោះបង់
+                </button>
+              </div>
+            )}
+
             <div className="space-y-1">
-              <span className="text-[10.5px] font-bold text-slate-600">ពុម្ពអក្សរខ្មែរ (Google Fonts)</span>
+              <span className="text-[10.5px] font-bold text-slate-600">
+                ពុម្ពអក្សរខ្មែរ {hasTextSelection ? '(អនុវត្តលើផ្នែកជ្រើស)' : '(Google Fonts)'}
+              </span>
               <KhmerFontPicker
                 value={tb.fontFamily}
-                onChange={(fam) => onUpdateTextbox(tb.id, { fontFamily: fam })}
+                onChange={(fam) => applyRichOrWholeStyle(tb, { fontFamily: fam })}
               />
             </div>
 
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <div className="flex justify-between text-[10.5px] font-bold text-slate-600 mb-0.5">
-                  <span>ទំហំ</span>
+                  <span>{hasTextSelection ? 'ទំហំ (ផ្នែកជ្រើស)' : 'ទំហំ'}</span>
                   <span>{tb.fontSizePt}pt</span>
                 </div>
                 <input
@@ -512,7 +713,7 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
                   max={48}
                   step={0.5}
                   value={tb.fontSizePt}
-                  onChange={(e) => onUpdateTextbox(tb.id, { fontSizePt: Number(e.target.value) })}
+                  onChange={(e) => applyRichOrWholeStyle(tb, { fontSizePt: Number(e.target.value) })}
                   className="w-full accent-indigo-600"
                 />
               </div>
@@ -536,27 +737,38 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
             <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
-                onClick={() => onUpdateTextbox(tb.id, { bold: !tb.bold })}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyRichOrWholeStyle(tb, { bold: !tb.bold })}
                 className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-extrabold ${
-                  tb.bold ? 'border-indigo-500 bg-indigo-600 text-white' : 'border-slate-200 bg-white text-slate-700'
+                  hasTextSelection
+                    ? 'border-blue-400 bg-blue-600 text-white'
+                    : tb.bold
+                    ? 'border-indigo-500 bg-indigo-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-700'
                 }`}
               >
                 <Bold className="h-3.5 w-3.5" /> B
               </button>
               <button
                 type="button"
-                onClick={() => onUpdateTextbox(tb.id, { italic: !tb.italic })}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyRichOrWholeStyle(tb, { italic: !tb.italic })}
                 className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-extrabold ${
-                  tb.italic ? 'border-indigo-500 bg-indigo-600 text-white' : 'border-slate-200 bg-white text-slate-700'
+                  tb.italic && !hasTextSelection
+                    ? 'border-indigo-500 bg-indigo-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-700'
                 }`}
               >
                 <Italic className="h-3.5 w-3.5" /> I
               </button>
               <button
                 type="button"
-                onClick={() => onUpdateTextbox(tb.id, { underline: !tb.underline })}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyRichOrWholeStyle(tb, { underline: !tb.underline })}
                 className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-extrabold ${
-                  tb.underline ? 'border-indigo-500 bg-indigo-600 text-white' : 'border-slate-200 bg-white text-slate-700'
+                  tb.underline && !hasTextSelection
+                    ? 'border-indigo-500 bg-indigo-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-700'
                 }`}
               >
                 <Underline className="h-3.5 w-3.5" /> U
@@ -584,10 +796,10 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
             </div>
 
             <ColorControl
-              label="ពណ៌អក្សរ"
+              label={hasTextSelection ? 'ពណ៌អក្សរ (អនុវត្តលើផ្នែកជ្រើស)' : 'ពណ៌អក្សរ'}
               value={tb.color}
               swatches={TEXT_COLORS}
-              onChange={(c) => onUpdateTextbox(tb.id, { color: c })}
+              onChange={(c) => applyRichOrWholeStyle(tb, { color: c })}
             />
 
             <div className="grid grid-cols-2 gap-2">
@@ -623,7 +835,8 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* SUB-TAB 2: FILL & STROKE */}
         {tbSubTab === 'box' && (

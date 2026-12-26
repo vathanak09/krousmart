@@ -5,6 +5,11 @@ import {
   PrintTextboxObject,
   splitTextboxObjects,
 } from './printConfig';
+import {
+  escapeHtml,
+  sanitizePrintRichHtml,
+  splitRichHtmlLines,
+} from './printRichText';
 
 function rgbToHex(color: string): string {
   const clean = (color || '').trim();
@@ -26,6 +31,174 @@ function normalizeAlign(cssAlign: string): 'left' | 'center' | 'right' {
   return 'left';
 }
 
+function extractTypographyStyle(el: HTMLElement, zoomFactor: number, fallbackFont: string): {
+  cssText: string;
+  fontFamily: string;
+  fontSizePt: number;
+  color: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  lineHeight: number;
+  align: 'left' | 'center' | 'right';
+} {
+  const cs = window.getComputedStyle(el);
+  const rawFontPx = parseFloat(cs.fontSize) || 12;
+  const fontSizePt = Math.max(6, Math.min(48, Number((rawFontPx * 0.75 * zoomFactor).toFixed(1))));
+  const rawLineH = parseFloat(cs.lineHeight);
+  const lineHeight =
+    Number.isFinite(rawLineH) && rawFontPx > 0
+      ? Math.max(1, Math.min(2.4, Number((rawLineH / rawFontPx).toFixed(2))))
+      : 1.4;
+  const fontWeightNum = parseInt(cs.fontWeight, 10);
+  const bold = cs.fontWeight === 'bold' || (Number.isFinite(fontWeightNum) && fontWeightNum >= 600);
+  const fontFamily = firstFontFamily(cs.fontFamily, fallbackFont);
+  const color = rgbToHex(cs.color);
+  const italic = cs.fontStyle === 'italic';
+  const underline = cs.textDecorationLine.includes('underline');
+  const align = normalizeAlign(cs.textAlign);
+
+  const cssParts = [
+    `font-family: "${fontFamily.replace(/"/g, '')}", sans-serif`,
+    `font-size: ${fontSizePt}pt`,
+    `color: ${color}`,
+    `font-weight: ${Number.isFinite(fontWeightNum) ? fontWeightNum : bold ? 700 : 400}`,
+    italic ? 'font-style: italic' : 'font-style: normal',
+    underline ? 'text-decoration: underline' : 'text-decoration: none',
+    `line-height: ${lineHeight}`,
+    `text-align: ${align}`,
+  ];
+
+  const padTop = (parseFloat(cs.paddingTop) || 0) * zoomFactor;
+  const padBottom = (parseFloat(cs.paddingBottom) || 0) * zoomFactor;
+  const marTop = (parseFloat(cs.marginTop) || 0) * zoomFactor;
+  const marBottom = (parseFloat(cs.marginBottom) || 0) * zoomFactor;
+  if (padTop >= 0.5) cssParts.push(`padding-top: ${padTop.toFixed(1)}px`);
+  if (padBottom >= 0.5) cssParts.push(`padding-bottom: ${padBottom.toFixed(1)}px`);
+  if (marTop >= 0.5) cssParts.push(`margin-top: ${marTop.toFixed(1)}px`);
+  if (marBottom >= 0.5) cssParts.push(`margin-bottom: ${marBottom.toFixed(1)}px`);
+
+  return {
+    cssText: cssParts.join('; '),
+    fontFamily,
+    fontSizePt,
+    color,
+    bold,
+    italic,
+    underline,
+    lineHeight,
+    align,
+  };
+}
+
+/**
+ * Serializes inline children of a text block (`<p>` / `<div>` / `<span>`), preserving per-span
+ * computed font/color/size/weight/italic/underline differences inside a single line!
+ */
+function serializeInlineChildren(
+  el: HTMLElement,
+  parentStyle: { color: string; fontFamily: string; fontSizePt: number; bold: boolean; italic: boolean; underline: boolean },
+  zoomFactor: number,
+  fallbackFont: string
+): { html: string; hasNestedStyles: boolean } {
+  let out = '';
+  let hasNestedStyles = false;
+
+  Array.from(el.childNodes).forEach((child) => {
+    if (child.nodeType === Node.TEXT_NODE) {
+      out += escapeHtml(child.textContent || '');
+      return;
+    }
+    if (child.nodeType !== Node.ELEMENT_NODE) return;
+    const childEl = child as HTMLElement;
+    const tag = childEl.tagName.toUpperCase();
+    if (tag === 'BR') {
+      out += '<br>';
+      return;
+    }
+
+    const cs = window.getComputedStyle(childEl);
+    const cFont = firstFontFamily(cs.fontFamily, fallbackFont);
+    const cRawPx = parseFloat(cs.fontSize) || 12;
+    const cSizePt = Math.max(6, Math.min(48, Number((cRawPx * 0.75 * zoomFactor).toFixed(1))));
+    const cColor = rgbToHex(cs.color);
+    const cWeightNum = parseInt(cs.fontWeight, 10);
+    const cBold = cs.fontWeight === 'bold' || (Number.isFinite(cWeightNum) && cWeightNum >= 600);
+    const cItalic = cs.fontStyle === 'italic';
+    const cUnderline = cs.textDecorationLine.includes('underline');
+
+    const diffParts: string[] = [];
+    if (cFont !== parentStyle.fontFamily) diffParts.push(`font-family: "${cFont.replace(/"/g, '')}", sans-serif`);
+    if (Math.abs(cSizePt - parentStyle.fontSizePt) >= 0.2) diffParts.push(`font-size: ${cSizePt}pt`);
+    if (cColor.toLowerCase() !== parentStyle.color.toLowerCase()) diffParts.push(`color: ${cColor}`);
+    if (cBold !== parentStyle.bold) diffParts.push(`font-weight: ${Number.isFinite(cWeightNum) ? cWeightNum : cBold ? 700 : 400}`);
+    if (cItalic !== parentStyle.italic) diffParts.push(`font-style: ${cItalic ? 'italic' : 'normal'}`);
+    if (cUnderline !== parentStyle.underline) diffParts.push(`text-decoration: ${cUnderline ? 'underline' : 'none'}`);
+
+    const nested = serializeInlineChildren(
+      childEl,
+      { color: cColor, fontFamily: cFont, fontSizePt: cSizePt, bold: cBold, italic: cItalic, underline: cUnderline },
+      zoomFactor,
+      fallbackFont
+    );
+    if (nested.hasNestedStyles) hasNestedStyles = true;
+
+    if (diffParts.length > 0) {
+      hasNestedStyles = true;
+      out += `<span style="${diffParts.join('; ')}">${nested.html}</span>`;
+    } else {
+      out += nested.html;
+    }
+  });
+
+  return { html: out, hasNestedStyles };
+}
+
+/**
+ * Recursively collects ordered visual block lines (text elements + empty spacer divs like `h-11`)
+ * from an official header/footer region so detached TextBoxes match the original 1:1.
+ */
+function collectVisualBlocks(
+  root: HTMLElement
+): Array<{ kind: 'text'; el: HTMLElement } | { kind: 'spacer'; el: HTMLElement }> {
+  const blocks: Array<{ kind: 'text'; el: HTMLElement } | { kind: 'spacer'; el: HTMLElement }> = [];
+  const children = Array.from(root.children) as HTMLElement[];
+  if (children.length === 0) {
+    const txt = (root.innerText || root.textContent || '').trim();
+    if (txt) blocks.push({ kind: 'text', el: root });
+    return blocks;
+  }
+
+  children.forEach((child) => {
+    const tag = child.tagName.toUpperCase();
+    const rect = child.getBoundingClientRect();
+    const txt = (child.innerText || child.textContent || '').trim();
+
+    if (rect.height <= 0 && !txt) return;
+
+    const hasBlockChildren = Array.from(child.children).some((gc) => {
+      const gt = gc.tagName.toUpperCase();
+      return gt === 'P' || gt === 'DIV';
+    });
+
+    if (hasBlockChildren) {
+      blocks.push(...collectVisualBlocks(child));
+      return;
+    }
+
+    if (!txt) {
+      if ((tag === 'DIV' || tag === 'P') && rect.height >= 4) {
+        blocks.push({ kind: 'spacer', el: child });
+      }
+      return;
+    }
+
+    blocks.push({ kind: 'text', el: child });
+  });
+
+  return blocks;
+}
+
 function buildBoxFromElement(
   el: HTMLElement,
   paperRect: DOMRect,
@@ -33,7 +206,9 @@ function buildBoxFromElement(
   zIndex: number,
   effectiveZoom: number,
   label?: string,
-  textOverride?: string
+  textOverride?: string,
+  richHtmlOverride?: string,
+  padPctSymmetrical = 0.6
 ): PrintTextboxObject | null {
   const text = (textOverride ?? el.innerText ?? el.textContent ?? '').trim();
   if (!text) return null;
@@ -43,35 +218,30 @@ function buildBoxFromElement(
     return null;
   }
 
-  const cs = window.getComputedStyle(el);
-  const scaleFactor = effectiveZoom > 0 ? effectiveZoom : cfg.scalePct / 100 || 1;
-  const rawFontPx = parseFloat(cs.fontSize) || 12;
-  const fontSizePt = Math.max(6, Math.min(48, Number((rawFontPx * 0.75 * scaleFactor).toFixed(1))));
-  const rawLineH = parseFloat(cs.lineHeight);
-  const lineHeight =
-    Number.isFinite(rawLineH) && rawFontPx > 0
-      ? Math.max(1, Math.min(2.4, Number((rawLineH / rawFontPx).toFixed(2))))
-      : cfg.lineHeight || 1.45;
-  const fontWeightNum = parseInt(cs.fontWeight, 10);
-  const bold = cs.fontWeight === 'bold' || (Number.isFinite(fontWeightNum) && fontWeightNum >= 600);
+  const zoomFactor = effectiveZoom > 0 ? effectiveZoom : cfg.scalePct / 100 || 1;
+  const typo = extractTypographyStyle(el, zoomFactor, cfg.bodyFont);
 
-  // Measure slightly generously horizontally (+0.6%) so wrapped Khmer text never breaks differently
-  const xPct = Math.max(0, Math.min(94, Number((((r.left - paperRect.left) / paperRect.width) * 100).toFixed(2))));
+  // Measure slightly generously symmetrically so centered/wrapped Khmer text breaks the exact same way
+  const rawXPct = ((r.left - paperRect.left) / paperRect.width) * 100;
+  const rawWPct = (r.width / paperRect.width) * 100;
+  const shiftLeft = typo.align === 'center' ? padPctSymmetrical / 2 : 0;
+  const xPct = Math.max(0, Math.min(94, Number((rawXPct - shiftLeft).toFixed(2))));
   const yPct = Math.max(0, Math.min(95, Number((((r.top - paperRect.top) / paperRect.height) * 100).toFixed(2))));
   const widthPct = Math.max(
     6,
-    Math.min(100 - xPct, Number((((r.width / paperRect.width) * 100) + 0.6).toFixed(2)))
+    Math.min(100 - xPct, Number((rawWPct + padPctSymmetrical).toFixed(2)))
   );
 
   return createDefaultTextbox(zIndex, {
     label,
     text,
+    richHtml: richHtmlOverride ? sanitizePrintRichHtml(richHtmlOverride) : undefined,
     xPct,
     yPct,
     widthPct,
-    fontFamily: firstFontFamily(cs.fontFamily, cfg.bodyFont),
-    fontSizePt,
-    color: rgbToHex(cs.color),
+    fontFamily: typo.fontFamily,
+    fontSizePt: typo.fontSizePt,
+    color: typo.color,
     textOpacity: 100,
     bgColor: 'transparent',
     fillOpacity: 100,
@@ -79,13 +249,13 @@ function buildBoxFromElement(
     borderWidthPx: 0,
     strokeStyle: 'solid',
     strokeOpacity: 100,
-    bold,
-    italic: cs.fontStyle === 'italic',
-    underline: cs.textDecorationLine.includes('underline'),
-    lineHeight,
+    bold: typo.bold,
+    italic: typo.italic,
+    underline: typo.underline,
+    lineHeight: typo.lineHeight,
     letterSpacingPx: 0,
     shadow: 'none',
-    align: normalizeAlign(cs.textAlign),
+    align: typo.align,
     rotationDeg: 0,
     paddingPx: 0,
     zIndex,
@@ -97,9 +267,9 @@ function buildBoxFromElement(
 }
 
 /**
- * Measures the EXACT rendered screen position/typography of an official header/footer region
- * relative to `.ks-a4-paper`. When `splitLines` is true, each visible `<p>` line becomes its own
- * independent small TextBox sitting at its exact pixel-for-pixel spot (zero shift!).
+ * Measures the EXACT rendered screen position, per-line typography (fonts, colors, sizes, weights),
+ * nested inline spans, AND blank spacer gaps (like `h-11` signature space) of an official header/footer
+ * region relative to `.ks-a4-paper`. Detaching or splitting preserves 100% of formatting with zero shift!
  */
 export function captureRegionAsTextboxes(
   paperEl: HTMLElement | null,
@@ -113,27 +283,58 @@ export function captureRegionAsTextboxes(
   if (!regEl) return { wholeBox: null, lineBoxes: [], hasMultipleLines: false };
 
   const paperRect = paperEl.getBoundingClientRect();
+  const paperCssScale = paperRect.width / Math.max(paperEl.offsetWidth || 1, 1) || 1;
   const regLabel = regEl.getAttribute('data-ks-region-label') || regionId;
   const zoomFactor = effectiveZoom && effectiveZoom > 0 ? effectiveZoom : cfg.scalePct / 100 || 1;
-  const pEls = Array.from(regEl.querySelectorAll('p')).filter((p) => {
-    const txt = (p.innerText || p.textContent || '').trim();
-    const rect = p.getBoundingClientRect();
-    return Boolean(txt) && rect.width > 0 && rect.height > 0;
-  });
 
+  const blocks = collectVisualBlocks(regEl);
   const lineBoxes: PrintTextboxObject[] = [];
-  pEls.forEach((p, idx) => {
+  const wholeHtmlParts: string[] = [];
+  const wholeTextParts: string[] = [];
+  let textCount = 0;
+
+  blocks.forEach((blk) => {
+    if (blk.kind === 'spacer') {
+      const hPx = Math.max(4, blk.el.getBoundingClientRect().height / paperCssScale);
+      wholeHtmlParts.push(`<div style="height: ${hPx.toFixed(1)}px"></div>`);
+      return;
+    }
+
+    const txt = (blk.el.innerText || blk.el.textContent || '').trim();
+    if (!txt) return;
+    textCount += 1;
+
+    const typo = extractTypographyStyle(blk.el, zoomFactor, cfg.bodyFont);
+    const inline = serializeInlineChildren(blk.el, typo, zoomFactor, cfg.bodyFont);
+    wholeHtmlParts.push(`<div style="${typo.cssText}">${inline.html}</div>`);
+    wholeTextParts.push(txt);
+
+    const lineRichHtml = inline.hasNestedStyles
+      ? `<div style="${typo.cssText}">${inline.html}</div>`
+      : undefined;
+
     const box = buildBoxFromElement(
-      p,
+      blk.el,
       paperRect,
       cfg,
-      existingMaxZ + idx + 1,
+      existingMaxZ + textCount,
       zoomFactor,
-      pEls.length > 1 ? `${regLabel} #${idx + 1}` : regLabel
+      regLabel,
+      txt,
+      lineRichHtml,
+      0.6
     );
     if (box) lineBoxes.push(box);
   });
 
+  // Update labels when split into multiple lines
+  if (lineBoxes.length > 1) {
+    lineBoxes.forEach((b, i) => {
+      b.label = `${regLabel} #${i + 1}`;
+    });
+  }
+
+  const wholeRichHtml = wholeHtmlParts.length > 0 ? sanitizePrintRichHtml(wholeHtmlParts.join('')) : undefined;
   const wholeBox = buildBoxFromElement(
     regEl,
     paperRect,
@@ -141,7 +342,9 @@ export function captureRegionAsTextboxes(
     existingMaxZ + 1,
     zoomFactor,
     regLabel,
-    pEls.length > 0 ? pEls.map((p) => (p.innerText || p.textContent || '').trim()).join('\n') : undefined
+    wholeTextParts.length > 0 ? wholeTextParts.join('\n') : undefined,
+    wholeRichHtml,
+    0.8
   );
 
   return {
@@ -152,15 +355,62 @@ export function captureRegionAsTextboxes(
 }
 
 /**
- * Splits an existing TextBox into small independent line boxes positioned at the EXACT
- * vertical coordinates of each line inside the original box (preserving blank-line gaps).
- * Everything else on the A4 sheet stays in the exact same place.
+ * Splits an existing TextBox (plain OR rich HTML with mixed fonts/colors/spacers) into small
+ * independent line boxes positioned at each line's EXACT rendered Y coordinate on `.ks-a4-paper`.
  */
 export function captureSplitTextboxLines(
   paperEl: HTMLElement | null,
   source: PrintTextboxObject,
   existingMaxZ: number
 ): PrintTextboxObject[] | null {
+  // 1. Rich HTML TextBox: preserve every line's exact font, color, bold, inline spans & spacer gap offset!
+  if (source.richHtml) {
+    const entries = splitRichHtmlLines(source.richHtml);
+    const nonSpacerEntries = entries
+      .map((entry, domIdx) => ({ entry, domIdx }))
+      .filter((x) => !x.entry.isSpacer && x.entry.text.length > 0);
+
+    if (nonSpacerEntries.length < 2) return null;
+
+    const boxEl = paperEl?.querySelector(`[data-ks-textbox="${source.id}"]`) as HTMLElement | null;
+    const rtEl = boxEl?.querySelector('.ks-rt-content') as HTMLElement | null;
+    const domChildren = rtEl ? Array.from(rtEl.children) : [];
+    const paperRect = paperEl?.getBoundingClientRect();
+    const stamp = Date.now();
+
+    return nonSpacerEntries.map(({ entry, domIdx }, idx) => {
+      let yPct = source.yPct + idx * Math.max(3.2, source.fontSizePt * (source.lineHeight || 1.45) * 0.25);
+      const matchedDom = domChildren[domIdx] as HTMLElement | undefined;
+      if (paperRect && paperRect.height > 0 && matchedDom) {
+        const lineRect = matchedDom.getBoundingClientRect();
+        if (lineRect.height > 0) {
+          yPct = ((lineRect.top - paperRect.top) / paperRect.height) * 100;
+        }
+      }
+
+      const promoted = entry.topStyle;
+      return {
+        ...source,
+        id: `tb_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+        label: source.label ? `${source.label} #${idx + 1}` : entry.text.slice(0, 24),
+        text: entry.text,
+        richHtml: sanitizePrintRichHtml(entry.html),
+        fontFamily: promoted.fontFamily || source.fontFamily,
+        fontSizePt: promoted.fontSizePt || source.fontSizePt,
+        color: promoted.color || source.color,
+        bold: typeof promoted.bold === 'boolean' ? promoted.bold : source.bold,
+        italic: typeof promoted.italic === 'boolean' ? promoted.italic : source.italic,
+        underline: typeof promoted.underline === 'boolean' ? promoted.underline : source.underline,
+        xPct: source.xPct,
+        yPct: Number(Math.max(0, Math.min(96, yPct)).toFixed(2)),
+        heightPct: undefined,
+        paddingPx: source.borderWidthPx > 0 || source.bgColor !== 'transparent' ? Math.min(source.paddingPx, 2) : 0,
+        zIndex: existingMaxZ + idx + 1,
+      };
+    });
+  }
+
+  // 2. Plain text TextBox
   const rawLines = (source.text || '').split(/\r?\n/);
   const nonEmptyEntries = rawLines
     .map((txt, lineIdx) => ({ text: txt.trim(), lineIdx }))
@@ -168,13 +418,15 @@ export function captureSplitTextboxLines(
 
   if (nonEmptyEntries.length < 2) return null;
 
-  // Try measuring the actual rendered box height on `.ks-a4-paper` for exact per-line Y steps
   const boxEl = paperEl?.querySelector(`[data-ks-textbox="${source.id}"]`) as HTMLElement | null;
   if (paperEl && boxEl) {
     const paperRect = paperEl.getBoundingClientRect();
     const boxRect = boxEl.getBoundingClientRect();
     if (paperRect.height > 0 && boxRect.height > 0 && rawLines.length > 0) {
-      const topPaddingPct = ((source.paddingPx || 0) / Math.max(paperRect.height / ((paperRect.width / (paperEl.offsetWidth || 1)) || 1), 1)) * 100;
+      const topPaddingPct =
+        ((source.paddingPx || 0) /
+          Math.max(paperRect.height / (paperRect.width / (paperEl.offsetWidth || 1) || 1), 1)) *
+        100;
       const totalBoxHeightPct = (boxRect.height / paperRect.height) * 100;
       const innerHeightPct = Math.max(0.5, totalBoxHeightPct - topPaddingPct * 2);
       const stepYPct = innerHeightPct / rawLines.length;
@@ -185,6 +437,7 @@ export function captureSplitTextboxLines(
         id: `tb_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
         label: source.label ? `${source.label} #${idx + 1}` : entry.text.slice(0, 24),
         text: entry.text,
+        richHtml: undefined,
         xPct: source.xPct,
         yPct: Number(Math.min(96, source.yPct + topPaddingPct + entry.lineIdx * stepYPct).toFixed(2)),
         heightPct: undefined,

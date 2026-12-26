@@ -66,6 +66,8 @@ export interface PrintTextboxObject {
   id: string;
   label?: string;
   text: string;
+  /** Optional sanitized inline rich HTML (mixed fonts, colors, sizes, bold/italic/underline & spacer lines inside one TextBox). */
+  richHtml?: string;
   xPct: number;
   yPct: number;
   widthPct: number;
@@ -725,6 +727,8 @@ export function splitTextboxObjects(
         id: `tb_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
         label: source.label ? `${source.label} #${idx + 1}` : undefined,
         text,
+        richHtml: undefined,
+        heightPct: undefined,
         xPct: Number(curX.toFixed(2)),
         yPct: Number(curY.toFixed(2)),
         widthPct: Number(pieceW.toFixed(2)),
@@ -740,6 +744,8 @@ export function splitTextboxObjects(
     id: `tb_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
     label: source.label ? `${source.label} #${idx + 1}` : undefined,
     text,
+    richHtml: undefined,
+    heightPct: undefined,
     xPct: source.xPct,
     yPct: Number(Math.min(94, source.yPct + idx * estLineStepYPct).toFixed(2)),
     zIndex: baseZ + idx + 1,

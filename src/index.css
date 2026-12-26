@@ -482,6 +482,12 @@ input[type="number"].no-spinner {
   filter: grayscale(100%) contrast(1.05);
 }
 
+.ks-bw-print .ks-rt-content,
+.ks-bw-print .ks-rt-content * {
+  color: #000000 !important;
+  background-color: transparent !important;
+}
+
 .ks-print-body-styled {
   font-family: var(--kp-body-font, "Battambang", sans-serif);
   font-size: var(--kp-body-size, 8.5pt);

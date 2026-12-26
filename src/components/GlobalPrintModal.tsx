@@ -58,7 +58,7 @@ import {
   splitTextboxObjects,
 } from '../utils/printConfig';
 import { AppDatePicker } from './ui/SystemControls';
-import { PrintCanvasOverlay } from './PrintCanvasOverlay';
+import { PrintCanvasOverlay, RichSelectionHandle } from './PrintCanvasOverlay';
 import { KhmerFontPicker, SelectionInspectorPanel } from './PrintEditorControls';
 import { PrintDataPanel } from './PrintDataPanel';
 import {
@@ -160,6 +160,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const canvasScrollRef = useRef<HTMLDivElement>(null);
   const dragSnapshotRef = useRef<GlobalPrintConfig | null>(null);
   const measureAutoFitRef = useRef<(() => void) | null>(null);
+  const richSelectionRef = useRef<RichSelectionHandle | null>(null);
+  const [richSelectionMeta, setRichSelectionMeta] = useState<{ tbId: string; text: string } | null>(null);
   const loadedScopeRef = useRef<string | null>(null);
   const skipNextSaveRef = useRef<boolean>(true);
   const scopeKey = `${open ? '1' : '0'}::${scope || '__default__'}`;
@@ -177,6 +179,25 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const effectiveContentZoom = Number(
     ((cfg.scalePct / 100) * (cfg.autoFitWidth !== false ? autoWidthScale : 1)).toFixed(4)
   );
+
+  const handleRichSelectionChange = useCallback((handle: RichSelectionHandle | null) => {
+    richSelectionRef.current = handle;
+    setRichSelectionMeta(
+      handle && handle.selectedText.trim()
+        ? { tbId: handle.tbId, text: handle.selectedText }
+        : null
+    );
+  }, []);
+
+  const handleApplyRichSelection = useCallback((patch: Parameters<RichSelectionHandle['applyStyle']>[0]) => {
+    return richSelectionRef.current ? richSelectionRef.current.applyStyle(patch) : false;
+  }, []);
+
+  const handleClearRichSelection = useCallback(() => {
+    richSelectionRef.current?.clearSelection();
+    richSelectionRef.current = null;
+    setRichSelectionMeta(null);
+  }, []);
 
   // Refresh scoped config when modal opens for a different report/period
   useEffect(() => {
@@ -1288,6 +1309,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onSplitTextbox={handleSplitTextbox}
           onDetachRegion={handleDetachRegion}
           onOpenDataTab={() => setActiveTab('data')}
+          richSelectionMeta={richSelectionMeta}
+          onApplyRichSelection={handleApplyRichSelection}
+          onClearRichSelection={handleClearRichSelection}
         />
       )}
 
@@ -2059,7 +2083,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         {/* Main 2-Pane Workspace */}
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden relative">
           {/* Desktop Left Word/Canva Sidebar */}
-          <aside className="hidden lg:block w-[348px] shrink-0 border-r border-slate-200 bg-white overflow-y-auto p-3.5 no-print">
+          <aside
+            data-ks-keep-edit="1"
+            className="hidden lg:block w-[348px] shrink-0 border-r border-slate-200 bg-white overflow-y-auto p-3.5 no-print"
+          >
             {controlsContent}
           </aside>
 
@@ -2164,6 +2191,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       const tb = cfg.textboxes.find((x) => x.id === id);
                       if (tb) handleSplitTextbox(id, /\r?\n/.test(tb.text) ? 'lines' : 'words');
                     }}
+                    onRichSelectionChange={handleRichSelectionChange}
                     onCommitDrag={commitPendingDrag}
                   />
 
@@ -2198,7 +2226,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
           {/* Mobile Canva-Style Half-Height Inspector Sheet (leaves A4 visible above!) */}
           {mobileSheetOpen && (
-            <div className="lg:hidden absolute inset-x-0 bottom-[56px] max-h-[48dvh] bg-white border-t-2 border-indigo-500 rounded-t-3xl shadow-2xl flex flex-col z-[65] no-print overflow-hidden">
+            <div
+              data-ks-keep-edit="1"
+              className="lg:hidden absolute inset-x-0 bottom-[56px] max-h-[48dvh] bg-white border-t-2 border-indigo-500 rounded-t-3xl shadow-2xl flex flex-col z-[65] no-print overflow-hidden"
+            >
               <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-2 bg-slate-50">
                 <span className="text-xs font-extrabold text-slate-900 truncate">
                   {TABS.find((t) => t.id === activeTab)?.label}

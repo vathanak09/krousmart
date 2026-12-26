@@ -21,6 +21,7 @@ import {
   resolveTeacherContact,
 } from './OfficialPrintFrame';
 import { GlobalPrintModal } from './GlobalPrintModal';
+import { PrintLiveDataField } from '../utils/printConfig';
 import { AttendanceSeatingGrid } from './AttendanceSeatingGrid';
 
 type ReportMode = 'daily' | 'weekly' | 'monthly';
@@ -664,6 +665,35 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
     </>
   );
 
+  const attendanceLiveData: PrintLiveDataField[] = useMemo(() => {
+    const base: PrintLiveDataField[] = [
+      { key: 'class_name', label: 'ឈ្មោះថ្នាក់', group: 'សាលា & ថ្នាក់', value: activeClass.name },
+      { key: 'grade_level', label: 'កម្រិតថ្នាក់', group: 'សាលា & ថ្នាក់', value: activeClass.gradeLevel },
+      { key: 'total_students', label: 'សិស្សសរុប', group: 'ស្ថិតិ & លទ្ធផល', value: String(classStudents.length) },
+      { key: 'female_students', label: 'សិស្សស្រី', group: 'ស្ថិតិ & លទ្ធផល', value: String(classStudents.filter((s) => s.gender === 'ស្រី').length) },
+    ];
+    if (mode === 'daily') {
+      base.push(
+        { key: 'period_label', label: 'កាលបរិច្ឆេទ', group: 'របាយការណ៍ & ថ្ងៃខែ', value: selectedDate },
+        { key: 'present_count', label: 'វត្តមាន (✓)', group: 'ស្ថិតិ & លទ្ធផល', value: dailyData.hasRecord ? String(dailyData.presentCount) : '—' },
+        { key: 'permission_count', label: 'ច្បាប់ (P)', group: 'ស្ថិតិ & លទ្ធផល', value: dailyData.hasRecord ? String(dailyData.permList.length) : '—' },
+        { key: 'absent_count', label: 'អត់ច្បាប់ (A)', group: 'ស្ថិតិ & លទ្ធផល', value: dailyData.hasRecord ? String(dailyData.absentList.length) : '—' }
+      );
+    } else if (mode === 'weekly') {
+      base.push(
+        { key: 'period_label', label: 'សប្តាហ៍', group: 'របាយការណ៍ & ថ្ងៃខែ', value: `${weekDays[0]?.iso} → ${weekDays[5]?.iso}` },
+        { key: 'recorded_days', label: 'ថ្ងៃបានស្រង់', group: 'ស្ថិតិ & លទ្ធផល', value: String(weeklyData.recordedDays) }
+      );
+    } else {
+      base.push(
+        { key: 'period_label', label: 'ខែ', group: 'របាយការណ៍ & ថ្ងៃខែ', value: selectedMonth },
+        { key: 'recorded_days', label: 'ថ្ងៃបានស្រង់', group: 'ស្ថិតិ & លទ្ធផល', value: String(monthlyData.recordedDays) },
+        { key: 'attendance_rate', label: 'អត្រាវត្តមានរួម', group: 'ស្ថិតិ & លទ្ធផល', value: `${monthlyData.overallRate}%` }
+      );
+    }
+    return base;
+  }, [activeClass, classStudents, mode, selectedDate, dailyData, weekDays, weeklyData.recordedDays, selectedMonth, monthlyData]);
+
   return (
     <div className="space-y-4">
       {/* Controls Bar */}
@@ -815,6 +845,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
         defaultColumnMode="single"
         defaultVerticalHeaders={false}
         hideColumnMode
+        liveData={attendanceLiveData}
         homeroomTeacher={resolvedTeacherName}
         teacherPhone={resolvedTeacherPhone}
         exportFileName={`attendance-${mode}-${activeClass.name}-${mode === 'monthly' ? selectedMonth : selectedDate}`}

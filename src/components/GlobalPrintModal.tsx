@@ -8,6 +8,7 @@ import {
   BookmarkPlus,
   Bold,
   Calendar,
+  Database,
   FileText,
   ImageDown,
   Maximize2,
@@ -30,6 +31,8 @@ import {
 } from '../utils/khmerDate';
 import {
   BUILT_IN_PRINT_PRESETS,
+  buildBaseLiveDataFields,
+  buildDetachedRegionTextboxes,
   buildDynamicTableOverrideCss,
   buildPrintCssVars,
   computeAutoFitPrintPatch,
@@ -38,16 +41,22 @@ import {
   GlobalPrintConfig,
   loadCustomPrintPresets,
   loadSavedPrintConfig,
+  PrintCustomVar,
   PrintElementStyle,
+  PrintLiveDataField,
   PrintPreset,
+  PrintRegionId,
   PrintSelection,
   PrintTextboxObject,
+  resolveLiveTokens,
   saveCustomPrintPresets,
   savePrintConfig,
+  splitTextboxObjects,
 } from '../utils/printConfig';
 import { AppDatePicker } from './ui/SystemControls';
 import { PrintCanvasOverlay } from './PrintCanvasOverlay';
 import { KhmerFontPicker, SelectionInspectorPanel } from './PrintEditorControls';
+import { PrintDataPanel } from './PrintDataPanel';
 
 interface GlobalPrintModalProps {
   open: boolean;
@@ -65,6 +74,8 @@ interface GlobalPrintModalProps {
   hideColumnMode?: boolean;
   /** Show toggle for school-wide grade rank column (e.g. OfficialBreakdownSheet) */
   showSchoolRankToggle?: boolean;
+  /** Live report-specific data fields available for {{token}} injection in the Data tab */
+  liveData?: PrintLiveDataField[];
   homeroomTeacher?: string;
   teacherPhone?: string;
   /** Download filename prefix when exporting PNG */
@@ -72,7 +83,7 @@ interface GlobalPrintModalProps {
   renderContent: (cfg: GlobalPrintConfig) => React.ReactNode;
 }
 
-type PrintTab = 'select' | 'page' | 'font' | 'table' | 'header';
+type PrintTab = 'data' | 'select' | 'page' | 'font' | 'table' | 'header';
 
 const TITLE_COLOR_SWATCHES = ['#1d4ed8', '#0f172a', '#b91c1c', '#047857', '#6d28d9'];
 const BORDER_COLOR_SWATCHES = ['#000000', '#334155', '#64748b'];
@@ -91,6 +102,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   defaultVerticalHeaders,
   hideColumnMode = false,
   showSchoolRankToggle = false,
+  liveData = [],
   homeroomTeacher,
   teacherPhone,
   exportFileName = 'krou-smart-report',
@@ -112,6 +124,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [activeTab, setActiveTab] = useState<PrintTab>('page');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [selection, setSelection] = useState<PrintSelection>(null);
+  const [showRawTokens, setShowRawTokens] = useState(false);
   const [viewZoom, setViewZoom] = useState<'fit' | number>('fit');
   const [fitScale, setFitScale] = useState(1);
 
@@ -160,6 +173,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     setPast([]);
     setFuture([]);
     setSelection(null);
+    setShowRawTokens(false);
     setMobileSheetOpen(false);
     ensureKhmerFontsLoaded([], true);
   }, [
@@ -505,6 +519,205 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     [updateCfg]
   );
 
+  // Merge built-in school/date/teacher fields + caller report liveData + user customVars
+  const liveFields = useMemo(
+    () => buildBaseLiveDataFields(cfg, settings, liveData),
+    [cfg, settings, liveData]
+  );
+  const liveMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    liveFields.forEach((f) => {
+      map[f.key] = f.value;
+    });
+    return map;
+  }, [liveFields]);
+
+  const handleToggleLockTextbox = useCallback(
+    (id: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        textboxes: prev.textboxes.map((t) => (t.id === id ? { ...t, locked: !t.locked } : t)),
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleToggleHideTextbox = useCallback(
+    (id: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        textboxes: prev.textboxes.map((t) => (t.id === id ? { ...t, hidden: !t.hidden } : t)),
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleSplitTextbox = useCallback(
+    (
+      id: string,
+      mode: 'lines' | 'paragraphs' | 'words' | 'delimiter',
+      delimiter?: string,
+      layout?: 'vertical' | 'horizontal'
+    ) => {
+      const src = cfg.textboxes.find((t) => t.id === id);
+      if (!src) return;
+      const maxZ = cfg.textboxes.reduce((m, t) => Math.max(m, t.zIndex || 10), 10);
+      const pieces = splitTextboxObjects(src, mode, { delimiter, layout, existingMaxZ: maxZ });
+      if (!pieces) {
+        showNotice('មិនអាចបំបែកបានទេ (មានតិចជាង ២ ផ្នែក)');
+        return;
+      }
+      updateCfg((prev) => ({
+        ...prev,
+        textboxes: [...prev.textboxes.filter((t) => t.id !== id), ...pieces],
+      }));
+      setSelection({ kind: 'textbox', id: pieces[0].id });
+      showNotice(`បានបំបែកជា ${pieces.length} TextBox ដាច់ដោយឡែក`);
+    },
+    [cfg.textboxes, updateCfg, showNotice]
+  );
+
+  const handleInjectToken = useCallback(
+    (tokenKey: string, target: 'new_box' | 'selected_box' | 'title' | 'subtitle') => {
+      const token = `{{${tokenKey}}}`;
+      if (target === 'title') {
+        patchCfg({ customTitle: `${cfg.customTitle}${cfg.customTitle ? ' ' : ''}${token}` });
+        showNotice(`បានបញ្ចូល ${token} ក្នុងចំណងជើង`);
+        return;
+      }
+      if (target === 'subtitle') {
+        patchCfg({ customSubtitle: `${cfg.customSubtitle}${cfg.customSubtitle ? ' ' : ''}${token}` });
+        showNotice(`បានបញ្ចូល ${token} ក្នុងចំណងជើងរង`);
+        return;
+      }
+      if (target === 'selected_box' && selection?.kind === 'textbox') {
+        updateCfg((prev) => ({
+          ...prev,
+          textboxes: prev.textboxes.map((t) =>
+            t.id === selection.id
+              ? {
+                  ...t,
+                  text: `${t.text}${t.text && !t.text.endsWith(' ') && !t.text.endsWith('\n') ? ' ' : ''}${token}`,
+                }
+              : t
+          ),
+        }));
+        showNotice(`បានបញ្ចូល ${token} ក្នុង TextBox`);
+        return;
+      }
+      const fieldMeta = liveFields.find((f) => f.key === tokenKey);
+      const newTb = createDefaultTextbox(cfg.textboxes.length, {
+        label: fieldMeta?.label || tokenKey,
+        text: fieldMeta ? `${fieldMeta.label}៖ ${token}` : token,
+        fontSizePt: Math.max(8.5, cfg.bodySizePt),
+        widthPct: 34,
+        align: 'left',
+      });
+      updateCfg((prev) => ({ ...prev, textboxes: [...prev.textboxes, newTb] }));
+      setSelection({ kind: 'textbox', id: newTb.id });
+      showNotice(`បានបង្កើត TextBox ទិន្នន័យរស់ ${token}`);
+    },
+    [cfg.customTitle, cfg.customSubtitle, cfg.textboxes.length, cfg.bodySizePt, selection, liveFields, patchCfg, updateCfg, showNotice]
+  );
+
+  const handleInjectSummaryPreset = useCallback(
+    (splitLines: boolean) => {
+      const has = (k: string) => Object.prototype.hasOwnProperty.call(liveMap, k);
+      const lines: string[] = [];
+      if (has('total_students')) {
+        lines.push(
+          has('female_students')
+            ? '~ បញ្ចប់បញ្ជីត្រឹមចំនួន {{total_students}}នាក់ ក្នុងនោះ ស្រីចំនួន {{female_students}}នាក់ ។'
+            : '~ សិស្សសរុប៖ {{total_students}} នាក់'
+        );
+      }
+      if (has('grade_a')) {
+        lines.push('~ និទ្ទេសA ៖ {{grade_a}} នាក់ (ស្រី {{grade_a_female}})');
+        lines.push('~ និទ្ទេសB ៖ {{grade_b}} នាក់ (ស្រី {{grade_b_female}})');
+        lines.push('~ និទ្ទេសC ៖ {{grade_c}} នាក់ (ស្រី {{grade_c_female}})');
+        lines.push('~ និទ្ទេសD ៖ {{grade_d}} នាក់ (ស្រី {{grade_d_female}})');
+        lines.push('~ និទ្ទេសE ៖ {{grade_e}} នាក់ (ស្រី {{grade_e_female}})');
+        lines.push('~ និទ្ទេសF ៖ {{grade_f}} នាក់ (ស្រី {{grade_f_female}})');
+      }
+      if (has('passed_total')) {
+        lines.push('~ ជាប់ ៖ {{passed_total}} នាក់ (ស្រី {{passed_female}}) {{pass_rate}}');
+      }
+      if (has('failed_total')) {
+        lines.push('~ ធ្លាក់ ៖ {{failed_total}} នាក់ (ស្រី {{failed_female}}) {{fail_rate}}');
+      }
+      if (lines.length === 0) return;
+
+      const baseBox = createDefaultTextbox(cfg.textboxes.length, {
+        label: 'សង្ខេបស្ថិតិរស់',
+        text: lines.join('\n'),
+        xPct: 5,
+        yPct: 72,
+        widthPct: 42,
+        fontFamily: cfg.bodyFont,
+        fontSizePt: cfg.bodySizePt,
+        align: 'left',
+        lineHeight: 1.5,
+      });
+
+      if (!splitLines) {
+        updateCfg((prev) => ({ ...prev, textboxes: [...prev.textboxes, baseBox] }));
+        setSelection({ kind: 'textbox', id: baseBox.id });
+        showNotice('បានបញ្ចូលប្លុកស្ថិតិរស់ ១');
+        return;
+      }
+
+      const maxZ = cfg.textboxes.reduce((m, t) => Math.max(m, t.zIndex || 10), 10);
+      const pieces = splitTextboxObjects(baseBox, 'lines', { layout: 'vertical', existingMaxZ: maxZ });
+      const created = pieces || [baseBox];
+      updateCfg((prev) => ({ ...prev, textboxes: [...prev.textboxes, ...created] }));
+      setSelection({ kind: 'textbox', id: created[0].id });
+      showNotice(`បានបង្កើត ${created.length} TextBox ស្ថិតិរស់ដាច់ដោយឡែក`);
+    },
+    [liveMap, cfg.textboxes, cfg.bodyFont, cfg.bodySizePt, updateCfg, showNotice]
+  );
+
+  const handleDetachRegion = useCallback(
+    (regionId: PrintRegionId) => {
+      const liveKeys = new Set(Object.keys(liveMap));
+      const newBoxes = buildDetachedRegionTextboxes(regionId, cfg, cfg.textboxes.length, liveKeys);
+      updateCfg((prev) => ({
+        ...prev,
+        regionStyles: {
+          ...(prev.regionStyles || {}),
+          [regionId]: { ...(prev.regionStyles?.[regionId] || {}), hidden: true },
+        },
+        textboxes: [...prev.textboxes, ...newBoxes],
+      }));
+      if (newBoxes[0]) {
+        setSelection({ kind: 'textbox', id: newBoxes[0].id });
+        setActiveTab('select');
+      }
+      showNotice('បានបំបែកជា TextBox — អាចទាញ Drag & កែបានសេរី');
+    },
+    [liveMap, cfg, updateCfg, showNotice]
+  );
+
+  const handleRestoreRegion = useCallback(
+    (regionId: PrintRegionId) => {
+      updateCfg((prev) => {
+        const nextRegions = { ...(prev.regionStyles || {}) };
+        if (nextRegions[regionId]) {
+          nextRegions[regionId] = { ...nextRegions[regionId], hidden: false };
+        }
+        return { ...prev, regionStyles: nextRegions };
+      });
+      showNotice('បានស្ដារតំបន់ដើមឡើងវិញ');
+    },
+    [updateCfg, showNotice]
+  );
+
+  const handleChangeCustomVars = useCallback(
+    (vars: PrintCustomVar[]) => {
+      patchCfg({ customVars: vars });
+    },
+    [patchCfg]
+  );
+
   // Paper click delegation (select ANY region, column, or row across ALL report components)
   const handlePaperClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -725,6 +938,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const handlePrint = () => {
     setSelection(null);
+    setShowRawTokens(false);
     document.documentElement.classList.add('ks-printing-modal-html');
     document.body.classList.add('ks-printing-modal');
 
@@ -773,6 +987,20 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   if (!open) return null;
 
   const cssVars = buildPrintCssVars(cfg);
+  // Resolve {{tokens}} inside header/title/subtitle passed to the document renderer unless viewing raw tags on screen
+  const shouldResolveText = exportingPng || !showRawTokens;
+  const resolvedCfg: GlobalPrintConfig = useMemo(() => {
+    if (!shouldResolveText) return cfg;
+    return {
+      ...cfg,
+      customTitle: resolveLiveTokens(cfg.customTitle, liveMap),
+      customSubtitle: resolveLiveTokens(cfg.customSubtitle, liveMap),
+      deptLine1: resolveLiveTokens(cfg.deptLine1, liveMap),
+      deptLine2: resolveLiveTokens(cfg.deptLine2, liveMap),
+      schoolLine3: resolveLiveTokens(cfg.schoolLine3, liveMap),
+    };
+  }, [cfg, liveMap, shouldResolveText]);
+
   // Decouple monitor/phone preview zoom (`viewZoom`) from document print scale (`cfg.scalePct`).
   // `cfg.scalePct` is applied as CSS `zoom` inside `.ks-a4-content` identically in Modal, PNG, and Chrome Print Preview!
   const effectivePreviewScale =
@@ -781,17 +1009,18 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const paperPxH = paperMinHeightMm * 3.7795275591;
 
   const TABS: Array<{ id: PrintTab; label: string; icon: React.ReactNode }> = [
+    { id: 'data', label: 'ទិន្នន័យ', icon: <Database className="h-3.5 w-3.5" /> },
     { id: 'select', label: 'ជ្រើស', icon: <MousePointerClick className="h-3.5 w-3.5" /> },
     { id: 'page', label: 'ទំព័រ', icon: <FileText className="h-3.5 w-3.5" /> },
     { id: 'font', label: 'អក្សរ', icon: <Type className="h-3.5 w-3.5" /> },
     { id: 'table', label: 'តារាង', icon: <Table2 className="h-3.5 w-3.5" /> },
-    { id: 'header', label: 'ក្បាល/ថ្ងៃ', icon: <Calendar className="h-3.5 w-3.5" /> },
+    { id: 'header', label: 'ក្បាល', icon: <Calendar className="h-3.5 w-3.5" /> },
   ];
 
   const controlsContent = (
     <div className="space-y-3.5 text-xs">
-      {/* Quick Object Add + Preset Bar (shown on non-select tabs or desktop) */}
-      {activeTab !== 'select' && (
+      {/* Quick Object Add + Preset Bar (shown on non-select/non-data tabs) */}
+      {activeTab !== 'select' && activeTab !== 'data' && (
         <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-extrabold text-slate-700">ទម្រង់គំរូ (Presets)</span>
@@ -856,13 +1085,13 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       )}
 
       {/* Desktop Category Tabs */}
-      <div className="hidden lg:grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1">
+      <div className="hidden lg:grid grid-cols-6 gap-0.5 rounded-xl bg-slate-100 p-1">
         {TABS.map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
-            className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] font-extrabold transition ${
+            className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[9.5px] font-extrabold transition ${
               activeTab === tab.id
                 ? 'bg-white text-indigo-700 shadow-xs'
                 : 'text-slate-500 hover:text-slate-800'
@@ -873,15 +1102,46 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             {tab.id === 'select' && selection && (
               <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-blue-600" />
             )}
+            {tab.id === 'data' && showRawTokens && (
+              <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            )}
           </button>
         ))}
       </div>
+
+      {/* TAB: LIVE DATA INJECTION, LAYERS & DETACH */}
+      {activeTab === 'data' && (
+        <PrintDataPanel
+          cfg={cfg}
+          liveFields={liveFields}
+          liveMap={liveMap}
+          selection={selection}
+          showRawTokens={showRawTokens}
+          onToggleShowRawTokens={() => setShowRawTokens((v) => !v)}
+          onInjectToken={handleInjectToken}
+          onInjectSummaryPreset={handleInjectSummaryPreset}
+          onDetachRegion={handleDetachRegion}
+          onRestoreRegion={handleRestoreRegion}
+          onSelectTextbox={(id) => {
+            setSelection({ kind: 'textbox', id });
+            setActiveTab('select');
+          }}
+          onToggleLockTextbox={handleToggleLockTextbox}
+          onToggleHideTextbox={handleToggleHideTextbox}
+          onDuplicateTextbox={handleDuplicateTextbox}
+          onSplitTextbox={(id, mode) => handleSplitTextbox(id, mode)}
+          onDeleteTextbox={handleDeleteTextbox}
+          onReorderTextbox={handleReorderTextbox}
+          onChangeCustomVars={handleChangeCustomVars}
+        />
+      )}
 
       {/* TAB 0: SELECTION / TEXTBOX INSPECTOR */}
       {activeTab === 'select' && (
         <SelectionInspectorPanel
           cfg={cfg}
           selection={selection}
+          liveFields={liveFields}
           onChangeSelection={setSelection}
           onPatchCfg={patchCfg}
           onUpdateElementStyle={handleUpdateElementStyle}
@@ -889,7 +1149,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onUpdateTextbox={handleUpdateTextbox}
           onDuplicateTextbox={handleDuplicateTextbox}
           onDeleteTextbox={handleDeleteTextbox}
+          onToggleLockTextbox={handleToggleLockTextbox}
+          onToggleHideTextbox={handleToggleHideTextbox}
           onReorderTextbox={handleReorderTextbox}
+          onSplitTextbox={handleSplitTextbox}
+          onDetachRegion={handleDetachRegion}
+          onOpenDataTab={() => setActiveTab('data')}
         />
       )}
 
@@ -1679,7 +1944,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     className="ks-a4-content"
                     style={cfg.scalePct !== 100 ? { zoom: cfg.scalePct / 100 } : undefined}
                   >
-                    {renderContent(cfg)}
+                    {renderContent(resolvedCfg)}
                   </div>
 
                   {/* Free-floating draggable TextBox objects */}
@@ -1689,6 +1954,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     paperRef={paperRef}
                     bw={cfg.colorMode === 'bw'}
                     hideChrome={exportingPng}
+                    liveMap={liveMap}
+                    showRawTokens={showRawTokens && !exportingPng}
                     onSelect={(id) => {
                       setSelection({ kind: 'textbox', id });
                       setActiveTab('select');
@@ -1699,6 +1966,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     onUpdate={handleUpdateTextbox}
                     onDuplicate={handleDuplicateTextbox}
                     onDelete={handleDeleteTextbox}
+                    onToggleLock={handleToggleLockTextbox}
+                    onQuickSplit={(id) => {
+                      const tb = cfg.textboxes.find((x) => x.id === id);
+                      if (tb) handleSplitTextbox(id, /\r?\n/.test(tb.text) ? 'lines' : 'words');
+                    }}
                     onCommitDrag={commitPendingDrag}
                   />
 
@@ -1756,15 +2028,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
           )}
 
-          {/* Mobile Pinned Canva Bottom Dock */}
-          <div className="lg:hidden shrink-0 border-t border-slate-200 bg-white px-1.5 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] grid grid-cols-6 gap-1 no-print">
+          {/* Mobile Pinned Canva Bottom Dock (7 compact items fit cleanly at 360px!) */}
+          <div className="lg:hidden shrink-0 border-t border-slate-200 bg-white px-1 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] grid grid-cols-7 gap-0.5 no-print">
             <button
               type="button"
               onClick={handleAddTextbox}
-              className="flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[9.5px] font-extrabold text-indigo-700 bg-indigo-50"
+              className="flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[8.5px] font-extrabold text-indigo-700 bg-indigo-50 min-w-0"
             >
-              <Plus className="h-4 w-4" />
-              <span>TextBox</span>
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate max-w-full">Text</span>
             </button>
             {TABS.map((tab) => {
               const isOpen = mobileSheetOpen && activeTab === tab.id;
@@ -1780,14 +2052,17 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       setMobileSheetOpen(true);
                     }
                   }}
-                  className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[9.5px] font-extrabold transition ${
+                  className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[8.5px] font-extrabold transition min-w-0 ${
                     isOpen ? 'bg-slate-900 text-white' : 'text-slate-600'
                   }`}
                 >
                   {tab.icon}
                   <span className="truncate max-w-full">{tab.label}</span>
                   {tab.id === 'select' && selection && !isOpen && (
-                    <span className="absolute top-0.5 right-1.5 h-1.5 w-1.5 rounded-full bg-blue-600" />
+                    <span className="absolute top-0.5 right-1 h-1.5 w-1.5 rounded-full bg-blue-600" />
+                  )}
+                  {tab.id === 'data' && showRawTokens && !isOpen && (
+                    <span className="absolute top-0.5 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
                   )}
                 </button>
               );

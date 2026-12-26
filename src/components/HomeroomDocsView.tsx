@@ -23,6 +23,7 @@ import {
   resolveTeacherContact,
 } from './OfficialPrintFrame';
 import { GlobalPrintModal } from './GlobalPrintModal';
+import { PrintLiveDataField } from '../utils/printConfig';
 
 export type HomeroomDocKey =
   | 'student_list'
@@ -326,6 +327,18 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
     </div>
   );
 
+  const homeroomLiveData: PrintLiveDataField[] = useMemo(
+    () => [
+      { key: 'class_name', label: 'ឈ្មោះថ្នាក់', group: 'សាលា & ថ្នាក់', value: activeClass.name },
+      { key: 'grade_level', label: 'កម្រិតថ្នាក់', group: 'សាលា & ថ្នាក់', value: activeClass.gradeLevel },
+      { key: 'room_number', label: 'លេខបន្ទប់', group: 'សាលា & ថ្នាក់', value: activeClass.roomNumber || '—' },
+      { key: 'total_students', label: 'សិស្សសរុប', group: 'ស្ថិតិ & លទ្ធផល', value: String(activeStudents.length) },
+      { key: 'female_students', label: 'សិស្សស្រី', group: 'ស្ថិតិ & លទ្ធផល', value: String(femaleCount) },
+      { key: 'male_students', label: 'សិស្សប្រុស', group: 'ស្ថិតិ & លទ្ធផល', value: String(Math.max(0, activeStudents.length - femaleCount)) },
+    ],
+    [activeClass, activeStudents.length, femaleCount]
+  );
+
   const renderDocPrintModal = (spec: {
     title: string;
     subtitle: string;
@@ -345,6 +358,7 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
       defaultColumnMode="single"
       defaultVerticalHeaders={false}
       hideColumnMode
+      liveData={homeroomLiveData}
       homeroomTeacher={resolvedTeacherName}
       teacherPhone={resolvedTeacherPhone}
       exportFileName={`${activeClass.name}-${docKey}`}

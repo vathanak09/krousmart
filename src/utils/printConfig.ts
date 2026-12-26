@@ -6,13 +6,23 @@ import {
   getLocalTodayIso,
 } from './khmerDate';
 
+export type PrintBorderStyle = 'solid' | 'dashed' | 'dotted' | 'double';
+
 export interface PrintElementStyle {
   fontFamily?: string;
   fontSizePt?: number;
   color?: string;
   bgColor?: string;
+  bgOpacity?: number;
+  borderColor?: string;
+  borderWidthPx?: number;
+  borderStyle?: PrintBorderStyle;
+  borderRadiusPx?: number;
   bold?: boolean;
   italic?: boolean;
+  underline?: boolean;
+  lineHeight?: number;
+  letterSpacingPx?: number;
   align?: 'left' | 'center' | 'right';
   widthMm?: number;
   heightMm?: number;
@@ -23,6 +33,7 @@ export interface PrintElementStyle {
 
 export interface PrintTextboxObject {
   id: string;
+  label?: string;
   text: string;
   xPct: number;
   yPct: number;
@@ -30,30 +41,56 @@ export interface PrintTextboxObject {
   fontFamily: string;
   fontSizePt: number;
   color: string;
+  textOpacity?: number;
   bgColor: string;
+  fillOpacity?: number;
   borderColor: string;
   borderWidthPx: number;
+  strokeStyle?: PrintBorderStyle;
+  strokeOpacity?: number;
   bold: boolean;
   italic: boolean;
+  underline?: boolean;
+  lineHeight?: number;
+  letterSpacingPx?: number;
+  shadow?: 'none' | 'soft' | 'strong';
   align: 'left' | 'center' | 'right';
   rotationDeg: number;
   paddingPx: number;
   zIndex: number;
   borderRadiusPx: number;
+  locked?: boolean;
+  hidden?: boolean;
+  autoHideInPrint?: boolean;
 }
+
+export interface PrintLiveDataField {
+  key: string;
+  label: string;
+  group: string;
+  value: string;
+}
+
+export interface PrintCustomVar {
+  key: string;
+  label: string;
+  value: string;
+}
+
+export type PrintRegionId =
+  | 'dept'
+  | 'motto'
+  | 'title'
+  | 'subtitle'
+  | 'footer_summary'
+  | 'footer_principal'
+  | 'footer_teacher';
 
 export type PrintSelection =
   | null
   | {
       kind: 'region';
-      id:
-        | 'dept'
-        | 'motto'
-        | 'title'
-        | 'subtitle'
-        | 'footer_summary'
-        | 'footer_principal'
-        | 'footer_teacher';
+      id: PrintRegionId;
       label: string;
     }
   | {
@@ -120,11 +157,12 @@ export interface GlobalPrintConfig {
   fillBlankRows: boolean;
   nameColMinPx: number;
 
-  // Word/Canva per-element overrides & floating TextBox objects
+  // Word/Canva per-element overrides, floating TextBox objects & user-defined live variables
   colStyles: Record<string, PrintElementStyle>;
   rowStyles: Record<string, PrintElementStyle>;
   regionStyles: Record<string, PrintElementStyle>;
   textboxes: PrintTextboxObject[];
+  customVars: PrintCustomVar[];
 
   // Official Khmer header / footer & dates
   deptLine1: string;
@@ -295,6 +333,7 @@ export function createDefaultPrintConfig(
     rowStyles: {},
     regionStyles: {},
     textboxes: [],
+    customVars: [],
 
     deptLine1: settings.departmentName || 'មន្ទីរអប់រំ យុវជន និងកីឡា',
     deptLine2: '',
@@ -370,6 +409,7 @@ export function loadSavedPrintConfig(
       rowStyles: s.rowStyles && typeof s.rowStyles === 'object' ? s.rowStyles : {},
       regionStyles: s.regionStyles && typeof s.regionStyles === 'object' ? s.regionStyles : {},
       textboxes: Array.isArray(s.textboxes) ? s.textboxes : [],
+      customVars: Array.isArray(s.customVars) ? s.customVars : Array.isArray(g.customVars) ? g.customVars : [],
     };
   } catch {
     return base;
@@ -478,10 +518,40 @@ export function computeAutoFitPrintPatch(
   return { bodySizePt: 8, cellPaddingY: 1.5, scalePct: 92 };
 }
 
-export function createDefaultTextbox(existingCount: number): PrintTextboxObject {
+export function colorWithOpacity(color: string, opacityPct = 100): string {
+  const c = (color || '').trim();
+  if (!c || c === 'transparent') return 'transparent';
+  const alpha = Math.max(0, Math.min(1, opacityPct / 100));
+  if (alpha >= 0.999) return c;
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c);
+  if (hexMatch) {
+    let hex = hexMatch[1];
+    if (hex.length === 3) {
+      hex = hex
+        .split('')
+        .map((ch) => ch + ch)
+        .join('');
+    }
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
+  }
+  const rgbMatch = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/i.exec(c);
+  if (rgbMatch) {
+    return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${alpha.toFixed(2)})`;
+  }
+  return c;
+}
+
+export function createDefaultTextbox(
+  existingCount: number,
+  overrides?: Partial<PrintTextboxObject>
+): PrintTextboxObject {
   const offset = (existingCount % 5) * 3;
   return {
     id: `tb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    label: overrides?.label,
     text: 'អត្ថបទថ្មី (TextBox)',
     xPct: Math.min(60, 32 + offset),
     yPct: Math.min(72, 16 + offset),
@@ -489,17 +559,327 @@ export function createDefaultTextbox(existingCount: number): PrintTextboxObject 
     fontFamily: 'Kantumruy Pro',
     fontSizePt: 11,
     color: '#0f172a',
+    textOpacity: 100,
     bgColor: 'transparent',
-    borderColor: '#64748b',
+    fillOpacity: 100,
+    borderColor: '#334155',
     borderWidthPx: 0,
+    strokeStyle: 'solid',
+    strokeOpacity: 100,
     bold: false,
     italic: false,
+    underline: false,
+    lineHeight: 1.45,
+    letterSpacingPx: 0,
+    shadow: 'none',
     align: 'center',
     rotationDeg: 0,
     paddingPx: 4,
     zIndex: 10 + existingCount,
     borderRadiusPx: 4,
+    locked: false,
+    hidden: false,
+    autoHideInPrint: false,
+    ...overrides,
   };
+}
+
+export function extractTokenKeys(text: string): string[] {
+  if (!text) return [];
+  const matches = text.match(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g);
+  if (!matches) return [];
+  const set = new Set<string>();
+  matches.forEach((m) => {
+    const key = m.replace(/^\{\{\s*|\s*\}\}$/g, '').trim();
+    if (key) set.add(key);
+  });
+  return Array.from(set);
+}
+
+export function resolveLiveTokens(text: string, liveMap: Record<string, string>): string {
+  if (!text || !text.includes('{{')) return text;
+  return text.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, key: string) => {
+    return Object.prototype.hasOwnProperty.call(liveMap, key) ? liveMap[key] : match;
+  });
+}
+
+export function buildBaseLiveDataFields(
+  cfg: GlobalPrintConfig,
+  settings: SchoolSettings,
+  extraFields: PrintLiveDataField[] = []
+): PrintLiveDataField[] {
+  const base: PrintLiveDataField[] = [
+    { key: 'school_name', label: 'ឈ្មោះសាលា', group: 'សាលា & ថ្នាក់', value: cfg.schoolLine3 || settings.schoolName || '' },
+    { key: 'dept_line1', label: 'ក្បាលស្ថាប័ន ១', group: 'សាលា & ថ្នាក់', value: cfg.deptLine1 || settings.departmentName || '' },
+    { key: 'dept_line2', label: 'ក្បាលស្ថាប័ន ២', group: 'សាលា & ថ្នាក់', value: cfg.deptLine2 || '' },
+    { key: 'academic_year', label: 'ឆ្នាំសិក្សា', group: 'សាលា & ថ្នាក់', value: settings.academicYear || '' },
+    { key: 'place_name', label: 'ទីកន្លែង', group: 'សាលា & ថ្នាក់', value: cfg.placeName || settings.provinceOrCity || '' },
+    { key: 'motto_line1', label: 'បាវចនា ១', group: 'សាលា & ថ្នាក់', value: cfg.mottoLine1 || 'ព្រះរាជាណាចក្រកម្ពុជា' },
+    { key: 'motto_line2', label: 'បាវចនា ២', group: 'សាលា & ថ្នាក់', value: cfg.mottoLine2 || 'ជាតិ សាសនា ព្រះមហាក្សត្រ' },
+    { key: 'report_title', label: 'ចំណងជើង', group: 'របាយការណ៍ & ថ្ងៃខែ', value: cfg.customTitle || '' },
+    { key: 'report_subtitle', label: 'ចំណងជើងរង', group: 'របាយការណ៍ & ថ្ងៃខែ', value: cfg.customSubtitle || '' },
+    { key: 'khmer_lunar_date', label: 'ថ្ងៃចន្ទគតិខ្មែរ', group: 'របាយការណ៍ & ថ្ងៃខែ', value: cfg.teacherLunarDate || '' },
+    { key: 'khmer_solar_date', label: 'ថ្ងៃសុរិយគតិខ្មែរ', group: 'របាយការណ៍ & ថ្ងៃខែ', value: cfg.teacherSolarDate || '' },
+    { key: 'date_iso', label: 'កាលបរិច្ឆេទ (ISO)', group: 'របាយការណ៍ & ថ្ងៃខែ', value: cfg.dateIso || '' },
+    { key: 'teacher_name', label: 'ឈ្មោះគ្រូបន្ទុក', group: 'គ្រូ & នាយក', value: cfg.teacherNameOverride || settings.teacherName || '' },
+    { key: 'teacher_phone', label: 'លេខទូរស័ព្ទគ្រូ', group: 'គ្រូ & នាយក', value: cfg.teacherPhoneOverride || settings.teacherPhone || '' },
+    { key: 'teacher_role', label: 'តួនាទីគ្រូ', group: 'គ្រូ & នាយក', value: cfg.teacherRoleLabel || 'គ្រូទទួលបន្ទុកថ្នាក់' },
+    { key: 'principal_approval', label: 'ឃ្លាឯកភាព', group: 'គ្រូ & នាយក', value: cfg.principalApprovalLine || 'បានឃើញ និងឯកភាព' },
+    { key: 'principal_role', label: 'តួនាទីនាយក', group: 'គ្រូ & នាយក', value: cfg.principalRoleLabel || 'នាយក' },
+    { key: 'principal_name', label: 'ឈ្មោះនាយក', group: 'គ្រូ & នាយក', value: cfg.principalNameOverride || settings.principalName || '' },
+  ];
+
+  const byKey = new Map<string, PrintLiveDataField>();
+  base.forEach((f) => byKey.set(f.key, f));
+  extraFields.forEach((f) => byKey.set(f.key, f));
+  (cfg.customVars || []).forEach((cv) => {
+    const cleanKey = cv.key.trim().replace(/[^a-zA-Z0-9_]/g, '_');
+    if (cleanKey) {
+      byKey.set(cleanKey, {
+        key: cleanKey,
+        label: cv.label || cleanKey,
+        group: 'អថេរផ្ទាល់ខ្លួន',
+        value: cv.value,
+      });
+    }
+  });
+  return Array.from(byKey.values());
+}
+
+export function splitTextboxObjects(
+  source: PrintTextboxObject,
+  mode: 'lines' | 'paragraphs' | 'words' | 'delimiter',
+  options?: {
+    delimiter?: string;
+    layout?: 'vertical' | 'horizontal';
+    existingMaxZ?: number;
+  }
+): PrintTextboxObject[] | null {
+  const raw = source.text || '';
+  let parts: string[] = [];
+
+  if (mode === 'lines') {
+    parts = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  } else if (mode === 'paragraphs') {
+    parts = raw.split(/\r?\n\s*\r?\n/).map((s) => s.trim()).filter(Boolean);
+  } else if (mode === 'words') {
+    parts = raw.split(/\s+/).map((s) => s.trim()).filter(Boolean);
+  } else {
+    const d = options?.delimiter ?? ',';
+    if (!d) return null;
+    parts = raw.split(d).map((s) => s.trim()).filter(Boolean);
+  }
+
+  if (parts.length < 2) return null;
+
+  const layout =
+    options?.layout || (mode === 'words' || mode === 'delimiter' ? 'horizontal' : 'vertical');
+  const baseZ = Math.max(source.zIndex || 10, options?.existingMaxZ || 10);
+  const stamp = Date.now();
+  const estLineStepYPct = Math.max(3.2, Math.min(12, source.fontSizePt * (source.lineHeight || 1.45) * 0.25));
+
+  if (layout === 'horizontal') {
+    const totalCols = parts.length;
+    const gapPct = 1.2;
+    const pieceW = Math.max(8, Math.min(source.widthPct, (Math.max(20, source.widthPct) - gapPct * (totalCols - 1)) / totalCols));
+    let curX = source.xPct;
+    let curY = source.yPct;
+
+    return parts.map((text, idx) => {
+      if (curX + pieceW > 96 && idx > 0) {
+        curX = source.xPct;
+        curY = Math.min(92, curY + estLineStepYPct + 1.2);
+      }
+      const box: PrintTextboxObject = {
+        ...source,
+        id: `tb_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+        label: source.label ? `${source.label} #${idx + 1}` : undefined,
+        text,
+        xPct: Number(curX.toFixed(2)),
+        yPct: Number(curY.toFixed(2)),
+        widthPct: Number(pieceW.toFixed(2)),
+        zIndex: baseZ + idx + 1,
+      };
+      curX += pieceW + gapPct;
+      return box;
+    });
+  }
+
+  return parts.map((text, idx) => ({
+    ...source,
+    id: `tb_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+    label: source.label ? `${source.label} #${idx + 1}` : undefined,
+    text,
+    xPct: source.xPct,
+    yPct: Number(Math.min(94, source.yPct + idx * estLineStepYPct).toFixed(2)),
+    zIndex: baseZ + idx + 1,
+  }));
+}
+
+export function buildDetachedRegionTextboxes(
+  regionId: PrintRegionId,
+  cfg: GlobalPrintConfig,
+  existingCount: number,
+  liveKeys: Set<string>
+): PrintTextboxObject[] {
+  const has = (k: string) => liveKeys.has(k);
+  const mk = (
+    offsetIdx: number,
+    overrides: Partial<PrintTextboxObject>
+  ): PrintTextboxObject => createDefaultTextbox(existingCount + offsetIdx, overrides);
+
+  switch (regionId) {
+    case 'dept':
+      return [
+        mk(0, {
+          label: 'ក្បាលស្ថាប័ន (ឆ្វេង)',
+          text: [
+            cfg.deptLine1 ? '{{dept_line1}}' : '',
+            cfg.deptLine2 ? '{{dept_line2}}' : '',
+            cfg.schoolLine3 ? '{{school_name}}' : '',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          xPct: 4,
+          yPct: 3,
+          widthPct: 44,
+          fontFamily: 'Moul',
+          fontSizePt: Math.max(8, cfg.bodySizePt * 0.95),
+          align: 'left',
+          color: '#000000',
+          lineHeight: 1.65,
+        }),
+      ];
+    case 'motto':
+      return [
+        mk(0, {
+          label: 'បាវចនាជាតិ (ស្ដាំ)',
+          text: '{{motto_line1}}\n{{motto_line2}}',
+          xPct: 54,
+          yPct: 3,
+          widthPct: 42,
+          fontFamily: 'Moul',
+          fontSizePt: Math.max(8.5, cfg.bodySizePt * 1.05),
+          align: 'center',
+          color: '#000000',
+          lineHeight: 1.65,
+        }),
+      ];
+    case 'title':
+      return [
+        mk(0, {
+          label: 'ចំណងជើង',
+          text: '{{report_title}}',
+          xPct: 12,
+          yPct: 11,
+          widthPct: 76,
+          fontFamily: cfg.titleFont,
+          fontSizePt: cfg.titleSizePt,
+          color: cfg.titleColor,
+          align: 'center',
+          lineHeight: 1.65,
+        }),
+      ];
+    case 'subtitle':
+      return [
+        mk(0, {
+          label: 'ចំណងជើងរង',
+          text: '{{report_subtitle}}',
+          xPct: 16,
+          yPct: 15.5,
+          widthPct: 68,
+          fontFamily: 'Moul',
+          fontSizePt: Math.max(8.5, cfg.bodySizePt * 1.05),
+          color: '#000000',
+          align: 'center',
+        }),
+      ];
+    case 'footer_summary': {
+      const lines: string[] = [];
+      if (has('total_students')) {
+        lines.push(
+          has('female_students')
+            ? '~ បញ្ចប់បញ្ជីត្រឹមចំនួន {{total_students}}នាក់ ក្នុងនោះ ស្រីចំនួន {{female_students}}នាក់ ។'
+            : '~ សិស្សសរុបចំនួន {{total_students}} នាក់ ។'
+        );
+      }
+      if (has('grade_a')) {
+        lines.push('~ និទ្ទេសA ៖ {{grade_a}} នាក់ (ស្រី {{grade_a_female}})');
+        lines.push('~ និទ្ទេសB ៖ {{grade_b}} នាក់ (ស្រី {{grade_b_female}})');
+        lines.push('~ និទ្ទេសC ៖ {{grade_c}} នាក់ (ស្រី {{grade_c_female}})');
+        lines.push('~ និទ្ទេសD ៖ {{grade_d}} នាក់ (ស្រី {{grade_d_female}})');
+        lines.push('~ និទ្ទេសE ៖ {{grade_e}} នាក់ (ស្រី {{grade_e_female}})');
+        lines.push('~ និទ្ទេសF ៖ {{grade_f}} នាក់ (ស្រី {{grade_f_female}})');
+      }
+      if (has('passed_total')) {
+        lines.push('~ ជាប់ ៖ {{passed_total}} នាក់ (ស្រី {{passed_female}})  {{pass_rate}}');
+      }
+      if (has('failed_total')) {
+        lines.push('~ ធ្លាក់ ៖ {{failed_total}} នាក់ (ស្រី {{failed_female}})  {{fail_rate}}');
+      }
+      return [
+        mk(0, {
+          label: 'សង្ខេបនិទ្ទេស & ជាប់/ធ្លាក់',
+          text: lines.join('\n') || '~ សង្ខេបលទ្ធផល៖ {{class_name}}',
+          xPct: 4,
+          yPct: 76,
+          widthPct: 40,
+          fontFamily: cfg.bodyFont,
+          fontSizePt: cfg.bodySizePt,
+          color: '#0f172a',
+          align: 'left',
+          lineHeight: 1.5,
+        }),
+      ];
+    }
+    case 'footer_principal':
+      return [
+        mk(0, {
+          label: 'ហត្ថលេខានាយក',
+          text: [
+            cfg.showPrincipalDate ? '{{khmer_lunar_date}}' : '',
+            cfg.showPrincipalDate ? '{{khmer_solar_date}}' : '',
+            '{{principal_approval}}',
+            '{{principal_role}}',
+            cfg.principalNameOverride ? '\n{{principal_name}}' : '',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          xPct: 38,
+          yPct: 79,
+          widthPct: 28,
+          fontFamily: 'Moul',
+          fontSizePt: Math.max(8, cfg.bodySizePt * 0.95),
+          color: '#000000',
+          align: 'center',
+          lineHeight: 1.65,
+        }),
+      ];
+    case 'footer_teacher':
+      return [
+        mk(0, {
+          label: 'ហត្ថលេខាគ្រូបន្ទុក',
+          text: [
+            '{{khmer_lunar_date}}',
+            '{{khmer_solar_date}}',
+            '{{teacher_role}}',
+            '',
+            '{{teacher_name}}',
+            cfg.showTeacherPhone ? 'លេខទូរស័ព្ទ ៖ {{teacher_phone}}' : '',
+          ]
+            .filter((x, i) => x !== '' || i === 3)
+            .join('\n'),
+          xPct: 67,
+          yPct: 76,
+          widthPct: 29,
+          fontFamily: cfg.bodyFont,
+          fontSizePt: Math.max(8, cfg.bodySizePt),
+          color: '#1d4ed8',
+          align: 'center',
+          lineHeight: 1.55,
+        }),
+      ];
+  }
 }
 
 function cssRulesFromElementStyle(
@@ -516,10 +896,34 @@ function cssRulesFromElementStyle(
   if (typeof st.fontSizePt === 'number' && st.fontSizePt > 0) rules.push(`font-size: ${st.fontSizePt}pt !important;`);
   if (st.color) rules.push(`color: ${bw ? '#000000' : st.color} !important;`);
   if (st.bgColor && st.bgColor !== 'transparent') {
-    rules.push(`background-color: ${bw ? '#f1f5f9' : st.bgColor} !important;`);
+    const resolvedBg = colorWithOpacity(bw ? '#f1f5f9' : st.bgColor, st.bgOpacity ?? 100);
+    rules.push(`background-color: ${resolvedBg} !important;`);
+  }
+  if (typeof st.borderWidthPx === 'number') {
+    const bStyle = st.borderStyle || 'solid';
+    const bColor = bw ? '#000000' : st.borderColor || '#000000';
+    rules.push(
+      st.borderWidthPx <= 0
+        ? 'border-width: 0px !important;'
+        : `border: ${st.borderWidthPx}px ${bStyle} ${bColor} !important;`
+    );
+  } else if (st.borderColor) {
+    rules.push(`border-color: ${bw ? '#000000' : st.borderColor} !important;`);
+  }
+  if (typeof st.borderRadiusPx === 'number' && st.borderRadiusPx >= 0) {
+    rules.push(`border-radius: ${st.borderRadiusPx}px !important;`);
   }
   if (typeof st.bold === 'boolean') rules.push(`font-weight: ${st.bold ? 700 : 400} !important;`);
   if (typeof st.italic === 'boolean') rules.push(`font-style: ${st.italic ? 'italic' : 'normal'} !important;`);
+  if (typeof st.underline === 'boolean') {
+    rules.push(`text-decoration: ${st.underline ? 'underline' : 'none'} !important;`);
+  }
+  if (typeof st.lineHeight === 'number' && st.lineHeight > 0) {
+    rules.push(`line-height: ${st.lineHeight} !important;`);
+  }
+  if (typeof st.letterSpacingPx === 'number') {
+    rules.push(`letter-spacing: ${st.letterSpacingPx}px !important;`);
+  }
   if (st.align) rules.push(`text-align: ${st.align} !important;`);
   if (typeof st.widthMm === 'number' && st.widthMm > 0) {
     rules.push(`width: ${st.widthMm}mm !important;`);

@@ -77,6 +77,7 @@ import {
   resolveTeacherContact,
 } from './OfficialPrintFrame';
 import { GlobalPrintModal } from './GlobalPrintModal';
+import { PrintLiveDataField } from '../utils/printConfig';
 import { AttendanceReportPanel } from './AttendanceReportPanel';
 import {
   HomeroomDocKey,
@@ -2521,6 +2522,29 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
             defaultColumnMode="single"
             defaultVerticalHeaders={false}
             hideColumnMode
+            liveData={([
+              { key: 'class_name', label: 'ឈ្មោះថ្នាក់', group: 'សាលា & ថ្នាក់', value: activeClass.name },
+              { key: 'grade_level', label: 'កម្រិតថ្នាក់', group: 'សាលា & ថ្នាក់', value: activeClass.gradeLevel },
+              { key: 'track_label', label: 'ថ្នាក់/ផ្នែក', group: 'សាលា & ថ្នាក់', value: TRACK_LABEL_MAP[activeClass.track] },
+              { key: 'total_students', label: 'សិស្សកំពុងសិក្សា', group: 'ស្ថិតិ & លទ្ធផល', value: String(activeStudents.length) },
+              { key: 'female_students', label: 'សិស្សស្រី', group: 'ស្ថិតិ & លទ្ធផល', value: String(activeStudents.filter((s) => s.gender === 'ស្រី').length) },
+              { key: 'male_students', label: 'សិស្សប្រុស', group: 'ស្ថិតិ & លទ្ធផល', value: String(activeStudents.filter((s) => s.gender === 'ប្រុស').length) },
+              { key: 'initial_total', label: 'សិស្សដើមឆ្នាំ', group: 'ស្ថិតិ & លទ្ធផល', value: String(enrollmentStats.initialTotal) },
+              { key: 'retention_rate', label: 'អត្រាគង់វង្ស', group: 'ស្ថិតិ & លទ្ធផល', value: `${enrollmentStats.retentionRate}%` },
+              { key: 'dropout_rate', label: 'អត្រាបោះបង់', group: 'ស្ថិតិ & លទ្ធផល', value: `${enrollmentStats.dropoutRate}%` },
+              { key: 'attendance_rate', label: 'អត្រាវត្តមានរួម', group: 'ស្ថិតិ & លទ្ធផល', value: `${attSummary.overallAttendanceRate}%` },
+              { key: 'class_average', label: 'មធ្យមប្រចាំឆ្នាំ', group: 'ស្ថិតិ & លទ្ធផល', value: annualCalc.stats.classAverage.toFixed(2) },
+              { key: 'passed_total', label: 'សិស្សឡើងថ្នាក់', group: 'ស្ថិតិ & លទ្ធផល', value: String(annualCalc.stats.passedTotal) },
+              { key: 'passed_female', label: 'ឡើងថ្នាក់ (ស្រី)', group: 'ស្ថិតិ & លទ្ធផល', value: String(annualCalc.stats.passedFemale) },
+              { key: 'pass_rate', label: 'អត្រាជាប់ប្រចាំឆ្នាំ', group: 'ស្ថិតិ & លទ្ធផល', value: `${annualCalc.stats.passRate}%` },
+              { key: 'failed_total', label: 'សិស្សត្រួតថ្នាក់', group: 'ស្ថិតិ & លទ្ធផល', value: String(annualCalc.stats.failedTotal) },
+              { key: 'failed_female', label: 'ត្រួតថ្នាក់ (ស្រី)', group: 'ស្ថិតិ & លទ្ធផល', value: String(annualCalc.stats.failedFemale) },
+              { key: 'parent_meetings', label: 'ប្រជុំអាណាព្យាបាល', group: 'ស្ថិតិ & លទ្ធផល', value: String(narrativeForm.parentMeetingsCount) },
+              ...(['A', 'B', 'C', 'D', 'E', 'F'] as const).flatMap((g) => [
+                { key: `grade_${g.toLowerCase()}`, label: `និទ្ទេស ${g}`, group: 'និទ្ទេស (A–F)', value: String(annualCalc.stats.gradeCounts[g] || 0) },
+                { key: `grade_${g.toLowerCase()}_female`, label: `និទ្ទេស ${g} (ស្រី)`, group: 'និទ្ទេស (A–F)', value: String(annualCalc.stats.gradeCountsFemale[g] || 0) },
+              ]),
+            ] as PrintLiveDataField[])}
             homeroomTeacher={resolvedTeacherName}
             teacherPhone={resolvedTeacherPhone}
             exportFileName={meta.exportFileName}

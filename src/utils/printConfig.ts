@@ -483,9 +483,21 @@ export interface PrintPreset {
   patch: Partial<GlobalPrintConfig>;
 }
 
+/** Full reusable print template (includes TextBoxes with live {{tokens}}, Table theme/borders, styles, margins & fonts). */
+export interface PrintTemplate {
+  id: string;
+  name: string;
+  /** Report type key (e.g. 'monthly_result', 'monthly_breakdown', 'semester_exam', 'global'). */
+  docType: string;
+  updatedAt: string;
+  snapshot: Partial<GlobalPrintConfig>;
+}
+
 const PRINT_CONFIG_KEY = 'krou_smart_print_config_v1';
 const PRINT_IDENTITY_KEY = 'krou_smart_print_identity_v2';
 const PRINT_PRESETS_KEY = 'krou_smart_print_presets_v1';
+const PRINT_TEMPLATES_KEY = 'krou_smart_print_templates_v1';
+const PRINT_DEFAULT_TEMPLATES_KEY = 'krou_smart_print_default_templates_v1';
 
 export const BUILT_IN_PRINT_PRESETS: PrintPreset[] = [
   {
@@ -663,6 +675,7 @@ export function loadSavedPrintConfig(
   settings: SchoolSettings,
   scope?: string,
   overrides?: {
+    docType?: string;
     customTitle?: string;
     customSubtitle?: string;
     homeroomTeacher?: string;
@@ -684,7 +697,12 @@ export function loadSavedPrintConfig(
     const rawIdentity = localStorage.getItem(PRINT_IDENTITY_KEY);
     const idn = rawIdentity ? (JSON.parse(rawIdentity) as Partial<GlobalPrintConfig>) : {};
     const rawScoped = scope ? localStorage.getItem(getScopedKey(PRINT_CONFIG_KEY, scope)) : null;
+    const hasScoped = Boolean(rawScoped);
     const s = rawScoped ? (JSON.parse(rawScoped) as Partial<GlobalPrintConfig>) : {};
+    // Auto-apply Default Template for this docType (or 'global') when no scoped custom edits exist yet (0 clicks on reopen!)
+    const defaultTpl = !hasScoped ? resolveDefaultTemplateForDoc(overrides?.docType) : null;
+    const tplSnap = defaultTpl?.snapshot || {};
+    const eff = hasScoped ? s : tplSnap;
 
     return {
       ...base,
@@ -696,25 +714,27 @@ export function loadSavedPrintConfig(
       mottoLine2: idn.mottoLine2 ?? base.mottoLine2,
       placeName: idn.placeName ?? base.placeName,
       principalNameOverride: idn.principalNameOverride ?? base.principalNameOverride,
-      // Apply ONLY this specific report's saved overrides (falling back to this report's own original defaults)
-      ...s,
-      paperSize: s.paperSize ?? defaultPaper,
-      orientation: s.orientation ?? defaultOrient,
-      columnMode: s.columnMode ?? defaultColMode,
-      verticalHeaders: s.verticalHeaders ?? defaultVert,
-      autoFitWidth: s.autoFitWidth ?? true,
-      customTitle: s.customTitle ?? overrides?.customTitle ?? base.customTitle,
-      customSubtitle: s.customSubtitle ?? overrides?.customSubtitle ?? base.customSubtitle,
+      // Apply ONLY this report's scoped edits OR its saved Default Template snapshot
+      ...eff,
+      paperSize: eff.paperSize ?? defaultPaper,
+      orientation: eff.orientation ?? defaultOrient,
+      columnMode: eff.columnMode ?? defaultColMode,
+      verticalHeaders: eff.verticalHeaders ?? defaultVert,
+      autoFitWidth: eff.autoFitWidth ?? true,
+      customTitle: eff.customTitle ?? overrides?.customTitle ?? base.customTitle,
+      customSubtitle: eff.customSubtitle ?? overrides?.customSubtitle ?? base.customSubtitle,
       teacherNameOverride:
-        s.teacherNameOverride ?? overrides?.homeroomTeacher ?? base.teacherNameOverride,
+        eff.teacherNameOverride ?? overrides?.homeroomTeacher ?? base.teacherNameOverride,
       teacherPhoneOverride:
-        s.teacherPhoneOverride ?? overrides?.teacherPhone ?? base.teacherPhoneOverride,
-      showSchoolRank: s.showSchoolRank ?? base.showSchoolRank,
-      colStyles: s.colStyles && typeof s.colStyles === 'object' ? s.colStyles : {},
-      rowStyles: s.rowStyles && typeof s.rowStyles === 'object' ? s.rowStyles : {},
-      regionStyles: s.regionStyles && typeof s.regionStyles === 'object' ? s.regionStyles : {},
-      textboxes: Array.isArray(s.textboxes) ? s.textboxes : [],
-      customVars: Array.isArray(s.customVars) ? s.customVars : [],
+        eff.teacherPhoneOverride ?? overrides?.teacherPhone ?? base.teacherPhoneOverride,
+      showSchoolRank: eff.showSchoolRank ?? base.showSchoolRank,
+      colStyles: eff.colStyles && typeof eff.colStyles === 'object' ? eff.colStyles : {},
+      rowStyles: eff.rowStyles && typeof eff.rowStyles === 'object' ? eff.rowStyles : {},
+      cellStyles: eff.cellStyles && typeof eff.cellStyles === 'object' ? eff.cellStyles : {},
+      tableStyles: eff.tableStyles && typeof eff.tableStyles === 'object' ? eff.tableStyles : {},
+      regionStyles: eff.regionStyles && typeof eff.regionStyles === 'object' ? eff.regionStyles : {},
+      textboxes: Array.isArray(eff.textboxes) ? eff.textboxes : [],
+      customVars: Array.isArray(eff.customVars) ? eff.customVars : [],
     };
   } catch {
     return {
@@ -774,6 +794,155 @@ export function saveCustomPrintPresets(presets: PrintPreset[]): void {
   } catch {
     // ignore
   }
+}
+
+/** Extracts a reusable template snapshot (keeps layout, fonts, borders, tableSheet, regionStyles, and live {{token}} TextBoxes — strips hardcoded class/date/teacher overrides). */
+export function extractTemplateSnapshot(cfg: GlobalPrintConfig): Partial<GlobalPrintConfig> {
+  return {
+    paperSize: cfg.paperSize,
+    orientation: cfg.orientation,
+    columnMode: cfg.columnMode,
+    splitAt: cfg.splitAt,
+    marginTopMm: cfg.marginTopMm,
+    marginBottomMm: cfg.marginBottomMm,
+    marginLeftMm: cfg.marginLeftMm,
+    marginRightMm: cfg.marginRightMm,
+    scalePct: cfg.scalePct,
+    autoFitWidth: cfg.autoFitWidth,
+    fitMode: cfg.fitMode,
+    titleFont: cfg.titleFont,
+    titleSizePt: cfg.titleSizePt,
+    titleColor: cfg.titleColor,
+    headerFont: cfg.headerFont,
+    headerSizePt: cfg.headerSizePt,
+    bodyFont: cfg.bodyFont,
+    bodySizePt: cfg.bodySizePt,
+    bodyBold: cfg.bodyBold,
+    lineHeight: cfg.lineHeight,
+    letterSpacingPx: cfg.letterSpacingPx,
+    textAlign: cfg.textAlign,
+    cellPaddingY: cfg.cellPaddingY,
+    cellPaddingX: cfg.cellPaddingX,
+    borderWidthPx: cfg.borderWidthPx,
+    borderColor: cfg.borderColor,
+    nameColMinPx: cfg.nameColMinPx,
+    verticalHeaders: cfg.verticalHeaders,
+    showSchoolRank: cfg.showSchoolRank,
+    colorMode: cfg.colorMode,
+    showTeacherPhone: cfg.showTeacherPhone,
+    showPrincipalDate: cfg.showPrincipalDate,
+    principalApprovalLine: cfg.principalApprovalLine,
+    principalRoleLabel: cfg.principalRoleLabel,
+    colStyles: cfg.colStyles,
+    rowStyles: cfg.rowStyles,
+    cellStyles: cfg.cellStyles,
+    tableStyles: cfg.tableStyles,
+    regionStyles: cfg.regionStyles,
+    tableSheet: cfg.tableSheet,
+    textboxes: Array.isArray(cfg.textboxes) ? cfg.textboxes : [],
+    customVars: Array.isArray(cfg.customVars) ? cfg.customVars : [],
+    manualPageBreaks: Array.isArray(cfg.manualPageBreaks) ? cfg.manualPageBreaks : [],
+  };
+}
+
+export function loadPrintTemplates(): PrintTemplate[] {
+  try {
+    const raw = localStorage.getItem(PRINT_TEMPLATES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PrintTemplate[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePrintTemplates(templates: PrintTemplate[]): void {
+  try {
+    localStorage.setItem(PRINT_TEMPLATES_KEY, JSON.stringify(templates));
+  } catch {
+    // ignore quota/private mode errors
+  }
+}
+
+export function getDefaultTemplateMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(PRINT_DEFAULT_TEMPLATES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function setDefaultTemplateForDoc(docType: string, templateId: string | null): void {
+  try {
+    const map = getDefaultTemplateMap();
+    if (!templateId) delete map[docType];
+    else map[docType] = templateId;
+    localStorage.setItem(PRINT_DEFAULT_TEMPLATES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+export function resolveDefaultTemplateForDoc(docType?: string): PrintTemplate | null {
+  const map = getDefaultTemplateMap();
+  const list = loadPrintTemplates();
+  if (list.length === 0) return null;
+  const targetId = (docType && map[docType]) || map.global;
+  if (!targetId) return null;
+  return list.find((t) => t.id === targetId) || null;
+}
+
+export function exportPrintTemplatesJson(): string {
+  return JSON.stringify(
+    {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      templates: loadPrintTemplates(),
+      defaults: getDefaultTemplateMap(),
+    },
+    null,
+    2
+  );
+}
+
+export function importPrintTemplatesJson(rawJson: string): {
+  imported: number;
+  templates: PrintTemplate[];
+} {
+  const parsed = JSON.parse(rawJson) as {
+    templates?: PrintTemplate[];
+    defaults?: Record<string, string>;
+  };
+  const incoming = Array.isArray(parsed?.templates) ? parsed.templates : [];
+  if (incoming.length === 0) {
+    throw new Error('មិនមានគំរូក្នុងឯកសារ JSON នេះទេ');
+  }
+  const existing = loadPrintTemplates();
+  const byId = new Map<string, PrintTemplate>(existing.map((t) => [t.id, t]));
+  let imported = 0;
+  incoming.forEach((tpl) => {
+    if (tpl && typeof tpl.id === 'string' && typeof tpl.name === 'string' && tpl.snapshot) {
+      byId.set(tpl.id, tpl);
+      imported += 1;
+    }
+  });
+  const merged = Array.from(byId.values());
+  savePrintTemplates(merged);
+  if (parsed.defaults && typeof parsed.defaults === 'object') {
+    try {
+      const cur = getDefaultTemplateMap();
+      localStorage.setItem(
+        PRINT_DEFAULT_TEMPLATES_KEY,
+        JSON.stringify({ ...cur, ...parsed.defaults })
+      );
+    } catch {
+      // ignore
+    }
+  }
+  return { imported, templates: merged };
 }
 
 export function computeAutoFitPrintPatch(

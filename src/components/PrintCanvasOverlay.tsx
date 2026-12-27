@@ -28,6 +28,7 @@ export interface RichSelectionHandle {
   tbId: string;
   selectedText: string;
   applyStyle: (patch: RichTextStylePatch) => boolean;
+  insertTokenAtCaret?: (token: string) => boolean;
   clearSelection: () => void;
 }
 
@@ -250,6 +251,38 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
     [onUpdate]
   );
 
+  const insertTokenAtCaret = useCallback(
+    (token: string): boolean => {
+      const el = editDivRef.current;
+      const tb = editingTbRef.current;
+      if (!el || !tb || !token) return false;
+      const range = savedRangeRef.current;
+      if (!range || !el.contains(range.commonAncestorContainer)) return false;
+      try {
+        range.deleteContents();
+        const tn = document.createTextNode(token);
+        range.insertNode(tn);
+        const nextRange = document.createRange();
+        nextRange.setStartAfter(tn);
+        nextRange.collapse(true);
+        savedRangeRef.current = nextRange.cloneRange();
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(nextRange);
+        }
+        const html = sanitizePrintRichHtml(el.innerHTML);
+        lastHtmlRef.current = html;
+        const text = stripHtmlToPlainText(html);
+        onUpdate(tb.id, { richHtml: html, text }, true);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [onUpdate]
+  );
+
   const clearSelection = useCallback(() => {
     savedRangeRef.current = null;
     setLocalHasSelection(false);
@@ -312,6 +345,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
           tbId: editingId,
           selectedText: sel.toString(),
           applyStyle: applySelectionStyle,
+          insertTokenAtCaret,
           clearSelection,
         });
       } else {
@@ -319,14 +353,20 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
         if (activeEl?.closest('[data-ks-keep-edit="1"]') || activeEl?.closest('.ks-editor-chrome')) {
           return;
         }
-        savedRangeRef.current = null;
+        savedRangeRef.current = range.cloneRange();
         setLocalHasSelection(false);
-        onRichSelectionChange?.(null);
+        onRichSelectionChange?.({
+          tbId: editingId,
+          selectedText: '',
+          applyStyle: applySelectionStyle,
+          insertTokenAtCaret,
+          clearSelection,
+        });
       }
     };
     document.addEventListener('selectionchange', handleSelChange);
     return () => document.removeEventListener('selectionchange', handleSelChange);
-  }, [editingId, applySelectionStyle, clearSelection, onRichSelectionChange]);
+  }, [editingId, applySelectionStyle, insertTokenAtCaret, clearSelection, onRichSelectionChange]);
 
   // Clicking outside exits Text Editing Mode cleanly back to Object Mode
   useEffect(() => {

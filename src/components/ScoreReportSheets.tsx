@@ -36,6 +36,11 @@ interface ScoreReportSheetsProps {
   activeStudents: Student[];
   selectedPeriodId: string;
   onChangePeriodId: (periodId: string) => void;
+  /** Admin & teacher can edit; students/class leaders/guests are read-only Print/PNG viewers. */
+  canEdit?: boolean;
+  /** Open directly into fullscreen Print Studio when clicking a report card (skip review screen). */
+  directOpen?: boolean;
+  onBackToHub?: () => void;
 }
 
 export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
@@ -45,10 +50,23 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
   activeStudents,
   selectedPeriodId,
   onChangePeriodId,
+  canEdit = true,
+  directOpen = false,
+  onBackToHub,
 }) => {
   const [semester, setSemester] = useState<1 | 2>(1);
-  const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [printModalOpen, setPrintModalOpen] = useState(directOpen);
   const [configVersion, setConfigVersion] = useState(0);
+
+  useEffect(() => {
+    if (directOpen) setPrintModalOpen(true);
+  }, [directOpen, mode]);
+
+  const handleCloseStudio = () => {
+    setPrintModalOpen(false);
+    setConfigVersion((v) => v + 1);
+    if (directOpen && onBackToHub) onBackToHub();
+  };
 
   const isSemesterMode =
     mode === 'semester_exam' || mode === 'semester_breakdown' || mode === 'semester_summary';
@@ -393,12 +411,28 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
 
         <GlobalPrintModal
           open={printModalOpen}
-          onClose={() => {
-            setPrintModalOpen(false);
-            setConfigVersion((v) => v + 1);
-          }}
+          onClose={handleCloseStudio}
           settings={db.settings}
           scope={printScope}
+          docType={mode}
+          canEdit={canEdit}
+          backLabel={directOpen ? 'កាត' : undefined}
+          headerExtra={
+            <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-0.5">
+              {([1, 2] as const).map((sem) => (
+                <button
+                  key={sem}
+                  type="button"
+                  onClick={() => setSemester(sem)}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
+                    semester === sem ? 'bg-white text-indigo-800 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  ឆមាស {sem}
+                </button>
+              ))}
+            </div>
+          }
           rowCount={semRankedRows.length}
           defaultTitle={semSummaryTitle}
           defaultSubtitle={semSummarySubtitle}
@@ -456,12 +490,44 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
 
         <GlobalPrintModal
           open={printModalOpen}
-          onClose={() => {
-            setPrintModalOpen(false);
-            setConfigVersion((v) => v + 1);
-          }}
+          onClose={handleCloseStudio}
           settings={db.settings}
           scope={printScope}
+          docType={mode}
+          canEdit={canEdit}
+          backLabel={directOpen ? 'កាត' : undefined}
+          headerExtra={
+            isSemesterMode ? (
+              <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-0.5">
+                {([1, 2] as const).map((sem) => (
+                  <button
+                    key={sem}
+                    type="button"
+                    onClick={() => setSemester(sem)}
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
+                      semester === sem ? 'bg-white text-indigo-800 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    ឆមាស {sem}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="min-w-[125px] max-w-[175px]">
+                <AppSelect
+                  value={selectedPeriodId}
+                  onChange={onChangePeriodId}
+                  title="ជ្រើសរើសខែ"
+                  options={SCORE_PERIODS.map((p) => ({
+                    value: p.id,
+                    label: p.label,
+                    group: getScorePeriodGroupLabel(p),
+                  }))}
+                  className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-bold text-emerald-950"
+                />
+              </div>
+            )
+          }
           rowCount={rankedRows.length}
           defaultTitle={breakdownTitlePrefix}
           defaultSubtitle={defaultResultSubtitle}
@@ -514,12 +580,44 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
 
       <GlobalPrintModal
         open={printModalOpen}
-        onClose={() => {
-          setPrintModalOpen(false);
-          setConfigVersion((v) => v + 1);
-        }}
+        onClose={handleCloseStudio}
         settings={db.settings}
         scope={printScope}
+        docType={mode}
+        canEdit={canEdit}
+        backLabel={directOpen ? 'កាត' : undefined}
+        headerExtra={
+          isSemesterMode ? (
+            <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-0.5">
+              {([1, 2] as const).map((sem) => (
+                <button
+                  key={sem}
+                  type="button"
+                  onClick={() => setSemester(sem)}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
+                    semester === sem ? 'bg-white text-indigo-800 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  ឆមាស {sem}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="min-w-[125px] max-w-[175px]">
+              <AppSelect
+                value={selectedPeriodId}
+                onChange={onChangePeriodId}
+                title="ជ្រើសរើសខែ"
+                options={SCORE_PERIODS.map((p) => ({
+                  value: p.id,
+                  label: p.label,
+                  group: getScorePeriodGroupLabel(p),
+                }))}
+                className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-bold text-emerald-950"
+              />
+            </div>
+          )
+        }
         rowCount={rankedRows.length}
         defaultTitle={resultTitlePrefix}
         defaultSubtitle={defaultResultSubtitle}

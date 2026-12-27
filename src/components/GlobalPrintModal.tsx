@@ -9,6 +9,7 @@ import {
   Bold,
   Calendar,
   Database,
+  Download,
   FileText,
   ImageDown,
   Maximize2,
@@ -18,10 +19,12 @@ import {
   Printer,
   Redo2,
   RotateCcw,
+  Star,
   Table2,
   Trash2,
   Type,
   Undo2,
+  Upload,
   X,
 } from 'lucide-react';
 import { SchoolSettings } from '../types';
@@ -41,10 +44,15 @@ import {
   createDefaultPrintConfig,
   createDefaultTextbox,
   extractElementStyleSnapshot,
+  extractTemplateSnapshot,
   extractTextboxStyleSnapshot,
+  exportPrintTemplatesJson,
+  getDefaultTemplateMap,
   getPaperDimensionsMm,
   GlobalPrintConfig,
+  importPrintTemplatesJson,
   loadCustomPrintPresets,
+  loadPrintTemplates,
   loadSavedPrintConfig,
   PAPER_SIZE_DEFS,
   PaperSizeKey,
@@ -58,10 +66,14 @@ import {
   PrintSelection,
   PrintStyleSnapshot,
   PrintTableSheetConfig,
+  PrintTemplate,
   PrintTextboxObject,
+  resolveDefaultTemplateForDoc,
   resolveLiveTokens,
   saveCustomPrintPresets,
   savePrintConfig,
+  savePrintTemplates,
+  setDefaultTemplateForDoc,
   snapshotToElementStylePatch,
   splitTextboxObjects,
   TABLE_THEME_PRESETS,
@@ -70,6 +82,7 @@ import { AppDatePicker } from './ui/SystemControls';
 import { PrintCanvasOverlay, RichSelectionHandle } from './PrintCanvasOverlay';
 import { PrintCanvaToolbar } from './PrintCanvaToolbar';
 import {
+  escapeHtml,
   RichTextStylePatch,
   stripInlineStylePropsFromHtml,
 } from '../utils/printRichText';
@@ -97,6 +110,14 @@ interface GlobalPrintModalProps {
   settings: SchoolSettings;
   /** Scope key for remembering report-specific overrides (e.g. 'monthly_result_m_oct') */
   scope?: string;
+  /** Report type key for Default Template auto-apply (e.g. 'monthly_result', 'monthly_breakdown') */
+  docType?: string;
+  /** Role guard: true for admin & teacher (full editor); false for read-only viewers (Print/PNG only). */
+  canEdit?: boolean;
+  /** Optional inline controls inside the Studio Top Bar (e.g. Month/Semester/Student switcher or Edit Data button). */
+  headerExtra?: React.ReactNode;
+  /** Back button label when opened directly from report cards (e.g. 'កាត') */
+  backLabel?: string;
   /** Number of data rows (used by the smart "Fit 1 Page" button) */
   rowCount?: number;
   defaultTitle?: string;
@@ -127,6 +148,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   onClose,
   settings,
   scope,
+  docType,
+  canEdit = true,
+  headerExtra,
+  backLabel,
   rowCount = 40,
   defaultTitle,
   defaultSubtitle,
@@ -144,6 +169,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 }) => {
   const [cfg, setCfg] = useState<GlobalPrintConfig>(() =>
     loadSavedPrintConfig(settings, scope, {
+      docType: docType || (scope ? scope.split('_')[0] : undefined),
       customTitle: defaultTitle,
       customSubtitle: defaultSubtitle,
       defaultPaperSize,
@@ -159,6 +185,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [activeTab, setActiveTab] = useState<PrintTab>('page');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [topMenuOpen, setTopMenuOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [templates, setTemplates] = useState<PrintTemplate[]>(() => loadPrintTemplates());
+  const [defaultTemplateMap, setDefaultTemplateMap] = useState<Record<string, string>>(() =>
+    getDefaultTemplateMap()
+  );
+  const [newTplName, setNewTplName] = useState('');
+  const [newTplScopeGlobal, setNewTplScopeGlobal] = useState(false);
+  const tplFileInputRef = useRef<HTMLInputElement>(null);
   const [selection, setSelection] = useState<PrintSelection>(null);
   const [showRawTokens, setShowRawTokens] = useState(false);
   const [viewZoom, setViewZoom] = useState<'fit' | number>('fit');
@@ -282,8 +316,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     }
     loadedScopeRef.current = scopeKey;
     skipNextSaveRef.current = true;
+    const resolvedDocType = docType || (scope ? scope.split('_')[0] : undefined);
     setCfg(
       loadSavedPrintConfig(settings, scope, {
+        docType: resolvedDocType,
         customTitle: defaultTitle,
         customSubtitle: defaultSubtitle,
         defaultPaperSize,
@@ -294,6 +330,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         teacherPhone,
       })
     );
+    setTemplates(loadPrintTemplates());
+    setDefaultTemplateMap(getDefaultTemplateMap());
     setPast([]);
     setFuture([]);
     setSelection(null);
@@ -305,6 +343,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     open,
     scope,
     scopeKey,
+    docType,
     defaultTitle,
     defaultSubtitle,
     defaultPaperSize,
@@ -1657,16 +1696,30 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         return;
       }
       if (target === 'selected_box' && selection?.kind === 'textbox') {
+        // 1) If user is actively editing this TextBox with a live caret, insert right at the caret!
+        if (
+          richSelectionRef.current?.tbId === selection.id &&
+          richSelectionRef.current.insertTokenAtCaret?.(token)
+        ) {
+          showNotice(`បានបញ្ចូល ${token} ត្រង់ Cursor`);
+          return;
+        }
+        // 2) Otherwise safely append into BOTH richHtml (preserving mixed fonts/colors/spacers!) AND plain text
         updateCfg((prev) => ({
           ...prev,
-          textboxes: prev.textboxes.map((t) =>
-            t.id === selection.id
-              ? {
-                  ...t,
-                  text: `${t.text}${t.text && !t.text.endsWith(' ') && !t.text.endsWith('\n') ? ' ' : ''}${token}`,
-                }
-              : t
-          ),
+          textboxes: prev.textboxes.map((t) => {
+            if (t.id !== selection.id) return t;
+            const sep = t.text && !t.text.endsWith(' ') && !t.text.endsWith('\n') ? ' ' : '';
+            const nextText = `${t.text}${sep}${token}`;
+            const nextRichHtml = t.richHtml
+              ? `${t.richHtml}${sep ? ' ' : ''}<span>${escapeHtml(token)}</span>`
+              : undefined;
+            return {
+              ...t,
+              text: nextText,
+              ...(nextRichHtml !== undefined ? { richHtml: nextRichHtml } : {}),
+            };
+          }),
         }));
         showNotice(`បានបញ្ចូល ${token} ក្នុង TextBox`);
         return;
@@ -2248,6 +2301,103 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     const next = customPresets.filter((p) => p.id !== id);
     setCustomPresets(next);
     saveCustomPrintPresets(next);
+  };
+
+  // ==================== FULL REUSABLE TEMPLATES & AUTO-APPLY DEFAULT ====================
+  const resolvedDocTypeKey = docType || (scope ? scope.split('_')[0] : 'global');
+  const activeDefaultTplId = defaultTemplateMap[resolvedDocTypeKey] || defaultTemplateMap.global || null;
+
+  const handleSaveTemplate = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newTplName.trim();
+    if (!cleanName) return;
+    const targetDocType = newTplScopeGlobal ? 'global' : resolvedDocTypeKey;
+    const newTpl: PrintTemplate = {
+      id: `tpl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanName,
+      docType: targetDocType,
+      updatedAt: new Date().toISOString(),
+      snapshot: extractTemplateSnapshot(cfg),
+    };
+    const next = [newTpl, ...templates];
+    setTemplates(next);
+    savePrintTemplates(next);
+    setNewTplName('');
+    showNotice(`បានរក្សាទុកគំរូ «${cleanName}»`);
+  };
+
+  const handleApplyTemplate = (tpl: PrintTemplate) => {
+    updateCfg((prev) => ({
+      ...prev,
+      ...tpl.snapshot,
+      textboxes: Array.isArray(tpl.snapshot.textboxes) ? tpl.snapshot.textboxes : prev.textboxes,
+      colStyles: tpl.snapshot.colStyles ? { ...tpl.snapshot.colStyles } : {},
+      rowStyles: tpl.snapshot.rowStyles ? { ...tpl.snapshot.rowStyles } : {},
+      cellStyles: tpl.snapshot.cellStyles ? { ...tpl.snapshot.cellStyles } : {},
+      tableStyles: tpl.snapshot.tableStyles ? { ...tpl.snapshot.tableStyles } : {},
+      regionStyles: tpl.snapshot.regionStyles ? { ...tpl.snapshot.regionStyles } : {},
+      manualPageBreaks: Array.isArray(tpl.snapshot.manualPageBreaks)
+        ? tpl.snapshot.manualPageBreaks
+        : [],
+    }));
+    setTemplatesOpen(false);
+    showNotice(`បានអនុវត្តគំរូ «${tpl.name}»`);
+  };
+
+  const handleToggleDefaultTemplate = (tpl: PrintTemplate) => {
+    const bucket = tpl.docType === 'global' ? 'global' : resolvedDocTypeKey;
+    const isCurrentDefault = defaultTemplateMap[bucket] === tpl.id;
+    const nextId = isCurrentDefault ? null : tpl.id;
+    setDefaultTemplateForDoc(bucket, nextId);
+    const nextMap = getDefaultTemplateMap();
+    setDefaultTemplateMap(nextMap);
+    showNotice(
+      nextId
+        ? `★ បានដាក់ «${tpl.name}» ជា Default (បើកលើកក្រោយប្រើស្វ័យប្រវត្តិ)`
+        : `បានដក Default ពី «${tpl.name}»`
+    );
+  };
+
+  const handleDeleteTemplate = (id: string) => {
+    const next = templates.filter((t) => t.id !== id);
+    setTemplates(next);
+    savePrintTemplates(next);
+    const curMap = getDefaultTemplateMap();
+    Object.entries(curMap).forEach(([k, v]) => {
+      if (v === id) setDefaultTemplateForDoc(k, null);
+    });
+    setDefaultTemplateMap(getDefaultTemplateMap());
+    showNotice('បានលុបគំរូ');
+  };
+
+  const handleExportTemplates = () => {
+    const json = exportPrintTemplatesJson();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `krou-smart-templates-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showNotice('បាន Export គំរូ JSON រួចរាល់');
+  };
+
+  const handleImportTemplatesFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const res = importPrintTemplatesJson(String(reader.result || ''));
+        setTemplates(res.templates);
+        setDefaultTemplateMap(getDefaultTemplateMap());
+        showNotice(`បាន Import ${res.imported} គំរូជោគជ័យ`);
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : 'ឯកសារ JSON មិនត្រឹមត្រូវ');
+      }
+    };
+    reader.readAsText(file);
   };
 
   const handleSyncKhmerDates = (iso: string, place: string) => {
@@ -3048,15 +3198,25 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   return createPortal(
     <div
-      className="ks-modal-backdrop ks-print-modal-root"
+      className="ks-modal-backdrop ks-print-modal-root !p-0 !items-stretch"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="ks-modal-card ks-print-modal-card max-w-[1520px] h-[95dvh] sm:h-[93dvh] rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl">
-        {/* Compact Pinned Top Action Bar (~44px single row) */}
-        <div className="shrink-0 flex items-center justify-between gap-1.5 border-b border-slate-200 bg-white px-2.5 py-1.5 sm:px-3.5 no-print">
+      <div className="ks-modal-card ks-print-modal-card !w-screen !max-w-none !h-[100dvh] !max-h-[100dvh] !rounded-none bg-white shadow-none">
+        {/* Compact Fullscreen Studio Top Bar (~44px single row) */}
+        <div className="shrink-0 flex items-center justify-between gap-1.5 border-b border-slate-200 bg-white px-2 py-1.5 sm:px-3 no-print">
           <div className="flex items-center gap-1.5 min-w-0">
+            {backLabel && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 h-7 text-[10.5px] font-extrabold text-slate-700 hover:bg-slate-100"
+              >
+                <span>←</span>
+                <span className="hidden sm:inline">{backLabel}</span>
+              </button>
+            )}
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 shrink-0">
               <Printer className="h-3.5 w-3.5" />
             </div>
@@ -3076,6 +3236,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               >
                 {pageMetrics.count} ទំព័រ
               </span>
+              {!canEdit && (
+                <span className="shrink-0 rounded-full bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[9.5px] font-bold text-slate-600">
+                  មើលប៉ុណ្ណោះ
+                </span>
+              )}
+              {headerExtra && <div className="hidden md:flex items-center gap-1 min-w-0">{headerExtra}</div>}
               {notice && (
                 <span className="hidden xl:inline-block rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-800 truncate max-w-[180px]">
                   {notice}
@@ -3089,7 +3255,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             <CompactSelectMenu
               title="Zoom Preview"
               value={String(viewZoom)}
-              className="w-[74px] sm:w-[82px]"
+              className="w-[70px] sm:w-[80px]"
               buttonClassName="h-7 px-1.5 text-[10.5px] bg-slate-50"
               options={[
                 { value: 'fit', label: `Auto (${Math.round(effectivePreviewScale * 100)}%)` },
@@ -3101,35 +3267,58 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               onChange={(val) => setViewZoom(val === 'fit' ? 'fit' : Number(val))}
             />
 
-            {/* Undo / Redo */}
-            <button
-              type="button"
-              disabled={past.length === 0}
-              onClick={handleUndo}
-              title="Undo (Ctrl+Z)"
-              className="rounded-lg border border-slate-200 bg-slate-50 h-7 w-7 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-35"
-            >
-              <Undo2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={future.length === 0}
-              onClick={handleRedo}
-              title="Redo (Ctrl+Y)"
-              className="rounded-lg border border-slate-200 bg-slate-50 h-7 w-7 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-35"
-            >
-              <Redo2 className="h-3.5 w-3.5" />
-            </button>
+            {canEdit && (
+              <>
+                {/* Templates Save & Default Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTemplates(loadPrintTemplates());
+                    setDefaultTemplateMap(getDefaultTemplateMap());
+                    setTemplatesOpen((v) => !v);
+                  }}
+                  title="គំរូ (Save & Set Default Template)"
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 h-7 text-[10.5px] font-extrabold transition ${
+                    activeDefaultTplId
+                      ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Star className={`h-3 w-3 ${activeDefaultTplId ? 'fill-amber-400 text-amber-600' : ''}`} />
+                  <span className="hidden sm:inline">គំរូ</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={handleAddTextbox}
-              title="បន្ថែម TextBox"
-              className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 h-7 text-[11px] font-extrabold text-indigo-800 hover:bg-indigo-100"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Text</span>
-            </button>
+                {/* Undo / Redo */}
+                <button
+                  type="button"
+                  disabled={past.length === 0}
+                  onClick={handleUndo}
+                  title="Undo (Ctrl+Z)"
+                  className="rounded-lg border border-slate-200 bg-slate-50 h-7 w-7 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={future.length === 0}
+                  onClick={handleRedo}
+                  title="Redo (Ctrl+Y)"
+                  className="rounded-lg border border-slate-200 bg-slate-50 h-7 w-7 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleAddTextbox}
+                  title="បន្ថែម TextBox"
+                  className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 h-7 text-[11px] font-extrabold text-indigo-800 hover:bg-indigo-100"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Text</span>
+                </button>
+              </>
+            )}
 
             {/* More Actions Dropdown (⋮): Fit 1p / PNG / Reset / Clear Page Breaks */}
             <button
@@ -3232,15 +3421,204 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             document.body
           )}
 
+        {/* Full Templates Manager Popover (Save, Load, ★ Set Default auto-apply, Export/Import JSON) */}
+        {canEdit &&
+          templatesOpen &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              className="ks-picker-backdrop no-print sm:bg-slate-900/20 sm:items-center sm:justify-center sm:p-4"
+              data-ks-keep-edit="1"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setTemplatesOpen(false);
+              }}
+            >
+              <div className="ks-modal-card max-w-md w-full rounded-t-3xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden max-h-[82dvh]">
+                <div className="shrink-0 flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-100 bg-slate-50">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Star className="h-4 w-4 text-amber-500 fill-amber-400 shrink-0" />
+                    <span className="text-xs font-extrabold text-slate-900 truncate">
+                      គំរូ (Templates) & Default
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTemplatesOpen(false)}
+                    className="rounded-lg border border-slate-200 bg-white p-1 text-slate-500"
+                    aria-label="បិទ"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {/* Save New Template Form */}
+                <form
+                  onSubmit={handleSaveTemplate}
+                  className="shrink-0 p-3 border-b border-slate-100 space-y-2 bg-white"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={newTplName}
+                      onChange={(e) => setNewTplName(e.target.value)}
+                      placeholder="ឈ្មោះគំរូ (ឧ. គំរូសាលា ១ ទំព័រ)"
+                      className="flex-1 min-w-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold focus:outline-none focus:border-indigo-400"
+                    />
+                    <button
+                      type="submit"
+                      className="shrink-0 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-indigo-700"
+                    >
+                      Save
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                    <label className="inline-flex items-center gap-1.5 font-bold text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newTplScopeGlobal}
+                        onChange={(e) => setNewTplScopeGlobal(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-indigo-600"
+                      />
+                      <span>ប្រើបានគ្រប់ប្រភេទរបាយការណ៍ (Global)</span>
+                    </label>
+                    <span className="text-slate-400 font-mono truncate">{resolvedDocTypeKey}</span>
+                  </div>
+                </form>
+
+                {/* Saved Templates List */}
+                <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+                  {templates.length === 0 ? (
+                    <p className="text-[11px] text-slate-500 text-center py-6">
+                      មិនទាន់មានគំរូរក្សាទុកទេ — រៀបចំទម្រង់ (TextBox {'{{token}}'}, Font, ពណ៌, គែម) រួចចុច <b>Save</b>!
+                    </p>
+                  ) : (
+                    templates.map((tpl) => {
+                      const bucket = tpl.docType === 'global' ? 'global' : resolvedDocTypeKey;
+                      const isDef = defaultTemplateMap[bucket] === tpl.id;
+                      const matchesDoc = tpl.docType === 'global' || tpl.docType === resolvedDocTypeKey;
+                      return (
+                        <div
+                          key={tpl.id}
+                          className={`flex items-center justify-between gap-2 rounded-xl border p-2 transition ${
+                            isDef
+                              ? 'border-amber-300 bg-amber-50/70'
+                              : matchesDoc
+                              ? 'border-slate-200 bg-white hover:bg-slate-50'
+                              : 'border-slate-100 bg-slate-50/60 opacity-75'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleApplyTemplate(tpl)}
+                            className="flex-1 min-w-0 text-left"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-extrabold text-slate-900 truncate">
+                                {tpl.name}
+                              </span>
+                              {isDef && (
+                                <span className="shrink-0 rounded-full bg-amber-200 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-950">
+                                  Default
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[9.5px] text-slate-500 truncate mt-0.5">
+                              {tpl.docType === 'global' ? 'គ្រប់របាយការណ៍' : tpl.docType} •{' '}
+                              {(tpl.snapshot.textboxes?.length || 0)} TextBox
+                            </p>
+                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleDefaultTemplate(tpl)}
+                              title={isDef ? 'ដក Default' : 'ដាក់ជា Default (Auto-apply ពេលបើកកម្មវិធី)'}
+                              className={`h-7 w-7 rounded-lg border flex items-center justify-center transition ${
+                                isDef
+                                  ? 'border-amber-400 bg-amber-100 text-amber-700'
+                                  : 'border-slate-200 bg-white text-slate-400 hover:text-amber-600'
+                              }`}
+                            >
+                              <Star className={`h-3.5 w-3.5 ${isDef ? 'fill-amber-500' : ''}`} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTemplate(tpl.id)}
+                              title="លុបគំរូ"
+                              className="h-7 w-7 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Footer Actions: Export / Import JSON */}
+                <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-t border-slate-100 bg-slate-50">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleExportTemplates}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      <Download className="h-3 w-3" />
+                      Export
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => tplFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      <Upload className="h-3 w-3" />
+                      Import
+                    </button>
+                    <input
+                      ref={tplFileInputRef}
+                      type="file"
+                      accept="application/json"
+                      onChange={handleImportTemplatesFile}
+                      className="hidden"
+                    />
+                  </div>
+                  {activeDefaultTplId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const defTpl = resolveDefaultTemplateForDoc(resolvedDocTypeKey);
+                        if (defTpl) handleApplyTemplate(defTpl);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-amber-100 border border-amber-300 px-2 py-1 text-[10.5px] font-extrabold text-amber-950 hover:bg-amber-200"
+                    >
+                      <Star className="h-3 w-3 fill-amber-500" />
+                      ប្រើ Default
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>,
+            document.body
+          )}
+
+        {/* Mobile Context Bar (when headerExtra is provided, e.g. Month/Student switcher or Edit Data) */}
+        {headerExtra && (
+          <div className="md:hidden shrink-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-slate-200 bg-slate-50 px-2 py-1 no-print">
+            {headerExtra}
+          </div>
+        )}
+
         {/* Main 2-Pane Workspace */}
         <div className="ks-print-modal-body flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden relative">
-          {/* Desktop Compact Left Sidebar (280px!) */}
-          <aside
-            data-ks-keep-edit="1"
-            className="hidden lg:block w-[280px] shrink-0 border-r border-slate-200 bg-white overflow-y-auto p-2.5 no-print"
-          >
-            {controlsContent}
-          </aside>
+          {/* Desktop Compact Left Sidebar (280px, hidden for read-only viewers!) */}
+          {canEdit && (
+            <aside
+              data-ks-keep-edit="1"
+              className="hidden lg:block w-[280px] shrink-0 border-r border-slate-200 bg-white overflow-y-auto p-2.5 no-print"
+            >
+              {controlsContent}
+            </aside>
+          )}
 
           {/* Center Zoomable A4 Canvas Desk */}
           <div className="ks-print-modal-desk flex-1 min-h-0 flex flex-col bg-slate-200/85 overflow-hidden">
@@ -3278,8 +3656,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               </div>
             )}
 
-            {/* Canva-Style Floating White Pill Toolbar (appears whenever text or any object is selected!) */}
-            {selection && !exportingPng && (
+            {/* Canva-Style Floating White Pill Toolbar (hidden for read-only viewers!) */}
+            {canEdit && selection && !exportingPng && (
               <PrintCanvaToolbar
                 cfg={cfg}
                 selection={selection}
@@ -3289,6 +3667,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     : undefined
                 }
                 copyStyleActive={Boolean(copiedStyle)}
+                liveFields={liveFields}
+                onInjectTokenIntoSelected={(tokenKey) => handleInjectToken(tokenKey, 'selected_box')}
                 onUpdateTextbox={handleUpdateTextbox}
                 onApplyRichOrTextboxStyle={handleApplyRichOrTextboxStyle}
                 onUpdateElementStyle={handleUpdateElementStyle}
@@ -3315,12 +3695,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               >
                 <div
                   ref={paperRef}
-                  onPointerDown={handlePaperPointerDown}
-                  onPointerMove={handlePaperPointerMove}
-                  onClick={handlePaperClick}
-                  onContextMenu={handlePaperContextMenu}
+                  onPointerDown={canEdit ? handlePaperPointerDown : undefined}
+                  onPointerMove={canEdit ? handlePaperPointerMove : undefined}
+                  onClick={canEdit ? handlePaperClick : undefined}
+                  onContextMenu={canEdit ? handlePaperContextMenu : undefined}
                   className={`ks-a4-paper bg-white shadow-xl border border-slate-300/80 ${
-                    !exportingPng ? 'ks-a4-interactive' : ''
+                    canEdit && !exportingPng ? 'ks-a4-interactive' : ''
                   } ${cfg.colorMode === 'bw' ? 'ks-bw-print' : ''}`}
                   style={{
                     width: `${paperWidthMm}mm`,
@@ -3345,9 +3725,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       enterEditSignal={enterEditSignal}
                       paperRef={paperRef}
                       bw={cfg.colorMode === 'bw'}
-                      hideChrome={exportingPng}
+                      hideChrome={exportingPng || !canEdit}
                       liveMap={liveMap}
-                      showRawTokens={showRawTokens && !exportingPng}
+                      showRawTokens={showRawTokens && !exportingPng && canEdit}
                       onSelect={(id, opts) => {
                         setSelection({ kind: 'textbox', id });
                         if (opts?.shiftKey) {
@@ -3385,7 +3765,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   </div>
 
                   {/* Floating Whole-Table Select Handle (like MS Word table handle!) */}
-                  {!exportingPng && tableSelectHandle && (
+                  {canEdit && !exportingPng && tableSelectHandle && (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -3412,7 +3792,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   )}
 
                   {/* DRAGGABLE Page-Break Guides (drag UP/DOWN to snap between rows & apply REAL CSS break-before: page!) */}
-                  {!exportingPng && (pageMetrics.count > 1 || dragBreakPreview) && (
+                  {canEdit && !exportingPng && (pageMetrics.count > 1 || dragBreakPreview) && (
                     <div className="ks-editor-chrome no-print pointer-events-none absolute inset-0 z-[44]">
                       <span
                         style={{ top: '4px', right: '6px' }}
@@ -3552,9 +3932,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       enterEditSignal={enterEditSignal}
                       paperRef={paperRef}
                       bw={cfg.colorMode === 'bw'}
-                      hideChrome={exportingPng}
+                      hideChrome={exportingPng || !canEdit}
                       liveMap={liveMap}
-                      showRawTokens={showRawTokens && !exportingPng}
+                      showRawTokens={showRawTokens && !exportingPng && canEdit}
                       onSelect={(id, opts) => {
                         if (copiedStyle) {
                           const targetTb = cfg.textboxes.find((x) => x.id === id);
@@ -3631,7 +4011,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   </div>
 
                   {/* Interactive Column Width Drag Handle (drag = resize; double-click = Fit to data!) */}
-                  {!exportingPng && colResizeHandle && (
+                  {canEdit && !exportingPng && colResizeHandle && (
                     <button
                       type="button"
                       onPointerDown={startColResize}
@@ -3663,8 +4043,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
           </div>
 
-          {/* Mobile Canva-Style Half-Height Inspector Sheet (leaves A4 visible above!) */}
-          {mobileSheetOpen && (
+          {/* Mobile Canva-Style Half-Height Inspector Sheet (hidden for read-only viewers!) */}
+          {canEdit && mobileSheetOpen && (
             <div
               data-ks-keep-edit="1"
               className="lg:hidden absolute inset-x-0 bottom-[48px] max-h-[46dvh] bg-white border-t-2 border-indigo-500 rounded-t-3xl shadow-2xl flex flex-col z-[65] no-print overflow-hidden"
@@ -3691,8 +4071,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
           )}
 
-          {/* Mobile Compact Pinned Bottom Dock (48px) */}
-          <div className="lg:hidden shrink-0 border-t border-slate-200 bg-white px-1 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] grid grid-cols-7 gap-0.5 no-print">
+          {/* Mobile Compact Pinned Bottom Dock (48px, hidden for read-only viewers!) */}
+          {canEdit && (
+            <div className="lg:hidden shrink-0 border-t border-slate-200 bg-white px-1 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] grid grid-cols-7 gap-0.5 no-print">
             <button
               type="button"
               onClick={handleAddTextbox}
@@ -3730,7 +4111,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 </button>
               );
             })}
-          </div>
+            </div>
+          )}
         </div>
       </div>
 

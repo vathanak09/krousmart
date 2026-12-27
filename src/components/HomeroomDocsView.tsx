@@ -161,6 +161,9 @@ interface HomeroomDocsViewProps {
   activeClass: Classroom;
   activeStudents: Student[];
   isReadOnlyViewer: boolean;
+  canEdit?: boolean;
+  directOpen?: boolean;
+  onBackToHub?: () => void;
   onSaveHomeroomReport: (report: HomeroomNarrativeReport) => void;
   onNotify: (msg: string) => void;
 }
@@ -171,12 +174,19 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
   activeClass,
   activeStudents,
   isReadOnlyViewer,
+  canEdit = true,
+  directOpen = false,
+  onBackToHub,
   onSaveHomeroomReport,
   onNotify,
 }) => {
   const [showPhone, setShowPhone] = useState(true);
   const [showAddress, setShowAddress] = useState(false);
-  const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [printModalOpen, setPrintModalOpen] = useState(directOpen);
+
+  useEffect(() => {
+    if (directOpen) setPrintModalOpen(true);
+  }, [directOpen, docKey]);
 
   const { teacherName: resolvedTeacherName, teacherPhone: resolvedTeacherPhone } = useMemo(
     () => resolveTeacherContact(db, activeClass),
@@ -348,9 +358,26 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
   }) => (
     <GlobalPrintModal
       open={printModalOpen}
-      onClose={() => setPrintModalOpen(false)}
+      onClose={() => {
+        setPrintModalOpen(false);
+        if (directOpen && onBackToHub) onBackToHub();
+      }}
       settings={db.settings}
       scope={`homeroom_doc_${docKey}_${activeClass.id}`}
+      docType={`homeroom_${docKey}`}
+      canEdit={canEdit}
+      backLabel={directOpen ? 'កាត' : undefined}
+      headerExtra={
+        !isReadOnlyViewer && docKey !== 'student_list' ? (
+          <button
+            type="button"
+            onClick={() => setPrintModalOpen(false)}
+            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 h-7 text-[10.5px] font-extrabold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap"
+          >
+            ✎ កែទិន្នន័យ
+          </button>
+        ) : undefined
+      }
       rowCount={spec.rowCount}
       defaultTitle={spec.title}
       defaultSubtitle={spec.subtitle}

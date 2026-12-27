@@ -34,6 +34,9 @@ interface AttendanceReportPanelProps {
   selectedMonth?: string;
   onChangeMonth?: (month: string) => void;
   onOpenSeatingChart?: () => void;
+  canEdit?: boolean;
+  directOpen?: boolean;
+  onBackToHub?: () => void;
 }
 
 function getLocalTodayIso(): string {
@@ -106,13 +109,19 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
   selectedMonth: controlledMonth,
   onChangeMonth,
   onOpenSeatingChart,
+  canEdit = true,
+  directOpen = false,
+  onBackToHub,
 }) => {
   const todayIso = getLocalTodayIso();
   const [mode, setMode] = useState<ReportMode>('daily');
   const [dailyLayout, setDailyLayout] = useState<'list' | 'seating'>('list');
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [localMonth, setLocalMonth] = useState<string>(todayIso.slice(0, 7));
-  const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [printModalOpen, setPrintModalOpen] = useState(directOpen);
+  React.useEffect(() => {
+    if (directOpen) setPrintModalOpen(true);
+  }, [directOpen]);
   const selectedMonth = controlledMonth || localMonth;
   const setSelectedMonth = (month: string) => {
     setLocalMonth(month);
@@ -835,9 +844,37 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
 
       <GlobalPrintModal
         open={printModalOpen}
-        onClose={() => setPrintModalOpen(false)}
+        onClose={() => {
+          setPrintModalOpen(false);
+          if (directOpen && onBackToHub) onBackToHub();
+        }}
         settings={db.settings}
         scope={`attendance_${mode}_${activeClass.id}`}
+        docType={`attendance_${mode}`}
+        canEdit={canEdit}
+        backLabel={directOpen ? 'កាត' : undefined}
+        headerExtra={
+          <div className="inline-flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5">
+            {(
+              [
+                { id: 'daily', label: 'ថ្ងៃ' },
+                { id: 'weekly', label: 'សប្ដាហ៍' },
+                { id: 'monthly', label: 'ខែ' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setMode(m.id)}
+                className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
+                  mode === m.id ? 'bg-white text-indigo-800 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        }
         rowCount={classStudents.length}
         defaultTitle={modeTitle}
         defaultSubtitle={reportSubtitle}

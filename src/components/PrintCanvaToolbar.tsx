@@ -25,6 +25,7 @@ import {
   GlobalPrintConfig,
   PrintElementStyle,
   PrintListStyle,
+  PrintLiveDataField,
   PrintSelection,
   PrintTextCase,
   PrintTextPosition,
@@ -92,13 +93,15 @@ const SpacingIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }
   </svg>
 );
 
-type PopoverKind = null | 'font' | 'color' | 'list' | 'spacing' | 'opacity' | 'more';
+type PopoverKind = null | 'font' | 'color' | 'list' | 'spacing' | 'opacity' | 'more' | 'data';
 
 interface PrintCanvaToolbarProps {
   cfg: GlobalPrintConfig;
   selection: PrintSelection;
   richSelectionText?: string;
   copyStyleActive: boolean;
+  liveFields?: PrintLiveDataField[];
+  onInjectTokenIntoSelected?: (tokenKey: string) => void;
   onUpdateTextbox: (id: string, patch: Partial<PrintTextboxObject>, commit?: boolean) => void;
   onApplyRichOrTextboxStyle: (tb: PrintTextboxObject, patch: RichTextStylePatch) => void;
   onUpdateElementStyle: (
@@ -114,6 +117,8 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
   selection,
   richSelectionText,
   copyStyleActive,
+  liveFields = [],
+  onInjectTokenIntoSelected,
   onUpdateTextbox,
   onApplyRichOrTextboxStyle,
   onUpdateElementStyle,
@@ -980,6 +985,48 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
       );
     }
 
+    if (popover === 'data') {
+      return (
+        <div className="flex flex-col max-h-[55dvh] sm:max-h-[300px]">
+          <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-100">
+            <span className="text-[11.5px] font-extrabold text-slate-900">
+              បញ្ចូលទិន្នន័យរស់ ({`{{}}`})
+            </span>
+            <button
+              type="button"
+              onClick={() => setPopover(null)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
+            {liveFields.length === 0 ? (
+              <p className="text-[11px] text-slate-500 text-center py-4">គ្មានទិន្នន័យរស់</p>
+            ) : (
+              liveFields.map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    onInjectTokenIntoSelected?.(f.key);
+                    setPopover(null);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-emerald-50 transition"
+                >
+                  <span className="text-[11px] font-bold text-slate-800 truncate">{f.label}</span>
+                  <span className="text-[9.5px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1 shrink-0 max-w-[90px] truncate">
+                    {f.value || `{{${f.key}}}`}
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      );
+    }
+
     return null;
   };
 
@@ -1150,10 +1197,26 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
           <MoreHorizontal className="h-3.5 w-3.5" />
         </button>
 
+        {/* 9. Quick Live Data Token Injection ({{}}) for TextBox */}
+        {isTextbox && liveFields.length > 0 && onInjectTokenIntoSelected && (
+          <button
+            type="button"
+            onClick={(e) => openPopover('data', e)}
+            title="បញ្ចូលទិន្នន័យរស់ ({{token}}) ទៅក្នុង TextBox"
+            className={`shrink-0 h-7 px-1.5 rounded-lg flex items-center justify-center font-mono text-[10.5px] font-extrabold transition ${
+              popover === 'data'
+                ? 'bg-emerald-600 text-white'
+                : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+            }`}
+          >
+            {`{{}}`}
+          </button>
+        )}
+
         {/* Divider */}
         <span className="shrink-0 mx-0.5 h-4 w-[1px] bg-slate-200" />
 
-        {/* 9. Copy Style (Paint Roller) */}
+        {/* 10. Copy Style (Paint Roller) */}
         <button
           type="button"
           onClick={onToggleCopyStyle}

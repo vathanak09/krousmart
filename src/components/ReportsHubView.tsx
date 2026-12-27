@@ -1347,6 +1347,9 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
             activeClass={activeClass}
             activeStudents={activeStudents}
             isReadOnlyViewer={isReadOnlyViewer}
+            canEdit={session?.role === 'admin' || session?.role === 'teacher'}
+            directOpen
+            onBackToHub={() => setViewMode('hub')}
             onSaveHomeroomReport={onSaveHomeroomReport}
             onNotify={(msg) => {
               setCopiedMsg(msg);
@@ -1369,6 +1372,9 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
             activeStudents={activeStudents}
             selectedPeriodId={selectedPeriodId}
             onChangePeriodId={setSelectedPeriodId}
+            canEdit={session?.role === 'admin' || session?.role === 'teacher'}
+            directOpen
+            onBackToHub={() => setViewMode('hub')}
           />
         )}
 
@@ -1381,6 +1387,9 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           isReadOnlyViewer={isReadOnlyViewer}
           selectedMonth={attendanceReportMonth}
           onChangeMonth={onChangeAttendanceReportMonth}
+          canEdit={session?.role === 'admin' || session?.role === 'teacher'}
+          directOpen
+          onBackToHub={() => setViewMode('hub')}
         />
       )}
 
@@ -2515,6 +2524,9 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
             onClose={() => setPrintModalTarget(null)}
             settings={db.settings}
             scope={`report_${printModalTarget}_${activeClass.id}`}
+            docType={`report_${printModalTarget}`}
+            canEdit={session?.role === 'admin' || session?.role === 'teacher'}
+            backLabel="កាត"
             rowCount={meta.rowCount}
             defaultTitle={meta.title}
             defaultSubtitle={meta.subtitle}

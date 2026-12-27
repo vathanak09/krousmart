@@ -637,8 +637,12 @@ input[type="number"].no-spinner {
   .ks-editor-chrome {
     display: none !important;
   }
-  .ks-sel-active {
+  .ks-sel-active,
+  [data-ks-textbox],
+  .ks-cell-single-selected,
+  .ks-table-selected {
     outline: none !important;
+    box-shadow: none !important;
   }
   .ks-col-selected,
   .ks-row-selected > *,

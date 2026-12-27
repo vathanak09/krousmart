@@ -2459,6 +2459,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       if (capturedNormalScale) htmlEl.style.setProperty('--ks-normal-scale', capturedNormalScale);
 
       setSelection(null);
+      setSelectedTextboxIds([]);
+      setCellRange(null);
+      setActiveEditingTbId(null);
       setShowRawTokens(false);
       htmlEl.classList.add('ks-printing-modal-html');
       document.body.classList.add('ks-printing-modal');

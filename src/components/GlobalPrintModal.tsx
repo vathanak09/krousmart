@@ -174,6 +174,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       manualId?: string;
     }>;
     totalHeightPx: number;
+    paperHeightMm?: number;
   }>({ count: 1, breaks: [], totalHeightPx: 0 });
   const [tableSelectHandle, setTableSelectHandle] = useState<{
     tableIdx: number;
@@ -424,7 +425,29 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     cfg.fitMode,
   ]);
 
-  // Dynamic @page rule matching selected ISO A-series paper size, orientation, exact margins & REAL manual CSS page breaks!
+  const buildDynamicPageCss = useCallback(
+    (overlayHeightMm: number) => {
+      const manualBreakCss = (cfg.manualPageBreaks || [])
+        .map(
+          (mb) =>
+            `.ks-a4-paper table[data-ks-auto-table="${mb.tableIdx}"] tr[data-ks-auto-row="${mb.beforeRowIndex}"] { break-before: page !important; page-break-before: always !important; }`
+        )
+        .join('\n');
+      return `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm; } body.ks-printing-modal .ks-print-overlay-layer { top: -${cfg.marginTopMm}mm !important; left: -${cfg.marginLeftMm}mm !important; right: auto !important; bottom: auto !important; width: ${paperWidthMm}mm !important; height: 0 !important; overflow: visible !important; --ks-overlay-h: ${overlayHeightMm.toFixed(2)}mm !important; }\n${manualBreakCss}\n}`;
+    },
+    [
+      paperWidthMm,
+      paperMinHeightMm,
+      cfg.marginTopMm,
+      cfg.marginRightMm,
+      cfg.marginBottomMm,
+      cfg.marginLeftMm,
+      cfg.manualPageBreaks,
+    ]
+  );
+
+  // Dynamic @page rule matching selected ISO A-series paper size, orientation, exact margins,
+  // EXACT screen paper height for 1:1 TextBox placement, & REAL manual CSS page breaks!
   useEffect(() => {
     if (!open) return;
     const styleId = 'ks-dynamic-page-style';
@@ -434,26 +457,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       el.id = styleId;
       document.head.appendChild(el);
     }
-    const manualBreakCss = (cfg.manualPageBreaks || [])
-      .map(
-        (mb) =>
-          `.ks-a4-paper table[data-ks-auto-table="${mb.tableIdx}"] tr[data-ks-auto-row="${mb.beforeRowIndex}"] { break-before: page !important; page-break-before: always !important; }`
-      )
-      .join('\n');
-    el.textContent = `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm; } body.ks-printing-modal .ks-print-overlay-layer { top: -${cfg.marginTopMm}mm !important; left: -${cfg.marginLeftMm}mm !important; right: -${cfg.marginRightMm}mm !important; bottom: 0 !important; }\n${manualBreakCss}\n}`;
+    const overlayHeightMm = Math.max(
+      paperMinHeightMm - 0.5,
+      pageMetrics.paperHeightMm || 0
+    );
+    el.textContent = buildDynamicPageCss(overlayHeightMm);
     return () => {
       el?.remove();
     };
-  }, [
-    open,
-    paperWidthMm,
-    paperMinHeightMm,
-    cfg.marginTopMm,
-    cfg.marginRightMm,
-    cfg.marginBottomMm,
-    cfg.marginLeftMm,
-    cfg.manualPageBreaks,
-  ]);
+  }, [open, paperMinHeightMm, pageMetrics.paperHeightMm, buildDynamicPageCss]);
 
   // Measure REAL printed page count & exact page-break Y positions (accounting for repeating <thead>, break-inside:avoid rows & TextBoxes)
   useLayoutEffect(() => {
@@ -579,11 +591,16 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
       const count = breaks.length + 1;
       const totalHeightPx = Math.ceil(Math.max(paperMinHeightMm * PX_PER_MM, maxBottomPx + cfg.marginBottomMm * PX_PER_MM));
+      const measuredPaperHeightMm = Math.max(
+        paperMinHeightMm - 0.5,
+        Number(((paperEl.clientHeight || paperEl.offsetHeight || 0) / PX_PER_MM).toFixed(2))
+      );
 
       setPageMetrics((prev) => {
         if (
           prev.count === count &&
           Math.abs(prev.totalHeightPx - totalHeightPx) < 2 &&
+          Math.abs((prev.paperHeightMm || 0) - measuredPaperHeightMm) < 0.3 &&
           prev.breaks.length === breaks.length &&
           prev.breaks.every(
             (b, idx) =>
@@ -593,7 +610,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         ) {
           return prev;
         }
-        return { count, breaks, totalHeightPx };
+        return { count, breaks, totalHeightPx, paperHeightMm: measuredPaperHeightMm };
       });
     };
 
@@ -2249,6 +2266,19 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const handlePrint = () => {
     measureAutoFitRef.current?.();
     measurePagesRef.current?.();
+    // Synchronously lock print overlay height to the EXACT unscaled screen paper height so
+    // detached TextBoxes never jump UP onto table rows when @media print sets min-height: 0!
+    if (paperRef.current) {
+      const pxPerMm = 96 / 25.4;
+      const livePaperHeightMm = Math.max(
+        paperMinHeightMm - 0.5,
+        (paperRef.current.clientHeight || paperRef.current.offsetHeight || 0) / pxPerMm
+      );
+      const styleEl = document.getElementById('ks-dynamic-page-style') as HTMLStyleElement | null;
+      if (styleEl) {
+        styleEl.textContent = buildDynamicPageCss(livePaperHeightMm);
+      }
+    }
     setSelection(null);
     setShowRawTokens(false);
     document.documentElement.classList.add('ks-printing-modal-html');

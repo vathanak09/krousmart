@@ -725,9 +725,11 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
             style={{
               position: 'absolute',
               left: `${tb.xPct}%`,
-              top: `${tb.yPct}%`,
+              top: `calc(var(--ks-overlay-h, 100%) * ${Number((tb.yPct / 100).toFixed(6))})`,
               width: `${tb.widthPct}%`,
-              height: useExplicitHeight ? `${tb.heightPct}%` : undefined,
+              height: useExplicitHeight
+                ? `calc(var(--ks-overlay-h, 100%) * ${Number((tb.heightPct! / 100).toFixed(6))})`
+                : undefined,
               zIndex: isEditing ? Math.max(46, tb.zIndex || 10) : tb.zIndex || 10,
               transform: tb.rotationDeg ? `rotate(${tb.rotationDeg}deg)` : undefined,
               transformOrigin: 'center center',

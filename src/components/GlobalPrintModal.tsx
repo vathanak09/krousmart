@@ -12,6 +12,7 @@ import {
   FileText,
   ImageDown,
   Maximize2,
+  MoreVertical,
   MousePointerClick,
   Plus,
   Printer,
@@ -75,6 +76,7 @@ import {
 import { KhmerFontPicker, SelectionInspectorPanel } from './PrintEditorControls';
 import { PrintDataPanel } from './PrintDataPanel';
 import { PrintTableToolsPanel } from './PrintTableToolsPanel';
+import { CompactAccordion, CompactSelectMenu } from './PrintCompactUi';
 import {
   PrintTableContextMenu,
   TableContextMenuState,
@@ -156,6 +158,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [future, setFuture] = useState<GlobalPrintConfig[]>([]);
   const [activeTab, setActiveTab] = useState<PrintTab>('page');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [topMenuOpen, setTopMenuOpen] = useState(false);
   const [selection, setSelection] = useState<PrintSelection>(null);
   const [showRawTokens, setShowRawTokens] = useState(false);
   const [viewZoom, setViewZoom] = useState<'fit' | number>('fit');
@@ -2314,80 +2317,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   ];
 
   const controlsContent = (
-    <div className="space-y-3.5 text-xs">
-      {/* Quick Object Add + Preset Bar (shown on non-select/non-data tabs) */}
-      {activeTab !== 'select' && activeTab !== 'data' && (
-        <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-extrabold text-slate-700">ទម្រង់គំរូ (Presets)</span>
-            <button
-              type="button"
-              onClick={() => setSavingPreset((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg bg-white border border-slate-200 px-2 py-1 text-[10.5px] font-bold text-indigo-700 hover:bg-indigo-50"
-            >
-              <BookmarkPlus className="h-3 w-3" />
-              រក្សាទុកថ្មី
-            </button>
-          </div>
-
-          <div className="flex flex-wrap gap-1">
-            {allPresets.map((pst) => (
-              <div
-                key={pst.id}
-                className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    patchCfg(pst.patch);
-                    showNotice(`បានអនុវត្ត «${pst.name}»`);
-                  }}
-                  className="px-2 py-1 text-[10.5px] font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
-                >
-                  {pst.name}
-                </button>
-                {!pst.builtIn && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeletePreset(pst.id)}
-                    className="px-1.5 py-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 border-l border-slate-100"
-                    aria-label="លុប Preset"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-
-          {savingPreset && (
-            <form onSubmit={handleSavePreset} className="flex items-center gap-1.5 pt-1">
-              <input
-                type="text"
-                value={presetName}
-                onChange={(e) => setPresetName(e.target.value)}
-                placeholder="ឈ្មោះ Preset (ឧ. 10C ១ទំព័រ)"
-                className="flex-1 min-w-0 rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-[11px] font-bold focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white shrink-0"
-              >
-                រក្សា
-              </button>
-            </form>
-          )}
-        </div>
-      )}
-
-      {/* Desktop Category Tabs */}
-      <div className="hidden lg:grid grid-cols-6 gap-0.5 rounded-xl bg-slate-100 p-1">
+    <div className="space-y-2 text-[11px]">
+      {/* Desktop Category Tabs (compact 1-row bar) */}
+      <div className="hidden lg:grid grid-cols-6 gap-0.5 rounded-xl bg-slate-100 p-0.5">
         {TABS.map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
-            className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[9.5px] font-extrabold transition ${
+            className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[8.5px] font-extrabold transition ${
               activeTab === tab.id
                 ? 'bg-white text-indigo-700 shadow-xs'
                 : 'text-slate-500 hover:text-slate-800'
@@ -2396,10 +2334,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             {tab.icon}
             <span className="truncate max-w-full">{tab.label}</span>
             {tab.id === 'select' && selection && (
-              <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-blue-600" />
+              <span className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-blue-600" />
             )}
             {tab.id === 'data' && showRawTokens && (
-              <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              <span className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-emerald-500" />
             )}
           </button>
         ))}
@@ -2461,188 +2399,164 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         />
       )}
 
-      {/* TAB 1: PAGE */}
+      {/* TAB 1: PAGE (Compact Dropdowns + Collapsible Groups) */}
       {activeTab === 'page' && (
-        <div className="space-y-3">
-          <div>
-            <p className="text-[11px] font-extrabold text-slate-700 mb-1.5">
-              ទំហំក្រដាសអន្តរជាតិ (ISO A-Series)
-            </p>
-            <div className="grid grid-cols-3 gap-1.5">
-              {PAPER_SIZE_DEFS.map((ps) => {
-                const dims = getPaperDimensionsMm(ps.key, cfg.orientation);
-                return (
-                  <button
-                    key={ps.key}
-                    type="button"
-                    onClick={() => patchCfg({ paperSize: ps.key })}
-                    className={`rounded-xl border px-1.5 py-1.5 text-center transition ${
-                      cfg.paperSize === ps.key
-                        ? 'border-indigo-500 bg-indigo-50 text-indigo-900 shadow-xs'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="text-xs font-extrabold">{ps.key}</div>
-                    <div className="text-[9.5px] font-semibold opacity-70 tabular-nums">
-                      {dims.widthMm}×{dims.heightMm}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+        <div className="space-y-2">
+          {/* Preset 1-line Dropdown */}
+          <div className="flex items-center gap-1">
+            <CompactSelectMenu
+              className="flex-1"
+              title="ទម្រង់គំរូ (Presets)"
+              prefix="Preset"
+              value=""
+              options={allPresets.map((pst) => ({
+                value: pst.id,
+                label: pst.name,
+                subLabel: pst.builtIn ? 'គំរូលំនាំដើម' : 'រក្សាទុកផ្ទាល់ខ្លួន',
+              }))}
+              onChange={(id) => {
+                const pst = allPresets.find((x) => x.id === id);
+                if (pst) {
+                  patchCfg(pst.patch);
+                  showNotice(`បានអនុវត្ត «${pst.name}»`);
+                }
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => setSavingPreset((v) => !v)}
+              title="រក្សាទុក Preset ថ្មី"
+              className="shrink-0 h-7 w-7 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-indigo-700 hover:bg-indigo-50"
+            >
+              <BookmarkPlus className="h-3.5 w-3.5" />
+            </button>
           </div>
+          {savingPreset && (
+            <form onSubmit={handleSavePreset} className="flex items-center gap-1">
+              <input
+                type="text"
+                value={presetName}
+                onChange={(e) => setPresetName(e.target.value)}
+                placeholder="ឈ្មោះ Preset..."
+                className="flex-1 min-w-0 rounded-lg border border-indigo-300 bg-white px-2 py-1 text-[11px] font-bold focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-indigo-600 px-2 py-1 text-[10.5px] font-extrabold text-white shrink-0"
+              >
+                រក្សា
+              </button>
+            </form>
+          )}
 
-          <div>
-            <p className="text-[11px] font-extrabold text-slate-700 mb-1.5">
-              ទិសដៅក្រដាស {cfg.paperSize}
-            </p>
-            <div className="grid grid-cols-2 gap-1.5">
+          <CompactAccordion
+            title="ក្រដាស & ទិសដៅ"
+            summary={`${cfg.paperSize} • ${cfg.orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'}`}
+            defaultOpen
+          >
+            <CompactSelectMenu
+              title="ទំហំក្រដាស (ISO A-Series)"
+              value={cfg.paperSize}
+              options={PAPER_SIZE_DEFS.map((ps) => {
+                const dims = getPaperDimensionsMm(ps.key, cfg.orientation);
+                return {
+                  value: ps.key,
+                  label: `${ps.key} (${dims.widthMm}×${dims.heightMm}mm)`,
+                };
+              })}
+              onChange={(val) => patchCfg({ paperSize: val as PaperSizeKey })}
+            />
+            <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5">
               {(
                 [
-                  { id: 'portrait', label: 'បញ្ឈរ (Portrait)' },
-                  { id: 'landscape', label: 'ផ្ដេក (Landscape)' },
+                  { id: 'portrait', label: 'បញ្ឈរ' },
+                  { id: 'landscape', label: 'ផ្ដេក' },
                 ] as const
               ).map((o) => (
                 <button
                   key={o.id}
                   type="button"
                   onClick={() => patchCfg({ orientation: o.id })}
-                  className={`rounded-xl border px-2.5 py-2 text-[11px] font-extrabold transition ${
+                  className={`rounded-md py-1 text-[10.5px] font-extrabold transition ${
                     cfg.orientation === o.id
-                      ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-                      : 'border-slate-200 bg-white text-slate-600'
+                      ? 'bg-white text-indigo-800 shadow-xs'
+                      : 'text-slate-600'
                   }`}
                 >
                   {o.label}
                 </button>
               ))}
             </div>
-          </div>
+          </CompactAccordion>
 
-          {!hideColumnMode && (
+          <CompactAccordion
+            title="Scale & Page Fit"
+            summary={`${cfg.scalePct}%`}
+            defaultOpen
+          >
             <div>
-              <p className="text-[11px] font-extrabold text-slate-700 mb-1.5">ទម្រង់ជួរឈរតារាង</p>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => patchCfg({ columnMode: 'double' })}
-                  className={`rounded-xl border px-2.5 py-2 text-[11px] font-extrabold ${
-                    cfg.columnMode === 'double'
-                      ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-                      : 'border-slate-200 bg-white text-slate-600'
-                  }`}
-                >
-                  ២ ជួរទន្ទឹមគ្នា
-                </button>
-                <button
-                  type="button"
-                  onClick={() => patchCfg({ columnMode: 'single' })}
-                  className={`rounded-xl border px-2.5 py-2 text-[11px] font-extrabold ${
-                    cfg.columnMode === 'single'
-                      ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-                      : 'border-slate-200 bg-white text-slate-600'
-                  }`}
-                >
-                  ១ ជួរពេញទទឹង
-                </button>
-              </div>
-            </div>
-          )}
-
-          {!hideColumnMode && cfg.columnMode === 'double' && (
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-[11px] font-bold text-slate-700">
-                  ចំនួនជួរខាងឆ្វេង (0 = Auto)
+              <div className="flex items-center justify-between mb-0.5 text-[10.5px]">
+                <span className="font-bold text-slate-600">Scale</span>
+                <span className="font-extrabold text-indigo-700 tabular-nums">
+                  {cfg.scalePct}%
+                  {cfg.autoFitWidth !== false && autoWidthScale < 0.995
+                    ? ` → ${Math.round(effectiveContentZoom * 100)}%`
+                    : ''}
                 </span>
-                <span className="font-extrabold text-indigo-700">{cfg.splitAt || 'Auto'}</span>
               </div>
               <input
                 type="range"
-                min={0}
-                max={45}
-                value={cfg.splitAt}
-                onChange={(e) => patchCfg({ splitAt: Number(e.target.value) })}
+                min={60}
+                max={120}
+                value={cfg.scalePct}
+                onChange={(e) => patchCfg({ scalePct: Number(e.target.value) })}
                 className="w-full accent-indigo-600"
               />
             </div>
-          )}
-
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[11px] font-bold text-slate-700">Scale / ពង្រីក-បង្រួម</span>
-              <span className="font-extrabold text-indigo-700">
-                {cfg.scalePct}%
-                {cfg.autoFitWidth !== false && autoWidthScale < 0.995
-                  ? ` → ${Math.round(effectiveContentZoom * 100)}%`
-                  : ''}
-              </span>
+            <div className="flex items-center gap-1">
+              <CompactSelectMenu
+                className="flex-1"
+                title="Page Fit Mode"
+                value={cfg.fitMode || (cfg.autoFitWidth === false ? 'continue' : 'fit_width')}
+                options={[
+                  { value: 'continue', label: 'បន្តទំព័រ (Continue)' },
+                  { value: 'fit_width', label: 'Fit ទទឹង (Width)' },
+                  { value: 'fit_height', label: 'Fit បណ្ដោយ (Height)' },
+                  { value: 'fit_page', label: 'Fit ១ ទំព័រ (W+H)' },
+                ]}
+                onChange={(val) =>
+                  patchCfg({
+                    fitMode: val as PrintFitMode,
+                    autoFitWidth: val !== 'continue',
+                  })
+                }
+              />
+              <button
+                type="button"
+                onClick={handleApplyAutoFit}
+                title={`សារ៉េឱ្យសម ១ ទំព័រ ${cfg.paperSize}`}
+                className="shrink-0 h-7 px-2 rounded-lg bg-amber-50 border border-amber-300 text-[10px] font-extrabold text-amber-950 hover:bg-amber-100 inline-flex items-center gap-1"
+              >
+                <Maximize2 className="h-3 w-3" />
+                1p
+              </button>
             </div>
-            <input
-              type="range"
-              min={60}
-              max={120}
-              value={cfg.scalePct}
-              onChange={(e) => patchCfg({ scalePct: Number(e.target.value) })}
-              className="w-full accent-indigo-600"
-            />
-            {/* Page Overflow Fit Mode: Continue / Fit Width / Fit Height / Fit 1 Page */}
-            <div className="mt-2 space-y-1.5">
-              <p className="text-[11px] font-extrabold text-slate-700">
-                ពេលទំព័រទី ១ វែង / ធំពេក (Page Fit Mode)
-              </p>
-              <div className="grid grid-cols-2 gap-1.5">
-                {(
-                  [
-                    { id: 'continue', label: 'បន្តទំព័រ (Continue)' },
-                    { id: 'fit_width', label: 'Fit ទទឹង (Width)' },
-                    { id: 'fit_height', label: 'Fit បណ្ដោយ (Height)' },
-                    { id: 'fit_page', label: 'Fit ១ ទំព័រ (W+H)' },
-                  ] as Array<{ id: PrintFitMode; label: string }>
-                ).map((fm) => {
-                  const activeMode: PrintFitMode =
-                    cfg.fitMode || (cfg.autoFitWidth === false ? 'continue' : 'fit_width');
-                  return (
-                    <button
-                      key={fm.id}
-                      type="button"
-                      onClick={() =>
-                        patchCfg({
-                          fitMode: fm.id,
-                          autoFitWidth: fm.id !== 'continue',
-                        })
-                      }
-                      className={`rounded-xl border px-2 py-2 text-[10.5px] font-extrabold transition ${
-                        activeMode === fm.id
-                          ? 'border-indigo-500 bg-indigo-600 text-white shadow-xs'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      {fm.label}
-                    </button>
-                  );
-                })}
-              </div>
-              {autoWidthScale < 0.995 && (
-                <p className="text-[10px] font-bold text-indigo-800 bg-indigo-50 rounded-lg px-2 py-1">
-                  Auto Fit កំពុងបង្រួមនៅ {Math.round(effectiveContentZoom * 100)}% (ដើម្បីកុំឱ្យដាច់ PDF)
-                </p>
-              )}
-              {(cfg.manualPageBreaks?.length || 0) > 0 && (
-                <button
-                  type="button"
-                  onClick={() => patchCfg({ manualPageBreaks: [] })}
-                  className="w-full rounded-lg border border-rose-200 bg-rose-50 py-1.5 text-[10.5px] font-extrabold text-rose-800 hover:bg-rose-100"
-                >
-                  ↺ សម្អាតបន្ទាត់បំបែកទំព័រដោយដៃ ({cfg.manualPageBreaks?.length})
-                </button>
-              )}
-            </div>
-          </div>
+            {(cfg.manualPageBreaks?.length || 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => patchCfg({ manualPageBreaks: [] })}
+                className="w-full rounded-lg border border-rose-200 bg-rose-50 py-1 text-[10px] font-extrabold text-rose-800 hover:bg-rose-100"
+              >
+                ↺ សម្អាតបន្ទាត់បំបែក ({cfg.manualPageBreaks?.length})
+              </button>
+            )}
+          </CompactAccordion>
 
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-extrabold text-slate-700">គែមក្រដាស (Margins — mm)</p>
-            <div className="grid grid-cols-2 gap-2">
+          <CompactAccordion
+            title="គែមក្រដាស (Margins)"
+            summary={`${cfg.marginTopMm}/${cfg.marginRightMm}/${cfg.marginBottomMm}/${cfg.marginLeftMm}mm`}
+          >
+            <div className="grid grid-cols-2 gap-1.5">
               {(
                 [
                   { k: 'marginTopMm', label: 'លើ' },
@@ -2653,9 +2567,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               ).map(({ k, label }) => (
                 <label
                   key={k}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5"
+                  className="flex items-center justify-between gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1"
                 >
-                  <span className="text-[11px] font-bold text-slate-600">{label}</span>
+                  <span className="text-[10.5px] font-bold text-slate-600">{label}</span>
                   <input
                     type="number"
                     min={3}
@@ -2664,35 +2578,68 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     onChange={(e) =>
                       patchCfg({ [k]: Math.max(3, Math.min(25, Number(e.target.value) || 8)) })
                     }
-                    className="w-12 text-center font-extrabold text-slate-900 border border-slate-200 rounded-lg py-0.5 text-xs"
+                    className="w-10 text-center font-extrabold text-slate-900 border border-slate-200 bg-white rounded py-0.5 text-[10.5px]"
                   />
                 </label>
               ))}
             </div>
-          </div>
+          </CompactAccordion>
 
-          <button
-            type="button"
-            onClick={handleApplyAutoFit}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-xs font-extrabold text-amber-950 hover:bg-amber-100"
-          >
-            <Maximize2 className="h-3.5 w-3.5" />
-            សារ៉េឱ្យសមល្មម ១ ទំព័រ {cfg.paperSize} (Fit 1 Page)
-          </button>
+          {!hideColumnMode && (
+            <CompactAccordion
+              title="ជួរឈរតារាង"
+              summary={cfg.columnMode === 'double' ? `២ ជួរ • ${cfg.splitAt || 'Auto'}` : '១ ជួរ'}
+            >
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => patchCfg({ columnMode: 'double' })}
+                  className={`rounded-md py-1 text-[10.5px] font-extrabold ${
+                    cfg.columnMode === 'double' ? 'bg-white text-indigo-800 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  ២ ជួរទន្ទឹមគ្នា
+                </button>
+                <button
+                  type="button"
+                  onClick={() => patchCfg({ columnMode: 'single' })}
+                  className={`rounded-md py-1 text-[10.5px] font-extrabold ${
+                    cfg.columnMode === 'single' ? 'bg-white text-indigo-800 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  ១ ជួរពេញ
+                </button>
+              </div>
+              {cfg.columnMode === 'double' && (
+                <div>
+                  <div className="flex items-center justify-between text-[10.5px] mb-0.5">
+                    <span className="font-bold text-slate-600">ជួរឆ្វេង (0=Auto)</span>
+                    <span className="font-extrabold text-indigo-700">{cfg.splitAt || 'Auto'}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={45}
+                    value={cfg.splitAt}
+                    onChange={(e) => patchCfg({ splitAt: Number(e.target.value) })}
+                    className="w-full accent-indigo-600"
+                  />
+                </div>
+              )}
+            </CompactAccordion>
+          )}
         </div>
       )}
 
-      {/* TAB 2: FONT & SPACING (with LIVE Khmer Google Font Previews) */}
+      {/* TAB 2: FONT & SPACING (Compact Accordions) */}
       {activeTab === 'font' && (
-        <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-1.5">
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5">
             <button
               type="button"
               onClick={() => patchCfg({ colorMode: 'color' })}
-              className={`rounded-xl border py-2 text-[11px] font-extrabold ${
-                cfg.colorMode === 'color'
-                  ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-                  : 'border-slate-200 bg-white text-slate-600'
+              className={`rounded-md py-1 text-[10.5px] font-extrabold ${
+                cfg.colorMode === 'color' ? 'bg-white text-indigo-800 shadow-xs' : 'text-slate-600'
               }`}
             >
               🎨 ពណ៌ផ្លូវការ
@@ -2700,32 +2647,92 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             <button
               type="button"
               onClick={() => patchCfg({ colorMode: 'bw' })}
-              className={`rounded-xl border py-2 text-[11px] font-extrabold ${
-                cfg.colorMode === 'bw'
-                  ? 'border-slate-800 bg-slate-900 text-white'
-                  : 'border-slate-200 bg-white text-slate-600'
+              className={`rounded-md py-1 text-[10.5px] font-extrabold ${
+                cfg.colorMode === 'bw' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600'
               }`}
             >
               ⬛ ខ្មៅ-ស
             </button>
           </div>
 
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-extrabold text-slate-700">Font ចំណងជើង</span>
+          <CompactAccordion
+            title="តួតារាង (ឈ្មោះ & ពិន្ទុ)"
+            summary={`${cfg.bodyFont} • ${cfg.bodySizePt}pt`}
+            defaultOpen
+          >
+            <KhmerFontPicker
+              value={cfg.bodyFont}
+              onChange={(v) => patchCfg({ bodyFont: v })}
+              title="ជ្រើស Font តួតារាង"
+            />
+            <div className="flex items-center gap-2">
+              <span className="text-[10.5px] font-bold text-slate-600 shrink-0 tabular-nums w-9">
+                {cfg.bodySizePt}pt
+              </span>
+              <input
+                type="range"
+                min={6}
+                max={13}
+                step={0.5}
+                value={cfg.bodySizePt}
+                onChange={(e) => patchCfg({ bodySizePt: Number(e.target.value) })}
+                className="flex-1 min-w-0 accent-indigo-600"
+              />
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => patchCfg({ bodyBold: !cfg.bodyBold })}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 h-7 text-[10.5px] font-extrabold ${
+                  cfg.bodyBold
+                    ? 'border-indigo-500 bg-indigo-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-700'
+                }`}
+              >
+                <Bold className="h-3 w-3" /> B
+              </button>
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 ml-auto">
+                {(
+                  [
+                    { id: 'left', icon: <AlignLeft className="h-3 w-3" /> },
+                    { id: 'center', icon: <AlignCenter className="h-3 w-3" /> },
+                    { id: 'right', icon: <AlignRight className="h-3 w-3" /> },
+                  ] as const
+                ).map((al) => (
+                  <button
+                    key={al.id}
+                    type="button"
+                    onClick={() => patchCfg({ textAlign: al.id })}
+                    className={`rounded-md p-1 ${
+                      cfg.textAlign === al.id ? 'bg-white text-indigo-800 shadow-xs' : 'text-slate-500'
+                    }`}
+                    aria-label={al.id}
+                  >
+                    {al.icon}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </CompactAccordion>
+
+          <CompactAccordion
+            title="ចំណងជើង"
+            summary={`${cfg.titleFont} • ${cfg.titleSizePt}pt`}
+          >
             <KhmerFontPicker
               value={cfg.titleFont}
               onChange={(v) => patchCfg({ titleFont: v })}
               title="ជ្រើស Font ចំណងជើង"
             />
-            <div className="flex items-center justify-between gap-2 pt-0.5">
-              <span className="text-[10.5px] font-bold text-slate-500">ទំហំ ({cfg.titleSizePt}pt)</span>
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[10.5px] font-bold text-slate-500 tabular-nums">{cfg.titleSizePt}pt</span>
               <div className="flex items-center gap-1">
                 {TITLE_COLOR_SWATCHES.map((col) => (
                   <button
                     key={col}
                     type="button"
                     onClick={() => patchCfg({ titleColor: col, colorMode: 'color' })}
-                    className={`h-5 w-5 rounded-full border-2 ${
+                    className={`h-4.5 w-4.5 rounded-full border-2 ${
                       cfg.titleColor === col ? 'border-slate-900 scale-110' : 'border-white shadow-xs'
                     }`}
                     style={{ backgroundColor: col }}
@@ -2743,118 +2750,68 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               onChange={(e) => patchCfg({ titleSizePt: Number(e.target.value) })}
               className="w-full accent-indigo-600"
             />
-          </div>
+          </CompactAccordion>
 
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-extrabold text-slate-700">Font ក្បាលតារាង</span>
+          <CompactAccordion
+            title="ក្បាលតារាង"
+            summary={`${cfg.headerFont} • ${cfg.headerSizePt}pt`}
+          >
             <KhmerFontPicker
               value={cfg.headerFont}
               onChange={(v) => patchCfg({ headerFont: v })}
               title="ជ្រើស Font ក្បាលតារាង"
             />
-            <div className="flex items-center justify-between">
-              <span className="text-[10.5px] font-bold text-slate-500">ទំហំក្បាលតារាង</span>
-              <span className="font-extrabold text-indigo-700">{cfg.headerSizePt}pt</span>
+            <div className="flex items-center gap-2">
+              <span className="text-[10.5px] font-bold text-slate-500 tabular-nums w-9">
+                {cfg.headerSizePt}pt
+              </span>
+              <input
+                type="range"
+                min={6}
+                max={13}
+                step={0.5}
+                value={cfg.headerSizePt}
+                onChange={(e) => patchCfg({ headerSizePt: Number(e.target.value) })}
+                className="flex-1 min-w-0 accent-indigo-600"
+              />
             </div>
-            <input
-              type="range"
-              min={6}
-              max={13}
-              step={0.5}
-              value={cfg.headerSizePt}
-              onChange={(e) => patchCfg({ headerSizePt: Number(e.target.value) })}
-              className="w-full accent-indigo-600"
-            />
-          </div>
+          </CompactAccordion>
 
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-extrabold text-slate-700">Font តួតារាង (ឈ្មោះ & ពិន្ទុ)</span>
-            <KhmerFontPicker
-              value={cfg.bodyFont}
-              onChange={(v) => patchCfg({ bodyFont: v })}
-              title="ជ្រើស Font តួតារាង"
-            />
-            <div className="flex items-center justify-between">
-              <span className="text-[10.5px] font-bold text-slate-500">ទំហំអក្សរ</span>
-              <span className="font-extrabold text-indigo-700">{cfg.bodySizePt}pt</span>
+          <CompactAccordion
+            title="គម្លាត (Spacing)"
+            summary={`${cfg.lineHeight.toFixed(2)} • ${cfg.letterSpacingPx}px`}
+          >
+            <div>
+              <div className="flex justify-between text-[10.5px] mb-0.5">
+                <span className="font-bold text-slate-600">Line Height</span>
+                <span className="font-extrabold text-indigo-700">{cfg.lineHeight.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={1.05}
+                max={2.0}
+                step={0.05}
+                value={cfg.lineHeight}
+                onChange={(e) => patchCfg({ lineHeight: Number(e.target.value) })}
+                className="w-full accent-indigo-600"
+              />
             </div>
-            <input
-              type="range"
-              min={6}
-              max={13}
-              step={0.5}
-              value={cfg.bodySizePt}
-              onChange={(e) => patchCfg({ bodySizePt: Number(e.target.value) })}
-              className="w-full accent-indigo-600"
-            />
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => patchCfg({ bodyBold: !cfg.bodyBold })}
-              className={`inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-extrabold ${
-                cfg.bodyBold
-                  ? 'border-indigo-500 bg-indigo-600 text-white'
-                  : 'border-slate-200 bg-white text-slate-700'
-              }`}
-            >
-              <Bold className="h-3.5 w-3.5" /> Bold
-            </button>
-            <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 ml-auto">
-              {(
-                [
-                  { id: 'left', icon: <AlignLeft className="h-3.5 w-3.5" /> },
-                  { id: 'center', icon: <AlignCenter className="h-3.5 w-3.5" /> },
-                  { id: 'right', icon: <AlignRight className="h-3.5 w-3.5" /> },
-                ] as const
-              ).map((al) => (
-                <button
-                  key={al.id}
-                  type="button"
-                  onClick={() => patchCfg({ textAlign: al.id })}
-                  className={`rounded-lg p-1.5 ${
-                    cfg.textAlign === al.id ? 'bg-indigo-100 text-indigo-800' : 'text-slate-500'
-                  }`}
-                  aria-label={al.id}
-                >
-                  {al.icon}
-                </button>
-              ))}
+            <div>
+              <div className="flex justify-between text-[10.5px] mb-0.5">
+                <span className="font-bold text-slate-600">Letter Spacing</span>
+                <span className="font-extrabold text-indigo-700">{cfg.letterSpacingPx}px</span>
+              </div>
+              <input
+                type="range"
+                min={-0.5}
+                max={2}
+                step={0.1}
+                value={cfg.letterSpacingPx}
+                onChange={(e) => patchCfg({ letterSpacingPx: Number(e.target.value) })}
+                className="w-full accent-indigo-600"
+              />
             </div>
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[11px] font-bold text-slate-700">គម្លាតបន្ទាត់ (Line Height)</span>
-              <span className="font-extrabold text-indigo-700">{cfg.lineHeight.toFixed(2)}</span>
-            </div>
-            <input
-              type="range"
-              min={1.05}
-              max={2.0}
-              step={0.05}
-              value={cfg.lineHeight}
-              onChange={(e) => patchCfg({ lineHeight: Number(e.target.value) })}
-              className="w-full accent-indigo-600"
-            />
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[11px] font-bold text-slate-700">គម្លាតអក្សរ (Letter Spacing)</span>
-              <span className="font-extrabold text-indigo-700">{cfg.letterSpacingPx}px</span>
-            </div>
-            <input
-              type="range"
-              min={-0.5}
-              max={2}
-              step={0.1}
-              value={cfg.letterSpacingPx}
-              onChange={(e) => patchCfg({ letterSpacingPx: Number(e.target.value) })}
-              className="w-full accent-indigo-600"
-            />
-          </div>
+          </CompactAccordion>
         </div>
       )}
 
@@ -2884,108 +2841,109 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         />
       )}
 
-      {/* TAB 4: HEADER, TITLES & KHMER DATES */}
+      {/* TAB 4: HEADER, TITLES & KHMER DATES (Compact Accordions) */}
       {activeTab === 'header' && (
-        <div className="space-y-2.5">
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-extrabold text-slate-700">ក្បាលឯកសារខាងឆ្វេង (៣ បន្ទាត់)</span>
-            <input
-              type="text"
-              value={cfg.deptLine1}
-              onChange={(e) => patchCfg({ deptLine1: e.target.value })}
-              placeholder="មន្ទីរអប់រំ យុវជន និងកីឡា"
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
-            />
-            <input
-              type="text"
-              value={cfg.deptLine2}
-              onChange={(e) => patchCfg({ deptLine2: e.target.value })}
-              placeholder="ការិយាល័យអប់រំក្រុង/ស្រុក (បើមាន)"
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-            />
-            <input
-              type="text"
-              value={cfg.schoolLine3}
-              onChange={(e) => patchCfg({ schoolLine3: e.target.value })}
-              placeholder="ឈ្មោះសាលារៀន"
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-extrabold text-slate-700">ចំណងជើងឯកសារ</span>
+        <div className="space-y-2">
+          <CompactAccordion title="ចំណងជើងឯកសារ" defaultOpen>
             <input
               type="text"
               value={cfg.customTitle}
               onChange={(e) => patchCfg({ customTitle: e.target.value })}
               placeholder="ឧ. លទ្ធផលប្រឡងតេស្តដើមឆ្នាំ"
-              className="w-full rounded-xl border border-indigo-200 bg-indigo-50/40 px-2.5 py-1.5 text-xs font-extrabold text-indigo-950"
+              className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-2 py-1 text-[11px] font-extrabold text-indigo-950"
             />
             <input
               type="text"
               value={cfg.customSubtitle}
               onChange={(e) => patchCfg({ customSubtitle: e.target.value })}
-              placeholder="ចំណងជើងរង (ឧ. ថ្នាក់ទី ៖ 10C ឆ្នាំសិក្សា ២០២៦-២០២៧)"
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+              placeholder="ចំណងជើងរង (ថ្នាក់/ឆ្នាំសិក្សា)"
+              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
             />
-          </div>
+          </CompactAccordion>
 
-          <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-2.5 space-y-2">
-            <span className="text-[11px] font-extrabold text-amber-950">
-              គណនាកាលបរិច្ឆេទខ្មែរស្វ័យប្រវត្តិ
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+          <CompactAccordion
+            title="កាលបរិច្ឆេទខ្មែរ"
+            summary={cfg.placeName || cfg.dateIso}
+            defaultOpen
+          >
+            <div className="grid grid-cols-2 gap-1">
               <AppDatePicker
                 value={cfg.dateIso}
                 onChange={(iso) => handleSyncKhmerDates(iso, cfg.placeName)}
-                className="w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-xs font-bold"
+                className="w-full rounded-lg border border-amber-300 bg-white px-1.5 py-1 text-[10.5px] font-bold"
               />
               <input
                 type="text"
                 value={cfg.placeName}
                 onChange={(e) => handleSyncKhmerDates(cfg.dateIso, e.target.value)}
                 placeholder="ទីកន្លែង"
-                className="w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-xs font-bold"
+                className="w-full rounded-lg border border-amber-300 bg-white px-2 py-1 text-[10.5px] font-bold"
               />
             </div>
-            <p className="text-[10px] text-amber-900">
-              ថ្ងៃចន្ទគតិគណនាស្វ័យប្រវត្តិ — អាចកែដៃបន្ថែមខាងក្រោមបាន៖
-            </p>
-          </div>
+          </CompactAccordion>
 
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-extrabold text-slate-700">កាលបរិច្ឆេទ & ហត្ថលេខាគ្រូ</span>
+          <CompactAccordion
+            title="ក្បាលឆ្វេង (Dept/School)"
+            summary={cfg.schoolLine3 || undefined}
+          >
+            <input
+              type="text"
+              value={cfg.deptLine1}
+              onChange={(e) => patchCfg({ deptLine1: e.target.value })}
+              placeholder="មន្ទីរអប់រំ យុវជន និងកីឡា"
+              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold"
+            />
+            <input
+              type="text"
+              value={cfg.deptLine2}
+              onChange={(e) => patchCfg({ deptLine2: e.target.value })}
+              placeholder="ការិយាល័យអប់រំក្រុង/ស្រុក"
+              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
+            />
+            <input
+              type="text"
+              value={cfg.schoolLine3}
+              onChange={(e) => patchCfg({ schoolLine3: e.target.value })}
+              placeholder="ឈ្មោះសាលារៀន"
+              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold"
+            />
+          </CompactAccordion>
+
+          <CompactAccordion
+            title="គ្រូបន្ទុកថ្នាក់"
+            summary={cfg.teacherNameOverride || undefined}
+          >
             <input
               type="text"
               value={cfg.teacherLunarDate}
               onChange={(e) => patchCfg({ teacherLunarDate: e.target.value })}
               placeholder="ថ្ងៃចន្ទគតិខ្មែរ"
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
             />
             <input
               type="text"
               value={cfg.teacherSolarDate}
               onChange={(e) => patchCfg({ teacherSolarDate: e.target.value })}
               placeholder="ទីកន្លែង . ថ្ងៃទី... ខែ... ឆ្នាំ..."
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
             />
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-1">
               <input
                 type="text"
                 value={cfg.teacherNameOverride}
                 onChange={(e) => patchCfg({ teacherNameOverride: e.target.value })}
                 placeholder="ឈ្មោះគ្រូ"
-                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
+                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold"
               />
               <input
                 type="text"
                 value={cfg.teacherPhoneOverride}
                 onChange={(e) => patchCfg({ teacherPhoneOverride: e.target.value })}
                 placeholder="លេខទូរស័ព្ទ"
-                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
               />
             </div>
-            <label className="flex items-center gap-2 text-[11px] font-bold text-slate-700 cursor-pointer">
+            <label className="flex items-center gap-1.5 text-[10.5px] font-bold text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 checked={cfg.showTeacherPhone}
@@ -2994,21 +2952,23 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               />
               បង្ហាញលេខទូរស័ព្ទគ្រូ
             </label>
-          </div>
+          </CompactAccordion>
 
-          <div className="space-y-1.5 pt-1 border-t border-slate-200">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-extrabold text-slate-700">ហត្ថលេខានាយក</span>
-              <label className="inline-flex items-center gap-1.5 text-[10.5px] font-bold text-slate-600 cursor-pointer">
+          <CompactAccordion
+            title="នាយក"
+            summary={cfg.principalRoleLabel || 'នាយក'}
+            rightSlot={
+              <label className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={cfg.showPrincipalDate}
                   onChange={(e) => patchCfg({ showPrincipalDate: e.target.checked })}
-                  className="h-3.5 w-3.5 accent-indigo-600"
+                  className="h-3 w-3 accent-indigo-600"
                 />
-                បង្ហាញថ្ងៃ
+                ថ្ងៃ
               </label>
-            </div>
+            }
+          >
             {cfg.showPrincipalDate && (
               <>
                 <input
@@ -3016,31 +2976,31 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   value={cfg.principalLunarDate}
                   onChange={(e) => patchCfg({ principalLunarDate: e.target.value })}
                   placeholder="ថ្ងៃចន្ទគតិនាយក"
-                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
                 />
                 <input
                   type="text"
                   value={cfg.principalSolarDate}
                   onChange={(e) => patchCfg({ principalSolarDate: e.target.value })}
                   placeholder="ថ្ងៃសុរិយគតិនាយក"
-                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
                 />
               </>
             )}
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-1">
               <input
                 type="text"
                 value={cfg.principalApprovalLine}
                 onChange={(e) => patchCfg({ principalApprovalLine: e.target.value })}
                 placeholder="បានឃើញ និងឯកភាព"
-                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
               />
               <input
                 type="text"
                 value={cfg.principalRoleLabel}
                 onChange={(e) => patchCfg({ principalRoleLabel: e.target.value })}
                 placeholder="នាយក"
-                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
+                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-bold"
               />
             </div>
             <input
@@ -3048,9 +3008,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               value={cfg.principalNameOverride}
               onChange={(e) => patchCfg({ principalNameOverride: e.target.value })}
               placeholder="ឈ្មោះនាយក (បើចង់បង្ហាញ)"
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
             />
-          </div>
+          </CompactAccordion>
         </div>
       )}
     </div>
@@ -3063,45 +3023,53 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="ks-modal-card ks-print-modal-card max-w-[1520px] h-[94dvh] sm:h-[92dvh] rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl">
-        {/* Pinned Top Action Bar */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 sm:px-5 no-print">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 shrink-0">
-              <Printer className="h-4 w-4" />
+      <div className="ks-modal-card ks-print-modal-card max-w-[1520px] h-[95dvh] sm:h-[93dvh] rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl">
+        {/* Compact Pinned Top Action Bar (~44px single row) */}
+        <div className="shrink-0 flex items-center justify-between gap-1.5 border-b border-slate-200 bg-white px-2.5 py-1.5 sm:px-3.5 no-print">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 shrink-0">
+              <Printer className="h-3.5 w-3.5" />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
-                  {cfg.paperSize} Studio — កែទម្រង់ & Print
-                </h3>
-                <span
-                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold border ${
-                    pageMetrics.count > 1
-                      ? 'bg-amber-50 text-amber-900 border-amber-300'
-                      : 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                  }`}
-                >
-                  {pageMetrics.count} ទំព័រ
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h3
+                title={`${cfg.paperSize} (${paperWidthMm}×${paperMinHeightMm}mm) ${cfg.orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'}`}
+                className="text-xs font-extrabold text-slate-900 truncate"
+              >
+                {cfg.paperSize} <span className="hidden sm:inline">Studio</span>
+              </h3>
+              <span
+                className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-extrabold border tabular-nums ${
+                  pageMetrics.count > 1
+                    ? 'bg-amber-50 text-amber-900 border-amber-300'
+                    : 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                }`}
+              >
+                {pageMetrics.count} ទំព័រ
+              </span>
+              {notice && (
+                <span className="hidden xl:inline-block rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-800 truncate max-w-[180px]">
+                  {notice}
                 </span>
-              </div>
-              <p className="text-[10px] text-slate-500 truncate">
-                {cfg.paperSize} ({paperWidthMm}×{paperMinHeightMm}mm){' '}
-                {cfg.orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'} •{' '}
-                {Math.round(effectivePreviewScale * 100)}%
-                {cfg.autoFitWidth !== false && autoWidthScale < 0.995
-                  ? ` • Fit ${Math.round(effectiveContentZoom * 100)}%`
-                  : ''}
-              </p>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            {notice && (
-              <span className="hidden xl:inline-block rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
-                {notice}
-              </span>
-            )}
+          <div className="flex items-center gap-1 shrink-0">
+            {/* Compact Zoom Dropdown */}
+            <CompactSelectMenu
+              title="Zoom Preview"
+              value={String(viewZoom)}
+              className="w-[74px] sm:w-[82px]"
+              buttonClassName="h-7 px-1.5 text-[10.5px] bg-slate-50"
+              options={[
+                { value: 'fit', label: `Auto (${Math.round(effectivePreviewScale * 100)}%)` },
+                { value: '60', label: '60%' },
+                { value: '80', label: '80%' },
+                { value: '100', label: '100%' },
+                { value: '120', label: '120%' },
+              ]}
+              onChange={(val) => setViewZoom(val === 'fit' ? 'fit' : Number(val))}
+            />
 
             {/* Undo / Redo */}
             <button
@@ -3109,7 +3077,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               disabled={past.length === 0}
               onClick={handleUndo}
               title="Undo (Ctrl+Z)"
-              className="rounded-xl border border-slate-200 bg-slate-50 p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+              className="rounded-lg border border-slate-200 bg-slate-50 h-7 w-7 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-35"
             >
               <Undo2 className="h-3.5 w-3.5" />
             </button>
@@ -3118,7 +3086,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               disabled={future.length === 0}
               onClick={handleRedo}
               title="Redo (Ctrl+Y)"
-              className="rounded-xl border border-slate-200 bg-slate-50 p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+              className="rounded-lg border border-slate-200 bg-slate-50 h-7 w-7 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-35"
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>
@@ -3127,144 +3095,158 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               type="button"
               onClick={handleAddTextbox}
               title="បន្ថែម TextBox"
-              className="hidden sm:inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-extrabold text-indigo-800 hover:bg-indigo-100"
+              className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 h-7 text-[11px] font-extrabold text-indigo-800 hover:bg-indigo-100"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>TextBox</span>
+              <span>Text</span>
+            </button>
+
+            {/* More Actions Dropdown (⋮): Fit 1p / PNG / Reset / Clear Page Breaks */}
+            <button
+              type="button"
+              onClick={() => setTopMenuOpen((v) => !v)}
+              title="សកម្មភាពបន្ថែម (More)"
+              aria-label="សកម្មភាពបន្ថែម"
+              className={`rounded-lg border h-7 w-7 flex items-center justify-center transition ${
+                topMenuOpen
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <MoreVertical className="h-3.5 w-3.5" />
             </button>
 
             <button
               type="button"
-              onClick={handleResetDefault}
-              title="កំណត់ឡើងវិញ"
-              className="hidden md:inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>ដើម</span>
-            </button>
-            <button
-              type="button"
-              disabled={exportingPng}
-              onClick={() => void handleDownloadPng()}
-              className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2 sm:px-2.5 py-1.5 text-xs font-extrabold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
-            >
-              <ImageDown className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{exportingPng ? '...' : 'PNG'}</span>
-            </button>
-            <button
-              type="button"
               onClick={handlePrint}
-              className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-2.5 sm:px-3.5 py-1.5 text-xs font-extrabold text-white shadow-sm hover:bg-indigo-700"
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 h-7 text-[11px] font-extrabold text-white shadow-xs hover:bg-indigo-700"
             >
               <Printer className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Print / PDF</span>
+              <span className="hidden sm:inline">Print</span>
             </button>
             <button
               type="button"
               onClick={onClose}
               aria-label="បិទ"
-              className="rounded-xl border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100"
+              className="rounded-lg border border-slate-200 h-7 w-7 flex items-center justify-center text-slate-500 hover:bg-slate-100"
             >
-              <X className="h-4 w-4" />
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
 
+        {/* Top Bar More Actions Portal Menu (z-[65] mobile bottom sheet / desktop dropdown) */}
+        {topMenuOpen &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              className="ks-picker-backdrop no-print sm:bg-transparent sm:items-start sm:justify-end sm:p-12"
+              data-ks-keep-edit="1"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setTopMenuOpen(false);
+              }}
+            >
+              <div className="ks-modal-sheet max-w-xs w-full sm:w-56 rounded-t-3xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200 p-2 space-y-1">
+                <p className="px-2 py-1 text-[10.5px] font-extrabold text-slate-500 uppercase">
+                  សកម្មភាពបន្ថែម
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleApplyAutoFit();
+                    setTopMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-50"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  បង្រួម ១ ទំព័រ (Fit 1 Page)
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingPng}
+                  onClick={() => {
+                    setTopMenuOpen(false);
+                    void handleDownloadPng();
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
+                >
+                  <ImageDown className="h-3.5 w-3.5" />
+                  ទាញយករូបភាព PNG
+                </button>
+                {(cfg.manualPageBreaks?.length || 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      patchCfg({ manualPageBreaks: [] });
+                      setTopMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    សម្អាតបន្ទាត់បំបែក ({cfg.manualPageBreaks?.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleResetDefault();
+                    setTopMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 border-t border-slate-100"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  កំណត់ឡើងវិញ (Reset)
+                </button>
+              </div>
+            </div>,
+            document.body
+          )}
+
         {/* Main 2-Pane Workspace */}
         <div className="ks-print-modal-body flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden relative">
-          {/* Desktop Left Word/Canva Sidebar */}
+          {/* Desktop Compact Left Sidebar (280px!) */}
           <aside
             data-ks-keep-edit="1"
-            className="hidden lg:block w-[348px] shrink-0 border-r border-slate-200 bg-white overflow-y-auto p-3.5 no-print"
+            className="hidden lg:block w-[280px] shrink-0 border-r border-slate-200 bg-white overflow-y-auto p-2.5 no-print"
           >
             {controlsContent}
           </aside>
 
           {/* Center Zoomable A4 Canvas Desk */}
           <div className="ks-print-modal-desk flex-1 min-h-0 flex flex-col bg-slate-200/85 overflow-hidden">
-            {/* Compact Zoom & Real Page Count Strip */}
-            <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-100/90 border-b border-slate-300/60 text-[10.5px] no-print">
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  className={`shrink-0 inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-extrabold border ${
-                    pageMetrics.count > 1
-                      ? 'bg-amber-100 text-amber-950 border-amber-300'
-                      : 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                  }`}
-                >
-                  <FileText className="h-3 w-3" />
-                  {pageMetrics.count} ទំព័រ
+            {/* Conditional Contextual Multi-Cell Bar (ONLY shown when 2+ cells are selected!) */}
+            {cellRange && (cellRange.endRow > cellRange.startRow || cellRange.endCol > cellRange.startCol) && (
+              <div className="shrink-0 flex items-center justify-center gap-1.5 px-2 py-1 bg-sky-50 border-b border-sky-200 text-[10.5px] font-extrabold text-sky-950 no-print">
+                <span>
+                  ⊞ {cellRange.endRow - cellRange.startRow + 1}×{cellRange.endCol - cellRange.startCol + 1}
                 </span>
-                {pageMetrics.count > 1 && (
-                  <button
-                    type="button"
-                    onClick={handleApplyAutoFit}
-                    className="hidden sm:inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 shrink-0"
-                  >
-                    <Maximize2 className="h-2.5 w-2.5" />
-                    បង្រួម ១ ទំព័រ
-                  </button>
-                )}
-                {cellRange && (cellRange.endRow > cellRange.startRow || cellRange.endCol > cellRange.startCol) ? (
-                  <div className="flex items-center gap-1 rounded-md border border-sky-300 bg-sky-100 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-950 shrink-0">
-                    <span>
-                      ⊞ {cellRange.endRow - cellRange.startRow + 1}×{cellRange.endCol - cellRange.startCol + 1}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleMergeSelectedCells}
-                      className="rounded bg-sky-600 px-1.5 py-0.2 text-white hover:bg-sky-700"
-                    >
-                      Merge
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleToggleGroupRows}
-                      className="hidden sm:inline rounded bg-white border border-sky-300 px-1.5 text-sky-900 hover:bg-sky-50"
-                    >
-                      Group
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCellRange(null);
-                        setMultiSelectMode(false);
-                      }}
-                      className="rounded px-1 text-sky-700 hover:bg-sky-200"
-                      aria-label="បោះបង់"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ) : (
-                  <span className="font-bold text-slate-600 truncate hidden md:inline">
-                    {selection
-                      ? `កំពុងជ្រើស៖ ${
-                          selection.kind === 'textbox' ? 'TextBox' : selection.label
-                        }`
-                      : pageMetrics.count > 1
-                      ? 'បន្ទាត់ដាច់ពណ៌ក្រហមបង្ហាញកន្លែងឆ្លងទំព័រជាក់ស្ដែង'
-                      : 'អូសលើក្រឡា / Shift+Click ដើម្បីជ្រើសច្រើនប្រអប់'}
-                  </span>
-                )}
+                <button
+                  type="button"
+                  onClick={handleMergeSelectedCells}
+                  className="rounded-md bg-sky-600 px-2 py-0.5 text-white hover:bg-sky-700"
+                >
+                  Merge
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleGroupRows}
+                  className="rounded-md bg-white border border-sky-300 px-2 py-0.5 text-sky-900 hover:bg-sky-50"
+                >
+                  Group
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCellRange(null);
+                    setMultiSelectMode(false);
+                  }}
+                  className="rounded-md px-1.5 py-0.5 text-sky-700 hover:bg-sky-200"
+                  aria-label="បោះបង់"
+                >
+                  ×
+                </button>
               </div>
-              <div className="flex items-center gap-1 shrink-0">
-                {(['fit', 60, 80, 100, 120] as const).map((z) => (
-                  <button
-                    key={String(z)}
-                    type="button"
-                    onClick={() => setViewZoom(z)}
-                    className={`rounded-md px-1.5 py-0.5 font-extrabold transition ${
-                      viewZoom === z
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    {z === 'fit' ? 'Auto' : `${z}%`}
-                  </button>
-                ))}
-              </div>
-            </div>
+            )}
 
             {/* Canva-Style Floating White Pill Toolbar (appears whenever text or any object is selected!) */}
             {selection && !exportingPng && (
@@ -3655,10 +3637,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           {mobileSheetOpen && (
             <div
               data-ks-keep-edit="1"
-              className="lg:hidden absolute inset-x-0 bottom-[56px] max-h-[48dvh] bg-white border-t-2 border-indigo-500 rounded-t-3xl shadow-2xl flex flex-col z-[65] no-print overflow-hidden"
+              className="lg:hidden absolute inset-x-0 bottom-[48px] max-h-[46dvh] bg-white border-t-2 border-indigo-500 rounded-t-3xl shadow-2xl flex flex-col z-[65] no-print overflow-hidden"
             >
-              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-2 bg-slate-50">
-                <span className="text-xs font-extrabold text-slate-900 truncate">
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-1.5 bg-slate-50">
+                <span className="text-[11px] font-extrabold text-slate-900 truncate">
                   {TABS.find((t) => t.id === activeTab)?.label}
                   {activeTab === 'select' && selection
                     ? ` • ${selection.kind === 'textbox' ? 'TextBox' : selection.label}`
@@ -3670,17 +3652,17 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   aria-label="បង្រួម"
                   className="rounded-lg border border-slate-200 bg-white p-1 text-slate-500"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3 w-3" />
                 </button>
               </div>
-              <div className="flex-1 min-h-0 overflow-y-auto p-3.5">
+              <div className="flex-1 min-h-0 overflow-y-auto p-2.5">
                 {controlsContent}
               </div>
             </div>
           )}
 
-          {/* Mobile Pinned Canva Bottom Dock (7 compact items fit cleanly at 360px!) */}
-          <div className="lg:hidden shrink-0 border-t border-slate-200 bg-white px-1 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] grid grid-cols-7 gap-0.5 no-print">
+          {/* Mobile Compact Pinned Bottom Dock (48px) */}
+          <div className="lg:hidden shrink-0 border-t border-slate-200 bg-white px-1 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] grid grid-cols-7 gap-0.5 no-print">
             <button
               type="button"
               onClick={handleAddTextbox}

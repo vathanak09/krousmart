@@ -11,6 +11,7 @@ import {
   Italic,
   List,
   ListOrdered,
+  MoreHorizontal,
   PaintRoller,
   Pipette,
   Plus,
@@ -91,7 +92,7 @@ const SpacingIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }
   </svg>
 );
 
-type PopoverKind = null | 'font' | 'color' | 'list' | 'spacing' | 'opacity';
+type PopoverKind = null | 'font' | 'color' | 'list' | 'spacing' | 'opacity' | 'more';
 
 interface PrintCanvaToolbarProps {
   cfg: GlobalPrintConfig;
@@ -885,6 +886,100 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
       );
     }
 
+    if (popover === 'more') {
+      return (
+        <div className="p-2.5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-extrabold text-slate-900">ទម្រង់បន្ថែម (More)</span>
+            <button
+              type="button"
+              onClick={() => setPopover(null)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (isTextbox && tb) onApplyRichOrTextboxStyle(tb, { underline: !underline });
+                else if (elKind) onUpdateElementStyle(elKind, elId, { underline: !underline });
+              }}
+              className={`h-8 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-bold transition ${
+                underline && !hasRichSel
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-800'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+              title="Underline"
+            >
+              <Underline className="h-3.5 w-3.5" />
+              <span>U</span>
+            </button>
+            <button
+              type="button"
+              disabled={!isTextbox}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => isTextbox && onApplyRichOrTextboxStyle(tb!, { strikethrough: !strikethrough })}
+              className={`h-8 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-bold disabled:opacity-40 transition ${
+                strikethrough && !hasRichSel
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-800'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+              title="Strikethrough"
+            >
+              <Strikethrough className="h-3.5 w-3.5" />
+              <span>S</span>
+            </button>
+            <button
+              type="button"
+              disabled={!isTextbox}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={cycleTextCase}
+              className={`h-8 rounded-lg border flex items-center justify-center text-[11px] font-bold disabled:opacity-40 transition ${
+                textCase !== 'none'
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-800'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+              title="Text case"
+            >
+              {textCase === 'upper' ? 'AA' : textCase === 'lower' ? 'aa' : textCase === 'title' ? 'Aa' : 'aA'}
+            </button>
+          </div>
+          {isTextbox && (
+            <div className="pt-1.5 border-t border-slate-100 space-y-1">
+              <span className="text-[10.5px] font-bold text-slate-500 block">បញ្ជី (List)</span>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'none', label: 'គ្មាន', icon: <AlignLeft className="h-3.5 w-3.5" /> },
+                    { id: 'bullet', label: '•', icon: <List className="h-3.5 w-3.5" /> },
+                    { id: 'number', label: '1.', icon: <ListOrdered className="h-3.5 w-3.5" /> },
+                  ] as Array<{ id: PrintListStyle; label: string; icon: React.ReactNode }>
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onUpdateTextbox(tb!.id, { listStyle: item.id })}
+                    className={`h-8 rounded-lg border flex items-center justify-center gap-1 text-[10.5px] font-bold ${
+                      listStyle === item.id
+                        ? 'border-indigo-300 bg-indigo-50 text-indigo-800'
+                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     return null;
   };
 
@@ -892,23 +987,23 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
     <div
       ref={toolbarRef}
       data-ks-keep-edit="1"
-      className="ks-editor-chrome no-print shrink-0 flex items-center justify-center px-2 py-1.5 bg-slate-200/85 border-b border-slate-300/60"
+      className="ks-editor-chrome no-print shrink-0 flex items-center justify-center px-2 py-1 bg-slate-200/85 border-b border-slate-300/60"
     >
-      {/* Canva-style Floating White Pill Toolbar (scrolls cleanly horizontally on mobile 360px!) */}
+      {/* Compact Canva-style Floating White Pill Toolbar (h-7, 10 clean items) */}
       <div
         onMouseDown={(e) => {
           if ((e.target as HTMLElement).tagName !== 'INPUT') {
             e.preventDefault();
           }
         }}
-        className="max-w-full overflow-x-auto no-scrollbar flex items-center gap-0.5 sm:gap-1 rounded-full bg-white border border-slate-200/90 shadow-md px-2 py-1"
+        className="max-w-full overflow-x-auto no-scrollbar flex items-center gap-0.5 rounded-full bg-white border border-slate-200/90 shadow-sm px-1.5 py-0.5"
       >
         {/* 1. Font Family Dropdown */}
         <button
           type="button"
           onClick={(e) => openPopover('font', e)}
           title="ពុម្ពអក្សរខ្មែរ (Google Fonts)"
-          className="shrink-0 inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white hover:bg-slate-50 px-2.5 h-8 text-[11.5px] font-semibold text-slate-900 max-w-[128px] sm:max-w-[148px]"
+          className="shrink-0 inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white hover:bg-slate-50 px-2 h-7 text-[11px] font-semibold text-slate-900 max-w-[106px] sm:max-w-[126px]"
         >
           <span
             className="truncate"
@@ -920,11 +1015,11 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
         </button>
 
         {/* 2. Font Size Stepper (-  28  +) */}
-        <div className="shrink-0 inline-flex items-center rounded-full border border-slate-200 bg-white h-8 overflow-hidden">
+        <div className="shrink-0 inline-flex items-center rounded-full border border-slate-200 bg-white h-7 overflow-hidden">
           <button
             type="button"
             onClick={() => applySize(fontSizePt - 0.5)}
-            className="px-2 h-full text-slate-700 hover:bg-slate-100 text-sm font-bold"
+            className="px-1.5 h-full text-slate-700 hover:bg-slate-100 text-xs font-bold"
             aria-label="បង្រួមអក្សរ"
           >
             −
@@ -939,13 +1034,13 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
               const v = parseFloat(e.target.value);
               if (Number.isFinite(v)) applySize(v);
             }}
-            className="w-9 h-full text-center text-[11.5px] font-bold text-slate-900 focus:outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            className="w-8 h-full text-center text-[11px] font-bold text-slate-900 focus:outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
             aria-label="ទំហំអក្សរ"
           />
           <button
             type="button"
             onClick={() => applySize(fontSizePt + 0.5)}
-            className="px-2 h-full text-slate-700 hover:bg-slate-100 text-sm font-bold"
+            className="px-1.5 h-full text-slate-700 hover:bg-slate-100 text-xs font-bold"
             aria-label="ពង្រីកអក្សរ"
           >
             +
@@ -956,14 +1051,14 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
         <button
           type="button"
           onClick={(e) => openPopover('color', e)}
-          title={hasRichSel ? 'ពណ៌អក្សរ (ផ្នែកជ្រើស)' : 'ពណ៌អក្សរ'}
-          className={`shrink-0 h-8 w-8 rounded-lg flex flex-col items-center justify-center transition ${
+          title={hasRichSel ? 'Text colors (ផ្នែកជ្រើស)' : 'Text colors'}
+          className={`shrink-0 h-7 w-7 rounded-lg flex flex-col items-center justify-center transition ${
             popover === 'color' ? 'bg-indigo-50 ring-1 ring-indigo-300' : 'hover:bg-slate-100'
           }`}
         >
-          <span className="text-[13px] font-extrabold leading-none text-slate-900">A</span>
+          <span className="text-[12px] font-extrabold leading-none text-slate-900">A</span>
           <span
-            className="mt-0.5 h-[3px] w-4 rounded-full"
+            className="mt-0.5 h-[2.5px] w-3.5 rounded-full"
             style={{
               background:
                 'linear-gradient(90deg, #ef4444, #f59e0b, #22c55e, #0ea5e9, #8b5cf6)',
@@ -971,7 +1066,7 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
           />
         </button>
 
-        {/* 4. Bold / Italic / Underline / Strikethrough */}
+        {/* 4. Bold / Italic */}
         <button
           type="button"
           onClick={() => {
@@ -979,11 +1074,11 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
             else if (elKind) onUpdateElementStyle(elKind, elId, { bold: !bold });
           }}
           title="ដិត (Bold)"
-          className={`shrink-0 h-8 w-8 rounded-lg flex items-center justify-center transition ${
+          className={`shrink-0 h-7 w-7 rounded-lg flex items-center justify-center transition ${
             bold && !hasRichSel ? 'bg-indigo-100 text-indigo-800' : 'text-slate-700 hover:bg-slate-100'
           }`}
         >
-          <Bold className="h-4 w-4" strokeWidth={2.6} />
+          <Bold className="h-3.5 w-3.5" strokeWidth={2.6} />
         </button>
         <button
           type="button"
@@ -992,115 +1087,73 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
             else if (elKind) onUpdateElementStyle(elKind, elId, { italic: !italic });
           }}
           title="ទ្រេត (Italic)"
-          className={`shrink-0 h-8 w-8 rounded-lg flex items-center justify-center transition ${
+          className={`shrink-0 h-7 w-7 rounded-lg flex items-center justify-center transition ${
             italic && !hasRichSel ? 'bg-indigo-100 text-indigo-800' : 'text-slate-700 hover:bg-slate-100'
           }`}
         >
-          <Italic className="h-4 w-4" />
+          <Italic className="h-3.5 w-3.5" />
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (isTextbox && tb) onApplyRichOrTextboxStyle(tb, { underline: !underline });
-            else if (elKind) onUpdateElementStyle(elKind, elId, { underline: !underline });
-          }}
-          title="គូសបន្ទាត់ក្រោម"
-          className={`shrink-0 h-8 w-8 rounded-lg flex items-center justify-center transition ${
-            underline && !hasRichSel ? 'bg-indigo-100 text-indigo-800' : 'text-slate-700 hover:bg-slate-100'
-          }`}
-        >
-          <Underline className="h-4 w-4" />
-        </button>
-        {isTextbox && (
-          <button
-            type="button"
-            onClick={() => onApplyRichOrTextboxStyle(tb!, { strikethrough: !strikethrough })}
-            title="គូសឆូតកណ្ដាល (Strikethrough)"
-            className={`shrink-0 h-8 w-8 rounded-lg flex items-center justify-center transition ${
-              strikethrough && !hasRichSel ? 'bg-indigo-100 text-indigo-800' : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <Strikethrough className="h-4 w-4" />
-          </button>
-        )}
 
-        {/* 5. Text Case (aA) */}
-        {isTextbox && (
-          <button
-            type="button"
-            onClick={cycleTextCase}
-            title="ប្ដូរទម្រង់អក្សរ (AA / aa / Aa)"
-            className={`shrink-0 h-8 px-2 rounded-lg flex items-center justify-center text-[12px] font-bold transition ${
-              textCase !== 'none' ? 'bg-indigo-100 text-indigo-800' : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            {textCase === 'upper' ? 'AA' : textCase === 'lower' ? 'aa' : textCase === 'title' ? 'Aa' : 'aA'}
-          </button>
-        )}
-
-        {/* 6. Alignment */}
+        {/* 5. Alignment */}
         <button
           type="button"
           onClick={cycleAlign}
           title={`តម្រឹមអក្សរ (${align})`}
-          className="shrink-0 h-8 w-8 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 transition"
+          className="shrink-0 h-7 w-7 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 transition"
         >
           {align === 'center' ? (
-            <AlignCenter className="h-4 w-4" />
+            <AlignCenter className="h-3.5 w-3.5" />
           ) : align === 'right' ? (
-            <AlignRight className="h-4 w-4" />
+            <AlignRight className="h-3.5 w-3.5" />
           ) : align === 'justify' ? (
-            <AlignJustify className="h-4 w-4" />
+            <AlignJustify className="h-3.5 w-3.5" />
           ) : (
-            <AlignLeft className="h-4 w-4" />
+            <AlignLeft className="h-3.5 w-3.5" />
           )}
         </button>
 
-        {/* 7. List (Bullet / Number) */}
-        {isTextbox && (
-          <button
-            type="button"
-            onClick={(e) => openPopover('list', e)}
-            title="បញ្ជី (Bullet / Number)"
-            className={`shrink-0 h-8 px-1.5 rounded-lg flex items-center gap-0.5 transition ${
-              popover === 'list' || listStyle !== 'none'
-                ? 'bg-indigo-100 text-indigo-800'
-                : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            {listStyle === 'number' ? <ListOrdered className="h-4 w-4" /> : <List className="h-4 w-4" />}
-            <ChevronDown className="h-3 w-3 opacity-60" />
-          </button>
-        )}
-
-        {/* 8. Spacing (T↔) */}
+        {/* 6. Advanced Spacing & Typography (T↔) */}
         <button
           type="button"
           onClick={(e) => openPopover('spacing', e)}
-          title="គម្លាតអក្សរ & បន្ទាត់ (Spacing)"
-          className={`shrink-0 h-8 w-8 rounded-lg flex items-center justify-center transition ${
+          title="Advanced settings (Spacing, Anchor, A²/A₂, Kerning, Ligatures)"
+          className={`shrink-0 h-7 w-7 rounded-lg flex items-center justify-center transition ${
             popover === 'spacing' ? 'bg-indigo-100 text-indigo-800' : 'text-slate-700 hover:bg-slate-100'
           }`}
         >
-          <SpacingIcon className="h-4 w-4" />
+          <SpacingIcon className="h-3.5 w-3.5" />
         </button>
 
-        {/* 9. Transparency / Opacity (Checkerboard) */}
+        {/* 7. Transparency / Opacity (Checkerboard) */}
         <button
           type="button"
           onClick={(e) => openPopover('opacity', e)}
           title="ភាពថ្លា (Transparency)"
-          className={`shrink-0 h-8 w-8 rounded-lg flex items-center justify-center transition ${
+          className={`shrink-0 h-7 w-7 rounded-lg flex items-center justify-center transition ${
             popover === 'opacity' ? 'bg-indigo-100 ring-1 ring-indigo-300' : 'hover:bg-slate-100'
           }`}
         >
-          <CheckerboardIcon className="h-4 w-4" />
+          <CheckerboardIcon className="h-3.5 w-3.5" />
+        </button>
+
+        {/* 8. Grouped More (U / S / aA / List) */}
+        <button
+          type="button"
+          onClick={(e) => openPopover('more', e)}
+          title="U / S / aA / List"
+          className={`shrink-0 h-7 w-7 rounded-lg flex items-center justify-center transition ${
+            popover === 'more' || underline || strikethrough || textCase !== 'none' || listStyle !== 'none'
+              ? 'bg-indigo-100 text-indigo-800'
+              : 'text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          <MoreHorizontal className="h-3.5 w-3.5" />
         </button>
 
         {/* Divider */}
-        <span className="shrink-0 mx-0.5 h-5 w-[1px] bg-slate-200" />
+        <span className="shrink-0 mx-0.5 h-4 w-[1px] bg-slate-200" />
 
-        {/* 10. Copy Style (Paint Roller) */}
+        {/* 9. Copy Style (Paint Roller) */}
         <button
           type="button"
           onClick={onToggleCopyStyle}
@@ -1109,13 +1162,13 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
               ? 'ចុចលើ TextBox / Cell ផ្សេងដើម្បី Paste style (Esc = បោះបង់)'
               : 'ចម្លងម៉ូដ (Copy Style)'
           }
-          className={`shrink-0 h-8 w-8 rounded-lg flex items-center justify-center transition ${
+          className={`shrink-0 h-7 w-7 rounded-lg flex items-center justify-center transition ${
             copyStyleActive
               ? 'bg-indigo-600 text-white shadow-xs ring-2 ring-indigo-300'
               : 'text-slate-700 hover:bg-slate-100'
           }`}
         >
-          <PaintRoller className="h-4 w-4" />
+          <PaintRoller className="h-3.5 w-3.5" />
         </button>
       </div>
 
@@ -1152,10 +1205,10 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
                   top: `${popoverAnchor.top}px`,
                   width:
                     popover === 'font'
-                      ? '300px'
+                      ? '272px'
                       : popover === 'color' || popover === 'spacing'
-                      ? '284px'
-                      : '256px',
+                      ? '256px'
+                      : '232px',
                 }}
                 className="fixed rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
               >

@@ -26,6 +26,7 @@ import {
   PrintSelection,
   PrintTextboxObject,
 } from '../utils/printConfig';
+import { CompactSelectMenu } from './PrintCompactUi';
 
 type InjectTarget = 'new_box' | 'selected_box' | 'title' | 'subtitle';
 
@@ -186,35 +187,23 @@ export const PrintDataPanel: React.FC<PrintDataPanelProps> = ({
           </button>
         </div>
 
-        {/* Injection Target Selector */}
-        <div className="grid grid-cols-2 gap-1">
-          {(
-            [
-              { id: 'new_box', label: '+ TextBox ថ្មី' },
-              {
-                id: 'selected_box',
-                label: selection?.kind === 'textbox' ? 'ក្នុង TextBox នេះ' : 'ក្នុង TextBox (គ្មាន)',
-                disabled: selection?.kind !== 'textbox',
-              },
-              { id: 'title', label: 'ចំណងជើង' },
-              { id: 'subtitle', label: 'ចំណងជើងរង' },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              disabled={'disabled' in opt && opt.disabled}
-              onClick={() => setTarget(opt.id)}
-              className={`rounded-lg border px-2 py-1 text-[10.5px] font-bold transition truncate disabled:opacity-40 ${
-                effectiveTarget === opt.id
-                  ? 'border-indigo-600 bg-indigo-600 text-white'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
+        {/* Injection Target Compact Dropdown */}
+        <CompactSelectMenu
+          title="គោលដៅបញ្ចូល (Target)"
+          prefix="បញ្ចូលទៅ"
+          value={effectiveTarget}
+          options={[
+            { value: 'new_box', label: '+ TextBox ថ្មី' },
+            {
+              value: 'selected_box',
+              label: selection?.kind === 'textbox' ? 'TextBox កំពុងជ្រើស' : 'TextBox (គ្មាន)',
+              disabled: selection?.kind !== 'textbox',
+            },
+            { value: 'title', label: 'ចំណងជើង' },
+            { value: 'subtitle', label: 'ចំណងជើងរង' },
+          ]}
+          onChange={(val) => setTarget(val as InjectTarget)}
+        />
       </div>
 
       {/* Live Fields Browser */}

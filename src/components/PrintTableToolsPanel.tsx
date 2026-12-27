@@ -31,6 +31,7 @@ import {
   TABLE_THEME_PRESETS,
 } from '../utils/printConfig';
 import type { CellRangeRef } from '../utils/printTableDom';
+import { CompactAccordion, CompactSelectMenu } from './PrintCompactUi';
 
 const BORDER_COLORS = ['#000000', '#334155', '#64748b', '#1d4ed8', '#047857', '#b91c1c'];
 
@@ -151,99 +152,88 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
         ))}
       </div>
 
-      {/* SECTION 1: FORMAT (Convert to Table, Alternating Colors, Borders, Alignment/Wrap, Number Format) */}
+      {/* SECTION 1: FORMAT (Compact Collapsible Accordions) */}
       {section === 'format' && (
-        <div className="space-y-3">
+        <div className="space-y-1.5">
           {/* 1. Convert to Table (Ctrl+Alt+T) */}
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-2.5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-extrabold text-indigo-950 inline-flex items-center gap-1">
-                <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
-                Convert to Table
-              </span>
-              <span className="rounded bg-white border border-indigo-200 px-1.5 py-0.5 text-[9px] font-mono font-bold text-indigo-700">
-                Ctrl+Alt+T
-              </span>
+          <CompactAccordion
+            title="Convert to Table"
+            summary={ts.converted ? 'បានបើក' : 'Ctrl+Alt+T'}
+            icon={<Sparkles className="h-3.5 w-3.5" />}
+            defaultOpen
+          >
+            <div className="flex items-center gap-1">
+              <CompactSelectMenu
+                className="flex-1"
+                title="Theme តារាង"
+                value={ts.themeId || 'indigo'}
+                options={TABLE_THEME_PRESETS.map((th) => ({
+                  value: th.id,
+                  label: th.name,
+                  swatch: th.headerBg,
+                }))}
+                onChange={(val) => onConvertToTable(val)}
+              />
+              <button
+                type="button"
+                onClick={() => onConvertToTable(ts.themeId || 'indigo')}
+                className={`shrink-0 h-7 px-2 rounded-lg text-[10px] font-extrabold transition ${
+                  ts.converted
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                }`}
+              >
+                {ts.converted ? '✓ បើក' : 'ប្រើ'}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => onConvertToTable(ts.themeId || 'indigo')}
-              className={`w-full rounded-xl py-2 text-[11px] font-extrabold transition ${
-                ts.converted
-                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                  : 'bg-indigo-600 text-white hover:bg-indigo-700'
-              }`}
-            >
-              {ts.converted ? '✓ បានបម្លែងជាតារាងស្អាត (ចុចបិទ)' : 'បម្លែងជាតារាងស្អាត (Header + Zebra + Border)'}
-            </button>
-
-            <div className="grid grid-cols-6 gap-1">
-              {TABLE_THEME_PRESETS.map((th) => (
-                <button
-                  key={th.id}
-                  type="button"
-                  title={th.name}
-                  onClick={() => onConvertToTable(th.id)}
-                  className={`h-6 rounded-lg border-2 overflow-hidden flex flex-col ${
-                    ts.themeId === th.id ? 'border-slate-900 scale-105' : 'border-white shadow-xs'
-                  }`}
-                >
-                  <span className="h-2.5 w-full" style={{ backgroundColor: th.headerBg }} />
-                  <span className="flex-1 w-full" style={{ backgroundColor: th.oddRowBg }} />
-                </button>
-              ))}
-            </div>
-          </div>
+          </CompactAccordion>
 
           {/* 2. Alternating Colors */}
-          <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">
-            <label className="flex items-center justify-between gap-2 cursor-pointer">
-              <span className="text-[11px] font-extrabold text-slate-800 inline-flex items-center gap-1">
-                <Palette className="h-3.5 w-3.5 text-indigo-600" />
-                ពណ៌ឆ្លាស់ជួរ (Alternating Colors)
-              </span>
+          <CompactAccordion
+            title="ពណ៌ឆ្លាស់ជួរ"
+            summary={ts.alternatingEnabled || ts.converted ? 'បើក' : 'បិទ'}
+            icon={<Palette className="h-3.5 w-3.5" />}
+            rightSlot={
               <input
                 type="checkbox"
                 checked={Boolean(ts.alternatingEnabled || ts.converted)}
                 onChange={(e) => onPatchTableSheet({ alternatingEnabled: e.target.checked })}
-                className="h-4 w-4 accent-indigo-600 rounded"
+                className="h-3.5 w-3.5 accent-indigo-600 rounded"
               />
-            </label>
-
-            {(ts.alternatingEnabled || ts.converted) && (
-              <div className="grid grid-cols-4 gap-1.5 pt-0.5">
-                {(
-                  [
-                    { key: 'headerBg', label: 'Header', fallback: '#1e3a8a' },
-                    { key: 'evenRowBg', label: 'ជួរគូ', fallback: '#ffffff' },
-                    { key: 'oddRowBg', label: 'ជួរសេស', fallback: '#eff6ff' },
-                    { key: 'footerBg', label: 'Footer', fallback: '#dbeafe' },
-                  ] as const
-                ).map((item) => (
-                  <label
-                    key={item.key}
-                    className="flex flex-col items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 cursor-pointer"
-                  >
-                    <input
-                      type="color"
-                      value={ts[item.key] || item.fallback}
-                      onChange={(e) => onPatchTableSheet({ [item.key]: e.target.value })}
-                      className="h-5 w-full rounded border-0 bg-transparent p-0 cursor-pointer"
-                    />
-                    <span className="text-[9px] font-bold text-slate-600">{item.label}</span>
-                  </label>
-                ))}
-              </div>
-            )}
-          </div>
+            }
+          >
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  { key: 'headerBg', label: 'Header', fallback: '#1e3a8a' },
+                  { key: 'evenRowBg', label: 'គូ', fallback: '#ffffff' },
+                  { key: 'oddRowBg', label: 'សេស', fallback: '#eff6ff' },
+                  { key: 'footerBg', label: 'Footer', fallback: '#dbeafe' },
+                ] as const
+              ).map((item) => (
+                <label
+                  key={item.key}
+                  className="flex flex-col items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-1 cursor-pointer"
+                >
+                  <input
+                    type="color"
+                    value={ts[item.key] || item.fallback}
+                    onChange={(e) => onPatchTableSheet({ [item.key]: e.target.value })}
+                    className="h-4 w-full rounded border-0 bg-transparent p-0 cursor-pointer"
+                  />
+                  <span className="text-[9px] font-bold text-slate-600">{item.label}</span>
+                </label>
+              ))}
+            </div>
+          </CompactAccordion>
 
           {/* 3. Borders */}
-          <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-extrabold text-slate-800 inline-flex items-center gap-1">
-                <Grid className="h-3.5 w-3.5 text-slate-700" />
-                ស៊ុមតារាង (Borders)
-              </span>
+          <CompactAccordion
+            title="ស៊ុមតារាង (Borders)"
+            summary={`${cfg.borderWidthPx}px`}
+            icon={<Grid className="h-3.5 w-3.5" />}
+          >
+            <div className="flex items-center justify-between gap-1">
               <div className="flex items-center gap-1">
                 {BORDER_COLORS.slice(0, 4).map((col) => (
                   <button
@@ -261,7 +251,7 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
                   type="color"
                   value={/^#[0-9a-f]{6}$/i.test(cfg.borderColor) ? cfg.borderColor : '#000000'}
                   onChange={(e) => onPatchCfg({ borderColor: e.target.value })}
-                  className="h-5 w-5 rounded border-0 bg-transparent p-0 cursor-pointer"
+                  className="h-4.5 w-4.5 rounded border-0 bg-transparent p-0 cursor-pointer"
                   title="ពណ៌ស៊ុមផ្ទាល់ខ្លួន"
                 />
               </div>
@@ -318,22 +308,21 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
                 </button>
               ))}
             </div>
-          </div>
+          </CompactAccordion>
 
           {/* 4. Alignment & Text Wrapping */}
-          <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">
-            <span className="text-[11px] font-extrabold text-slate-800 inline-flex items-center gap-1">
-              <WrapText className="h-3.5 w-3.5 text-slate-700" />
-              តម្រឹម & ការរុំអក្សរ (Alignment & Wrap)
-            </span>
-
-            <div className="grid grid-cols-2 gap-1.5">
+          <CompactAccordion
+            title="តម្រឹម & Wrap"
+            summary={ts.textWrap || 'wrap'}
+            icon={<WrapText className="h-3.5 w-3.5" />}
+          >
+            <div className="grid grid-cols-2 gap-1">
               <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 justify-between">
                 {(
                   [
-                    { id: 'left', icon: <AlignLeft className="h-3.5 w-3.5" /> },
-                    { id: 'center', icon: <AlignCenter className="h-3.5 w-3.5" /> },
-                    { id: 'right', icon: <AlignRight className="h-3.5 w-3.5" /> },
+                    { id: 'left', icon: <AlignLeft className="h-3 w-3" /> },
+                    { id: 'center', icon: <AlignCenter className="h-3 w-3" /> },
+                    { id: 'right', icon: <AlignRight className="h-3 w-3" /> },
                   ] as const
                 ).map((al) => (
                   <button
@@ -360,7 +349,7 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
                     key={va.id}
                     type="button"
                     onClick={() => onPatchTableSheet({ verticalAlign: va.id })}
-                    className={`flex-1 rounded-md py-1 text-[9.5px] font-extrabold ${
+                    className={`flex-1 rounded-md py-1 text-[9px] font-extrabold ${
                       (ts.verticalAlign || 'middle') === va.id
                         ? 'bg-white text-indigo-700 shadow-xs'
                         : 'text-slate-500'
@@ -375,16 +364,16 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
             <div className="grid grid-cols-3 gap-1">
               {(
                 [
-                  { id: 'wrap', label: 'Wrap (រុំអក្សរ)' },
+                  { id: 'wrap', label: 'Wrap' },
                   { id: 'overflow', label: 'Overflow' },
-                  { id: 'clip', label: 'Clip (កាត់)' },
+                  { id: 'clip', label: 'Clip' },
                 ] as Array<{ id: PrintTextWrapMode; label: string }>
               ).map((wm) => (
                 <button
                   key={wm.id}
                   type="button"
                   onClick={() => onPatchTableSheet({ textWrap: wm.id })}
-                  className={`rounded-lg border py-1.5 text-[10px] font-extrabold ${
+                  className={`rounded-lg border py-1 text-[10px] font-extrabold ${
                     ts.textWrap === wm.id
                       ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
                       : 'border-slate-200 bg-white text-slate-600'
@@ -394,14 +383,15 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
                 </button>
               ))}
             </div>
-          </div>
+          </CompactAccordion>
 
           {/* 5. Number Formatting */}
-          <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">
+          <CompactAccordion
+            title="ទម្រង់លេខ (Format)"
+            summary={ts.numberFormat || 'auto'}
+          >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-extrabold text-slate-800">
-                ទម្រង់លេខ (Number Format)
-              </span>
+              <span className="text-[10.5px] font-bold text-slate-600">ទសភាគ</span>
               <div className="inline-flex items-center gap-1">
                 <button
                   type="button"
@@ -444,7 +434,7 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
                 </button>
               ))}
             </div>
-          </div>
+          </CompactAccordion>
         </div>
       )}
 

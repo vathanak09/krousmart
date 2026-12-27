@@ -390,6 +390,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     if (!open) return;
     const PX_PER_MM = 3.7795275591;
     const measure = () => {
+      if (document.body.classList.contains('ks-printing-modal')) return;
       const el = contentRef.current;
       if (!el) return;
       const mode: PrintFitMode = cfg.fitMode || (cfg.autoFitWidth === false ? 'continue' : 'fit_width');
@@ -466,13 +467,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const buildDynamicPageCss = useCallback(
     (overlayHeightMm: number) => {
+      const innerPrintW = Math.max(40, paperWidthMm - cfg.marginLeftMm - cfg.marginRightMm);
       const manualBreakCss = (cfg.manualPageBreaks || [])
         .map(
           (mb) =>
             `.ks-a4-paper table[data-ks-auto-table="${mb.tableIdx}"] tr[data-ks-auto-row="${mb.beforeRowIndex}"] { break-before: page !important; page-break-before: always !important; }`
         )
         .join('\n');
-      return `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm; } body.ks-printing-modal .ks-print-overlay-layer { top: -${cfg.marginTopMm}mm !important; left: -${cfg.marginLeftMm}mm !important; right: auto !important; bottom: auto !important; width: ${paperWidthMm}mm !important; height: 0 !important; overflow: visible !important; --ks-overlay-h: ${overlayHeightMm.toFixed(2)}mm !important; }\n${manualBreakCss}\n}`;
+      return `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm; } body.ks-printing-modal .ks-a4-content { width: ${innerPrintW}mm !important; max-width: ${innerPrintW}mm !important; } body.ks-printing-modal .ks-print-overlay-layer { top: -${cfg.marginTopMm}mm !important; left: -${cfg.marginLeftMm}mm !important; right: auto !important; bottom: auto !important; width: ${paperWidthMm}mm !important; height: 0 !important; overflow: visible !important; --ks-overlay-h: ${overlayHeightMm.toFixed(2)}mm !important; }\n${manualBreakCss}\n}`;
     },
     [
       paperWidthMm,
@@ -512,6 +514,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     const PX_PER_MM = 3.7795275591;
 
     const measurePages = () => {
+      if (document.body.classList.contains('ks-printing-modal')) return;
       const paperEl = paperRef.current;
       const contentEl = contentRef.current;
       if (!paperEl || !contentEl) return;
@@ -2414,42 +2417,86 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   };
 
   const handlePrint = () => {
-    measureAutoFitRef.current?.();
-    measurePagesRef.current?.();
-    // Synchronously lock print overlay height to the EXACT unscaled screen paper height so
-    // detached TextBoxes never jump UP onto table rows when @media print sets min-height: 0!
-    if (paperRef.current) {
-      const pxPerMm = 96 / 25.4;
-      const livePaperHeightMm = Math.max(
-        paperMinHeightMm - 0.5,
-        (paperRef.current.clientHeight || paperRef.current.offsetHeight || 0) / pxPerMm
-      );
-      const styleEl = document.getElementById('ks-dynamic-page-style') as HTMLStyleElement | null;
-      if (styleEl) {
-        styleEl.textContent = buildDynamicPageCss(livePaperHeightMm);
+    const startPrint = () => {
+      measureAutoFitRef.current?.();
+      measurePagesRef.current?.();
+
+      // Snapshot exact desktop root font-size & CSS vars so Chrome Print Preview
+      // (A4 width ~794px < 1024px breakpoint) NEVER flips PC scale → Mobile scale and expands rem spacing!
+      const htmlEl = document.documentElement;
+      const cs = window.getComputedStyle(htmlEl);
+      const prevFontSize = htmlEl.style.fontSize;
+      const prevActiveNormalFont = htmlEl.style.getPropertyValue('--ks-active-normal-font');
+      const prevActiveH1Font = htmlEl.style.getPropertyValue('--ks-active-h1-font');
+      const prevActiveNormalSize = htmlEl.style.getPropertyValue('--ks-active-normal-size');
+      const prevNormalScale = htmlEl.style.getPropertyValue('--ks-normal-scale');
+      const capturedFontSize = cs.fontSize;
+      const capturedNormalFont = cs.getPropertyValue('--ks-active-normal-font');
+      const capturedH1Font = cs.getPropertyValue('--ks-active-h1-font');
+      const capturedNormalSize = cs.getPropertyValue('--ks-active-normal-size');
+      const capturedNormalScale = cs.getPropertyValue('--ks-normal-scale');
+
+      // Synchronously lock print overlay height & inner content width to EXACT screen geometry
+      if (paperRef.current) {
+        const pxPerMm = 96 / 25.4;
+        const livePaperHeightMm = Math.max(
+          paperMinHeightMm - 0.5,
+          (paperRef.current.clientHeight || paperRef.current.offsetHeight || 0) / pxPerMm
+        );
+        const styleEl = document.getElementById('ks-dynamic-page-style') as HTMLStyleElement | null;
+        if (styleEl) {
+          styleEl.textContent = buildDynamicPageCss(livePaperHeightMm);
+        }
       }
+
+      if (capturedFontSize) htmlEl.style.fontSize = capturedFontSize;
+      if (capturedNormalFont) htmlEl.style.setProperty('--ks-active-normal-font', capturedNormalFont);
+      if (capturedH1Font) htmlEl.style.setProperty('--ks-active-h1-font', capturedH1Font);
+      if (capturedNormalSize) htmlEl.style.setProperty('--ks-active-normal-size', capturedNormalSize);
+      if (capturedNormalScale) htmlEl.style.setProperty('--ks-normal-scale', capturedNormalScale);
+
+      setSelection(null);
+      setShowRawTokens(false);
+      htmlEl.classList.add('ks-printing-modal-html');
+      document.body.classList.add('ks-printing-modal');
+
+      const mql = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
+      const cleanup = () => {
+        htmlEl.classList.remove('ks-printing-modal-html');
+        document.body.classList.remove('ks-printing-modal');
+        htmlEl.style.fontSize = prevFontSize;
+        if (prevActiveNormalFont) htmlEl.style.setProperty('--ks-active-normal-font', prevActiveNormalFont);
+        else htmlEl.style.removeProperty('--ks-active-normal-font');
+        if (prevActiveH1Font) htmlEl.style.setProperty('--ks-active-h1-font', prevActiveH1Font);
+        else htmlEl.style.removeProperty('--ks-active-h1-font');
+        if (prevActiveNormalSize) htmlEl.style.setProperty('--ks-active-normal-size', prevActiveNormalSize);
+        else htmlEl.style.removeProperty('--ks-active-normal-size');
+        if (prevNormalScale) htmlEl.style.setProperty('--ks-normal-scale', prevNormalScale);
+        else htmlEl.style.removeProperty('--ks-normal-scale');
+        window.removeEventListener('afterprint', cleanup);
+        mql?.removeEventListener?.('change', onMediaChange);
+      };
+      const onMediaChange = (ev: MediaQueryListEvent) => {
+        if (!ev.matches) cleanup();
+      };
+
+      window.addEventListener('afterprint', cleanup);
+      mql?.addEventListener?.('change', onMediaChange);
+      window.requestAnimationFrame(() => {
+        window.setTimeout(() => {
+          window.print();
+        }, 80);
+      });
+    };
+
+    // Wait for Khmer Google Fonts before measuring so fallback→webfront height shift never happens mid-print!
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        window.requestAnimationFrame(startPrint);
+      });
+    } else {
+      startPrint();
     }
-    setSelection(null);
-    setShowRawTokens(false);
-    document.documentElement.classList.add('ks-printing-modal-html');
-    document.body.classList.add('ks-printing-modal');
-
-    const mql = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
-    const cleanup = () => {
-      document.documentElement.classList.remove('ks-printing-modal-html');
-      document.body.classList.remove('ks-printing-modal');
-      window.removeEventListener('afterprint', cleanup);
-      mql?.removeEventListener?.('change', onMediaChange);
-    };
-    const onMediaChange = (ev: MediaQueryListEvent) => {
-      if (!ev.matches) cleanup();
-    };
-
-    window.addEventListener('afterprint', cleanup);
-    mql?.addEventListener?.('change', onMediaChange);
-    window.setTimeout(() => {
-      window.print();
-    }, 120);
   };
 
   const handleDownloadPng = async () => {

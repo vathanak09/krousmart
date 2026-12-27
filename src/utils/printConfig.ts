@@ -219,6 +219,7 @@ export type PrintTextboxFillMode = 'none' | 'solid' | 'gradient';
 export type PrintTextboxDirection = 'horizontal' | 'vertical-rl' | 'rotate-90' | 'rotate-270';
 export type PrintTextCase = 'none' | 'upper' | 'lower' | 'title';
 export type PrintListStyle = 'none' | 'bullet' | 'number';
+export type PrintTextPosition = 'normal' | 'super' | 'sub';
 
 export interface PrintStyleSnapshot {
   fontFamily?: string;
@@ -242,6 +243,9 @@ export interface PrintStyleSnapshot {
   strikethrough?: boolean;
   textCase?: PrintTextCase;
   listStyle?: PrintListStyle;
+  textPosition?: PrintTextPosition;
+  kerning?: boolean;
+  ligatures?: boolean;
   align?: 'left' | 'center' | 'right' | 'justify';
   verticalAlign?: 'top' | 'middle' | 'bottom';
   lineHeight?: number;
@@ -285,6 +289,9 @@ export interface PrintTextboxObject {
   strikethrough?: boolean;
   textCase?: PrintTextCase;
   listStyle?: PrintListStyle;
+  textPosition?: PrintTextPosition;
+  kerning?: boolean;
+  ligatures?: boolean;
   lineHeight?: number;
   paragraphGapPx?: number;
   letterSpacingPx?: number;

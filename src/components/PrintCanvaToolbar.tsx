@@ -12,6 +12,8 @@ import {
   List,
   ListOrdered,
   PaintRoller,
+  Pipette,
+  Plus,
   Search,
   Strikethrough,
   Underline,
@@ -24,19 +26,48 @@ import {
   PrintListStyle,
   PrintSelection,
   PrintTextCase,
+  PrintTextPosition,
   PrintTextboxObject,
 } from '../utils/printConfig';
 import type { RichTextStylePatch } from '../utils/printRichText';
 
 const COLOR_SWATCHES = [
-  '#000000', '#0f172a', '#475569', '#94a3b8', '#ffffff',
-  '#1d4ed8', '#0284c7', '#047857', '#65a30d', '#ca8a04',
-  '#ea580c', '#dc2626', '#be123c', '#9333ea', '#db2777',
+  '#047857', '#0a03a3', '#581c87', '#c82829', '#dc2626',
+  '#f97316', '#ffffff', '#000000',
 ];
 
 const HIGHLIGHT_SWATCHES = [
   'transparent', '#fef08a', '#bbf7d0', '#bfdbfe', '#fed7aa', '#fecaca', '#e9d5ff',
 ];
+
+/** Small Canva-style document + palette icon for Text colors header */
+const TextColorsHeaderIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (
+  <svg viewBox="0 0 20 20" className={className} fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+    <path d="M5 2.5h6l4 4V11" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M5 2.5v13a1.5 1.5 0 0 0 1.5 1.5H10" strokeLinecap="round" />
+    <circle cx="13.5" cy="13.5" r="4" />
+    <circle cx="12.2" cy="12.5" r="0.6" fill="currentColor" stroke="none" />
+    <circle cx="14.5" cy="12.2" r="0.6" fill="currentColor" stroke="none" />
+    <circle cx="13" cy="14.8" r="0.6" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+/** Anchor top / middle / bottom icons matching Canva */
+const AnchorTopIcon: React.FC = () => (
+  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+    <path d="M4 4h12M10 6.5v9M7 12.5l3 3 3-3" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const AnchorMiddleIcon: React.FC = () => (
+  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+    <path d="M4 10h12M10 3v14M7.5 5.5 10 3l2.5 2.5M7.5 14.5 10 17l2.5-2.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const AnchorBottomIcon: React.FC = () => (
+  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+    <path d="M4 16h12M10 13.5v-9M7 7.5l3-3 3 3" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
 
 /** Small Canva-style checkerboard transparency icon */
 const CheckerboardIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (
@@ -91,6 +122,7 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
   const [popoverAnchor, setPopoverAnchor] = useState<{ left: number; top: number }>({ left: 16, top: 120 });
   const [fontQuery, setFontQuery] = useState('');
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const customColorInputRef = useRef<HTMLInputElement>(null);
 
   const filteredFonts = useMemo(() => {
     const q = fontQuery.trim().toLowerCase();
@@ -102,6 +134,62 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
         f.category.toLowerCase().includes(q)
     );
   }, [fontQuery]);
+
+  // Dynamically extract unique colors already used in this document ("Colors in this design")
+  const designColors = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const addHex = (raw?: string) => {
+      if (!raw) return;
+      const v = raw.trim().toLowerCase();
+      if (!v || v === 'transparent' || v === 'inherit' || v === 'none') return;
+      if (/^#[0-9a-f]{6}$/.test(v)) {
+        if (!seen.has(v)) {
+          seen.add(v);
+          out.push(v);
+        }
+      } else if (/^#[0-9a-f]{3}$/.test(v)) {
+        const exp = `#${v[1]}${v[1]}${v[2]}${v[2]}${v[3]}${v[3]}`;
+        if (!seen.has(exp)) {
+          seen.add(exp);
+          out.push(exp);
+        }
+      }
+    };
+    const hexRegex = /#[0-9a-fA-F]{6}\b/g;
+
+    (cfg.textboxes || []).forEach((box) => {
+      addHex(box.color);
+      addHex(box.bgColor);
+      addHex(box.borderColor);
+      addHex(box.highlightColor);
+      if (box.richHtml) {
+        const matches = box.richHtml.match(hexRegex);
+        matches?.forEach(addHex);
+      }
+    });
+
+    const styleMaps = [cfg.colStyles, cfg.rowStyles, cfg.cellStyles, cfg.regionStyles, cfg.tableStyles];
+    styleMaps.forEach((m) => {
+      if (!m) return;
+      Object.values(m).forEach((s) => {
+        if (!s) return;
+        addHex(s.color);
+        addHex(s.bgColor);
+        addHex(s.borderColor);
+      });
+    });
+
+    if (cfg.tableSheet) {
+      addHex(cfg.tableSheet.headerBg);
+      addHex(cfg.tableSheet.headerColor);
+      addHex(cfg.tableSheet.evenRowBg);
+      addHex(cfg.tableSheet.oddRowBg);
+      addHex(cfg.tableSheet.footerBg);
+    }
+
+    return out.slice(0, 12);
+  }, [cfg]);
 
   if (!selection) return null;
 
@@ -148,6 +236,12 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
   const align = isTextbox ? tb!.align : elStyle.align || cfg.textAlign;
   const textCase: PrintTextCase = isTextbox ? tb!.textCase || 'none' : 'none';
   const listStyle: PrintListStyle = isTextbox ? tb!.listStyle || 'none' : 'none';
+  const textPosition: PrintTextPosition = isTextbox ? tb!.textPosition || 'normal' : 'normal';
+  const verticalAnchor: 'top' | 'middle' | 'bottom' = isTextbox
+    ? tb!.verticalAlign || 'top'
+    : elStyle.verticalAlign || 'middle';
+  const kerningEnabled = isTextbox ? tb!.kerning !== false : true;
+  const ligaturesEnabled = isTextbox ? tb!.ligatures !== false : true;
   const lineHeight = isTextbox ? tb!.lineHeight ?? 1.45 : elStyle.lineHeight ?? cfg.lineHeight;
   const letterSpacingPx = isTextbox ? tb!.letterSpacingPx ?? 0 : elStyle.letterSpacingPx ?? cfg.letterSpacingPx;
   const textOpacity = isTextbox ? tb!.textOpacity ?? 100 : 100;
@@ -162,12 +256,31 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
       return;
     }
     const r = e.currentTarget.getBoundingClientRect();
-    const popW = kind === 'font' ? 300 : 256;
+    const popW = kind === 'font' ? 300 : kind === 'color' || kind === 'spacing' ? 284 : 256;
+    const estH = kind === 'spacing' ? 420 : kind === 'color' ? 310 : 280;
     const left = Math.max(8, Math.min(window.innerWidth - popW - 8, r.left));
-    const top = Math.max(8, Math.min(window.innerHeight - 280, r.bottom + 8));
+    const top = Math.max(8, Math.min(window.innerHeight - estH, r.bottom + 8));
     setPopoverAnchor({ left, top });
     if (kind === 'font') setFontQuery('');
     setPopover(kind);
+  };
+
+  const handleEyeDropper = async () => {
+    const win = window as unknown as {
+      EyeDropper?: new () => { open: () => Promise<{ sRGBHex: string }> };
+    };
+    if (win.EyeDropper) {
+      try {
+        const dropper = new win.EyeDropper();
+        const result = await dropper.open();
+        if (result?.sRGBHex) applyColor(result.sRGBHex);
+        return;
+      } catch {
+        // User cancelled or permission dismissed
+        return;
+      }
+    }
+    customColorInputRef.current?.click();
   };
 
   const applyFont = (fam: string) => {
@@ -277,41 +390,129 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
     }
 
     if (popover === 'color') {
+      const normalizedColor = color.toLowerCase();
       return (
-        <div className="p-3 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-extrabold text-slate-900">
-              {hasRichSel ? 'ពណ៌អក្សរ (ផ្នែកជ្រើស)' : 'ពណ៌អក្សរ'}
-            </span>
-            <label className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-1.5 py-0.5 text-[10px] font-mono cursor-pointer">
+        <div className="p-3.5 space-y-3">
+          {/* Header: Text colors */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-slate-900">
+              <TextColorsHeaderIcon className="h-4 w-4 text-slate-800 shrink-0" />
+              <span className="text-[13px] font-extrabold">
+                {hasRichSel ? 'Text colors (ផ្នែកជ្រើស)' : 'Text colors'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPopover(null)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              aria-label="បិទ"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {/* Primary circular swatches: Rainbow +, Eyedropper, curated circles */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Rainbow + custom color picker */}
+            <label
+              title="ជ្រើសពណ៌ផ្ទាល់ខ្លួន"
+              className="relative h-8 w-8 rounded-full flex items-center justify-center cursor-pointer shrink-0 shadow-xs hover:scale-105 transition"
+              style={{
+                background:
+                  'conic-gradient(#ef4444, #f59e0b, #eab308, #22c55e, #06b6d4, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
+              }}
+            >
+              <span className="h-6 w-6 rounded-full bg-white flex items-center justify-center">
+                <Plus className="h-3.5 w-3.5 text-slate-900" strokeWidth={2.5} />
+              </span>
               <input
+                ref={customColorInputRef}
                 type="color"
                 value={/^#[0-9a-f]{6}$/i.test(color) ? color : '#000000'}
                 onChange={(e) => applyColor(e.target.value)}
-                className="h-4 w-4 border-0 bg-transparent p-0 cursor-pointer"
+                className="sr-only"
               />
-              <span>{color}</span>
             </label>
+
+            {/* Eyedropper tool */}
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleEyeDropper}
+              title="បឺតពណ៌ពីអេក្រង់ (Eyedropper)"
+              className="h-8 w-8 rounded-full border border-slate-200 bg-white flex items-center justify-center text-slate-700 hover:bg-slate-50 hover:scale-105 transition shrink-0"
+            >
+              <Pipette className="h-3.5 w-3.5" />
+            </button>
+
+            {COLOR_SWATCHES.map((c) => {
+              const active = normalizedColor === c.toLowerCase();
+              return (
+                <button
+                  key={c}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyColor(c)}
+                  style={{ backgroundColor: c }}
+                  className={`h-8 w-8 rounded-full transition shrink-0 ${
+                    active
+                      ? 'ring-2 ring-violet-500 ring-offset-2'
+                      : c === '#ffffff'
+                      ? 'border border-slate-200 hover:scale-105'
+                      : 'hover:scale-105'
+                  }`}
+                  aria-label={c}
+                  title={c}
+                />
+              );
+            })}
           </div>
-          <div className="grid grid-cols-5 gap-1.5">
-            {COLOR_SWATCHES.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => applyColor(c)}
-                style={{ backgroundColor: c }}
-                className={`h-7 rounded-lg border-2 transition ${
-                  color.toLowerCase() === c.toLowerCase()
-                    ? 'border-blue-600 scale-105'
-                    : 'border-slate-200'
-                }`}
-                aria-label={c}
-              />
-            ))}
-          </div>
+
+          {/* Colors in this design */}
+          {designColors.length > 0 && (
+            <div className="pt-2 border-t border-slate-100 space-y-2">
+              <p className="text-[11px] font-semibold text-slate-500">Colors in this design</p>
+              <div className="flex flex-wrap items-center gap-2">
+                {designColors.map((c) => {
+                  const active = normalizedColor === c.toLowerCase();
+                  return (
+                    <button
+                      key={`design-${c}`}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyColor(c)}
+                      style={{ backgroundColor: c }}
+                      className={`h-8 w-8 rounded-full transition shrink-0 ${
+                        active
+                          ? 'ring-2 ring-violet-500 ring-offset-2'
+                          : 'border border-slate-200/80 hover:scale-105'
+                      }`}
+                      aria-label={c}
+                      title={c}
+                    />
+                  );
+                })}
+                {/* Transparent circle for highlight/fill reset */}
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyHighlight('transparent')}
+                  title="គ្មានផ្ទៃក្រោយ (Transparent)"
+                  className="h-8 w-8 rounded-full border border-slate-200 shrink-0 hover:scale-105 transition"
+                  style={{
+                    backgroundImage:
+                      'linear-gradient(45deg, #e2e8f0 25%, transparent 25%), linear-gradient(-45deg, #e2e8f0 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #e2e8f0 75%), linear-gradient(-45deg, transparent 75%, #e2e8f0 75%)',
+                    backgroundSize: '8px 8px',
+                    backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0',
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Highlight / Fill quick row */}
           <div className="pt-2 border-t border-slate-100 space-y-1.5">
-            <span className="text-[11px] font-bold text-slate-600 block">
+            <span className="text-[11px] font-semibold text-slate-500 block">
               {isTextbox ? 'Highlight ក្រោយអក្សរ' : 'ពណ៌ផ្ទៃក្រឡា (Fill)'}
             </span>
             <div className="flex flex-wrap gap-1.5">
@@ -322,10 +523,10 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyHighlight(c)}
                   style={{ backgroundColor: c === 'transparent' ? '#ffffff' : c }}
-                  className={`h-6 w-6 rounded-full border-2 text-[9px] font-extrabold ${
+                  className={`h-6 w-6 rounded-full border text-[9px] font-extrabold transition ${
                     highlightColor.toLowerCase() === c.toLowerCase()
-                      ? 'border-blue-600 scale-110'
-                      : 'border-slate-200'
+                      ? 'ring-2 ring-violet-500 ring-offset-1 border-violet-500'
+                      : 'border-slate-200 hover:scale-105'
                   }`}
                 >
                   {c === 'transparent' ? '∅' : ''}
@@ -371,46 +572,271 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
 
     if (popover === 'spacing') {
       return (
-        <div className="p-3 space-y-3">
-          <p className="text-xs font-extrabold text-slate-900">គម្លាតអក្សរ & បន្ទាត់ (Spacing)</p>
-          <div>
-            <div className="flex justify-between text-[11px] font-bold text-slate-600 mb-1">
-              <span>គម្លាតតួអក្សរ (Letter)</span>
-              <span>{letterSpacingPx}px</span>
-            </div>
-            <input
-              type="range"
-              min={-1}
-              max={6}
-              step={0.2}
-              value={letterSpacingPx}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (isTextbox && tb) onUpdateTextbox(tb.id, { letterSpacingPx: v });
-                else if (elKind) onUpdateElementStyle(elKind, elId, { letterSpacingPx: v });
-              }}
-              className="w-full accent-indigo-600"
-            />
+        <div className="p-3.5 space-y-3.5 max-h-[75dvh] overflow-y-auto">
+          {/* Header: Advanced settings */}
+          <div className="flex items-center justify-between gap-2 pb-1">
+            <span className="text-[13.5px] font-extrabold text-slate-900">Advanced settings</span>
+            <button
+              type="button"
+              onClick={() => setPopover(null)}
+              className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              aria-label="បិទ"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <div>
-            <div className="flex justify-between text-[11px] font-bold text-slate-600 mb-1">
-              <span>គម្លាតបន្ទាត់ (Line Height)</span>
-              <span>{lineHeight.toFixed(2)}</span>
+
+          {/* Section 1: Spacing */}
+          <div className="space-y-3">
+            <p className="text-[12px] font-extrabold text-slate-900">Spacing</p>
+
+            {/* Letter spacing */}
+            <div className="space-y-1">
+              <span className="text-[11.5px] font-medium text-slate-700 block">Letter spacing</span>
+              <div className="flex items-center gap-2.5">
+                <input
+                  type="range"
+                  min={-2}
+                  max={10}
+                  step={0.2}
+                  value={letterSpacingPx}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (isTextbox && tb) onUpdateTextbox(tb.id, { letterSpacingPx: v });
+                    else if (elKind) onUpdateElementStyle(elKind, elId, { letterSpacingPx: v });
+                  }}
+                  className="flex-1 min-w-0 accent-slate-600"
+                />
+                <input
+                  type="number"
+                  step={0.2}
+                  min={-2}
+                  max={20}
+                  value={Number(letterSpacingPx.toFixed(1))}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (!Number.isFinite(v)) return;
+                    const clamped = Math.max(-2, Math.min(20, v));
+                    if (isTextbox && tb) onUpdateTextbox(tb.id, { letterSpacingPx: clamped });
+                    else if (elKind) onUpdateElementStyle(elKind, elId, { letterSpacingPx: clamped });
+                  }}
+                  className="w-12 h-8 rounded-lg border border-slate-200 bg-white text-center text-[11.5px] font-semibold text-slate-900 tabular-nums focus:outline-none focus:border-indigo-400"
+                />
+              </div>
             </div>
-            <input
-              type="range"
-              min={0.95}
-              max={2.4}
-              step={0.05}
-              value={lineHeight}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (isTextbox && tb) onUpdateTextbox(tb.id, { lineHeight: v });
-                else if (elKind) onUpdateElementStyle(elKind, elId, { lineHeight: v });
-              }}
-              className="w-full accent-indigo-600"
-            />
+
+            {/* Line spacing */}
+            <div className="space-y-1">
+              <span className="text-[11.5px] font-medium text-slate-700 block">Line spacing</span>
+              <div className="flex items-center gap-2.5">
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2.5}
+                  step={0.01}
+                  value={lineHeight}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (isTextbox && tb) onUpdateTextbox(tb.id, { lineHeight: v });
+                    else if (elKind) onUpdateElementStyle(elKind, elId, { lineHeight: v });
+                  }}
+                  className="flex-1 min-w-0 accent-slate-600"
+                />
+                <input
+                  type="number"
+                  step={0.01}
+                  min={0.5}
+                  max={3}
+                  value={Number(lineHeight.toFixed(2))}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (!Number.isFinite(v)) return;
+                    const clamped = Math.max(0.5, Math.min(3, v));
+                    if (isTextbox && tb) onUpdateTextbox(tb.id, { lineHeight: clamped });
+                    else if (elKind) onUpdateElementStyle(elKind, elId, { lineHeight: clamped });
+                  }}
+                  className="w-12 h-8 rounded-lg border border-slate-200 bg-white text-center text-[11.5px] font-semibold text-slate-900 tabular-nums focus:outline-none focus:border-indigo-400"
+                />
+              </div>
+            </div>
+
+            {/* Anchor text box */}
+            <div className="space-y-1.5">
+              <span className="text-[11.5px] font-medium text-slate-700 block">Anchor text box</span>
+              <div className="grid grid-cols-3 rounded-xl bg-slate-100 p-1 gap-1">
+                {(
+                  [
+                    { id: 'top', label: 'កំពូល (Top)', icon: <AnchorTopIcon /> },
+                    { id: 'middle', label: 'កណ្ដាល (Middle)', icon: <AnchorMiddleIcon /> },
+                    { id: 'bottom', label: 'បាត (Bottom)', icon: <AnchorBottomIcon /> },
+                  ] as Array<{ id: 'top' | 'middle' | 'bottom'; label: string; icon: React.ReactNode }>
+                ).map((item) => {
+                  const active = verticalAnchor === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      title={item.label}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        if (isTextbox && tb) {
+                          onUpdateTextbox(tb.id, { verticalAlign: item.id, autoFitHeight: false });
+                        } else if (elKind) {
+                          onUpdateElementStyle(elKind, elId, { verticalAlign: item.id });
+                        }
+                      }}
+                      className={`h-8 rounded-lg flex items-center justify-center transition ${
+                        active
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      {item.icon}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
+
+          {/* Section 2: Formatting (Text position: Normal / Superscript / Subscript) */}
+          {isTextbox && tb && (
+            <div className="pt-2 border-t border-slate-100 space-y-2">
+              <p className="text-[12px] font-extrabold text-slate-900">Formatting</p>
+              <div className="space-y-1.5">
+                <span className="text-[11.5px] font-medium text-slate-700 block">Text position</span>
+                <div className="grid grid-cols-3 rounded-xl bg-slate-100 p-1 gap-1">
+                  {(
+                    [
+                      { id: 'normal', label: 'ធម្មតា (Normal)', content: <span>A2</span> },
+                      {
+                        id: 'super',
+                        label: 'ស្វ័យគុណ (Superscript)',
+                        content: (
+                          <span>
+                            A<sup className="text-[9px]">2</sup>
+                          </span>
+                        ),
+                      },
+                      {
+                        id: 'sub',
+                        label: 'សន្ទស្សន៍ (Subscript)',
+                        content: (
+                          <span>
+                            A<sub className="text-[9px]">2</sub>
+                          </span>
+                        ),
+                      },
+                    ] as Array<{ id: PrintTextPosition; label: string; content: React.ReactNode }>
+                  ).map((item) => {
+                    const active = textPosition === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={item.label}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          if (hasRichSel) {
+                            onApplyRichOrTextboxStyle(tb, { textPosition: item.id });
+                          } else {
+                            onUpdateTextbox(tb.id, { textPosition: item.id });
+                          }
+                        }}
+                        className={`h-8 rounded-lg flex items-center justify-center text-[12px] font-bold transition ${
+                          active
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        {item.content}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Section 3: Typography (Kerning & Ligatures) */}
+          {isTextbox && tb && (
+            <div className="pt-2 border-t border-slate-100 space-y-2.5">
+              <p className="text-[12px] font-extrabold text-slate-900">Typography</p>
+
+              {/* Kerning */}
+              <div className="space-y-1">
+                <span className="text-[11.5px] font-medium text-slate-800 block">Kerning</span>
+                <p className="text-[10px] text-slate-500">Refine letter spacing for visual balance</p>
+                <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 gap-1 mt-1">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onUpdateTextbox(tb.id, { kerning: false })}
+                    className={`h-8 rounded-lg flex items-center justify-center text-xs font-bold transition ${
+                      !kerningEnabled
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                    title="បិទ Kerning"
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onUpdateTextbox(tb.id, { kerning: true })}
+                    className={`h-8 rounded-lg flex items-center justify-center text-[11px] font-extrabold tracking-tight transition ${
+                      kerningEnabled
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                    title="បើក Kerning"
+                  >
+                    <span className="relative leading-none">
+                      VA
+                      <span className="block text-[7px] text-center leading-none -mt-0.5">←</span>
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Ligatures */}
+              <div className="space-y-1">
+                <span className="text-[11.5px] font-medium text-slate-800 block">Ligatures</span>
+                <p className="text-[10px] text-slate-500">Combine specific characters elegantly</p>
+                <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 gap-1 mt-1">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onUpdateTextbox(tb.id, { ligatures: true })}
+                    className={`h-8 rounded-lg flex items-center justify-center font-serif italic text-[13px] transition ${
+                      ligaturesEnabled
+                        ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                    style={{ fontVariantLigatures: 'normal' }}
+                    title="បើក Ligatures"
+                  >
+                    fi
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onUpdateTextbox(tb.id, { ligatures: false })}
+                    className={`h-8 rounded-lg flex items-center justify-center font-serif italic text-[13px] transition ${
+                      !ligaturesEnabled
+                        ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                    style={{ fontVariantLigatures: 'none' }}
+                    title="បិទ Ligatures"
+                  >
+                    fi
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       );
     }
@@ -724,7 +1150,12 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
                 style={{
                   left: `${popoverAnchor.left}px`,
                   top: `${popoverAnchor.top}px`,
-                  width: popover === 'font' ? '300px' : '256px',
+                  width:
+                    popover === 'font'
+                      ? '300px'
+                      : popover === 'color' || popover === 'spacing'
+                      ? '284px'
+                      : '256px',
                 }}
                 className="fixed rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
               >

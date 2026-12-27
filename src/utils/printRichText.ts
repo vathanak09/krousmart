@@ -7,6 +7,7 @@ export interface RichTextStylePatch {
   italic?: boolean;
   underline?: boolean;
   strikethrough?: boolean;
+  textPosition?: 'normal' | 'super' | 'sub';
 }
 
 const ALLOWED_TAGS = new Set([
@@ -35,6 +36,7 @@ const ALLOWED_STYLE_PROPS = new Set([
   'line-height',
   'letter-spacing',
   'text-align',
+  'vertical-align',
   'height',
   'margin-top',
   'margin-bottom',
@@ -68,6 +70,7 @@ function isSafeStyleValue(prop: string, val: string): boolean {
   if (prop === 'font-style') return /^(normal|italic|oblique)$/i.test(v);
   if (prop === 'text-decoration') return /^(none|underline|line-through|underline line-through|line-through underline)$/i.test(v);
   if (prop === 'text-align') return /^(left|center|right|justify)$/i.test(v);
+  if (prop === 'vertical-align') return /^(baseline|super|sub|middle|top|bottom)$/i.test(v);
   if (prop === 'display') return /^(inline|block|inline-block)$/i.test(v);
   return false;
 }
@@ -408,6 +411,17 @@ function patchToCssEntries(patch: RichTextStylePatch): Array<[string, string]> {
     if (patch.underline) parts.push('underline');
     if (patch.strikethrough) parts.push('line-through');
     entries.push(['text-decoration', parts.length > 0 ? parts.join(' ') : 'none']);
+  }
+  if (patch.textPosition) {
+    if (patch.textPosition === 'super') {
+      entries.push(['vertical-align', 'super']);
+      entries.push(['font-size', '0.72em']);
+    } else if (patch.textPosition === 'sub') {
+      entries.push(['vertical-align', 'sub']);
+      entries.push(['font-size', '0.72em']);
+    } else {
+      entries.push(['vertical-align', 'baseline']);
+    }
   }
   return entries;
 }

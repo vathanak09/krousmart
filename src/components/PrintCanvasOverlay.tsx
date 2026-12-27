@@ -684,6 +684,14 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
           padding: `${padT}px ${padR}px ${padB}px ${padL}px`,
           lineHeight: tb.lineHeight ?? 1.45,
           letterSpacing: tb.letterSpacingPx ? `${tb.letterSpacingPx}px` : undefined,
+          fontKerning: tb.kerning === false ? 'none' : 'normal',
+          fontVariantLigatures: tb.ligatures === false ? 'none' : 'normal',
+          verticalAlign:
+            tb.textPosition === 'super'
+              ? 'super'
+              : tb.textPosition === 'sub'
+              ? 'sub'
+              : undefined,
           writingMode: isVerticalRl ? 'vertical-rl' : undefined,
           transform: innerRotateDeg ? `rotate(${innerRotateDeg}deg)` : undefined,
           whiteSpace: tb.richHtml ? 'normal' : 'pre-wrap',

@@ -23,15 +23,20 @@ import {
 import { KHMER_GOOGLE_FONTS } from '../utils/khmerFonts';
 import {
   GlobalPrintConfig,
+  PrintBorderSideRule,
+  PrintBorderStyle,
   PrintElementStyle,
   PrintListStyle,
   PrintLiveDataField,
   PrintSelection,
+  PrintTableBorderRules,
   PrintTextCase,
   PrintTextPosition,
   PrintTextboxObject,
 } from '../utils/printConfig';
 import type { RichTextStylePatch } from '../utils/printRichText';
+import { PrintPositionPopover } from './PrintPositionPopover';
+import { PrintBordersPanel, WordBorderAction } from './PrintBordersPopover';
 
 const COLOR_SWATCHES = [
   '#047857', '#0a03a3', '#581c87', '#c82829', '#dc2626',
@@ -93,7 +98,16 @@ const SpacingIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }
   </svg>
 );
 
-type PopoverKind = null | 'font' | 'color' | 'list' | 'spacing' | 'opacity' | 'more' | 'data';
+/** Small Canva-style stroke weight icon (3 horizontal lines of increasing thickness) */
+const StrokeIcon: React.FC<{ className?: string }> = ({ className = 'h-3.5 w-3.5' }) => (
+  <svg viewBox="0 0 18 18" className={className} fill="currentColor" aria-hidden="true">
+    <rect x="2" y="3" width="14" height="1.5" rx="0.75" />
+    <rect x="2" y="7.5" width="14" height="2.5" rx="1" />
+    <rect x="2" y="12.5" width="14" height="3.5" rx="1" />
+  </svg>
+);
+
+type PopoverKind = null | 'font' | 'color' | 'list' | 'spacing' | 'opacity' | 'more' | 'data' | 'stroke' | 'borders' | 'position';
 
 interface PrintCanvaToolbarProps {
   cfg: GlobalPrintConfig;
@@ -101,8 +115,19 @@ interface PrintCanvaToolbarProps {
   richSelectionText?: string;
   copyStyleActive: boolean;
   liveFields?: PrintLiveDataField[];
+  selectedTextboxIds?: string[];
   onInjectTokenIntoSelected?: (tokenKey: string) => void;
   onUpdateTextbox: (id: string, patch: Partial<PrintTextboxObject>, commit?: boolean) => void;
+  onSelectTextbox?: (id: string) => void;
+  onReorderTextbox?: (id: string, dir: 'front' | 'forward' | 'backward' | 'back') => void;
+  onToggleLockTextbox?: (id: string) => void;
+  onToggleHideTextbox?: (id: string) => void;
+  onAlignSelectedTextboxes?: (
+    mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'dist_h' | 'dist_v'
+  ) => void;
+  onApplyBorderAction?: (action: WordBorderAction, rule: PrintBorderSideRule) => void;
+  onApplyBorderRulesCombo?: (rules: Partial<PrintTableBorderRules>) => void;
+  onToggleGridlines?: (next: boolean) => void;
   onApplyRichOrTextboxStyle: (tb: PrintTextboxObject, patch: RichTextStylePatch) => void;
   onUpdateElementStyle: (
     kind: 'col' | 'row' | 'region' | 'cell' | 'table',
@@ -118,8 +143,17 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
   richSelectionText,
   copyStyleActive,
   liveFields = [],
+  selectedTextboxIds = [],
   onInjectTokenIntoSelected,
   onUpdateTextbox,
+  onSelectTextbox,
+  onReorderTextbox,
+  onToggleLockTextbox,
+  onToggleHideTextbox,
+  onAlignSelectedTextboxes,
+  onApplyBorderAction,
+  onApplyBorderRulesCombo,
+  onToggleGridlines,
   onApplyRichOrTextboxStyle,
   onUpdateElementStyle,
   onToggleCopyStyle,
@@ -1027,6 +1061,172 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
       );
     }
 
+    if (popover === 'stroke') {
+      const curW = isTextbox ? tb!.borderWidthPx || 0 : elStyle.borderWidthPx ?? cfg.borderWidthPx;
+      const curSt: PrintBorderStyle = isTextbox
+        ? tb!.strokeStyle || 'solid'
+        : elStyle.borderStyle || cfg.tableSheet?.borderStyle || 'solid';
+      const curCol = isTextbox ? tb!.borderColor || '#000000' : elStyle.borderColor || cfg.borderColor || '#000000';
+      const setStroke = (patch: { borderWidthPx?: number; strokeStyle?: PrintBorderStyle; borderColor?: string }) => {
+        if (isTextbox && tb) {
+          onUpdateTextbox(tb.id, patch);
+        } else if (elKind) {
+          onUpdateElementStyle(elKind, elId, {
+            ...(patch.borderWidthPx !== undefined ? { borderWidthPx: patch.borderWidthPx } : {}),
+            ...(patch.strokeStyle ? { borderStyle: patch.strokeStyle } : {}),
+            ...(patch.borderColor ? { borderColor: patch.borderColor } : {}),
+          });
+        }
+      };
+
+      const styleChoices: Array<{ id: 'none' | PrintBorderStyle; label: string; node: React.ReactNode }> = [
+        { id: 'none', label: 'None', node: <span className="text-sm font-bold text-slate-600">∅</span> },
+        { id: 'solid', label: 'Solid', node: <span className="block w-6 border-t-2 border-slate-900" /> },
+        { id: 'dashed', label: 'Dashed', node: <span className="block w-6 border-t-2 border-dashed border-slate-900" /> },
+        { id: 'double', label: 'Double', node: <span className="block w-6 border-t-4 border-double border-slate-900" /> },
+        { id: 'dotted', label: 'Dotted', node: <span className="block w-6 border-t-2 border-dotted border-slate-900" /> },
+      ];
+
+      return (
+        <div className="p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-extrabold text-slate-900">Stroke style</span>
+            <button
+              type="button"
+              onClick={() => setPopover(null)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              aria-label="បិទ"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {/* 5 Stroke style buttons matching Canva */}
+          <div className="grid grid-cols-5 gap-1">
+            {styleChoices.map((sc) => {
+              const active = sc.id === 'none' ? curW <= 0 : curW > 0 && curSt === sc.id;
+              return (
+                <button
+                  key={sc.id}
+                  type="button"
+                  title={sc.label}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (sc.id === 'none') {
+                      setStroke({ borderWidthPx: 0 });
+                    } else {
+                      const nextW = curW <= 0 ? (sc.id === 'double' ? 3 : 1.5) : sc.id === 'double' && curW < 2.5 ? 3 : curW;
+                      setStroke({ strokeStyle: sc.id, borderWidthPx: nextW });
+                    }
+                  }}
+                  className={`h-9 rounded-lg border-2 flex items-center justify-center transition ${
+                    active ? 'border-violet-500 bg-violet-50' : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  {sc.node}
+                </button>
+              );
+            })}
+          </div>
+          {/* Stroke weight slider + numeric box */}
+          <div className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-700 block">Stroke weight</span>
+            <div className="flex items-center gap-2">
+              <input
+                type="range"
+                min={0}
+                max={12}
+                step={0.5}
+                value={curW}
+                onChange={(e) => setStroke({ borderWidthPx: Number(e.target.value) })}
+                className="flex-1 min-w-0 accent-slate-600"
+              />
+              <input
+                type="number"
+                min={0}
+                max={12}
+                step={0.5}
+                value={curW}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  if (Number.isFinite(v)) setStroke({ borderWidthPx: Math.max(0, Math.min(12, v)) });
+                }}
+                className="w-11 h-7 rounded-lg border border-slate-200 text-center text-[11px] font-bold tabular-nums focus:outline-none focus:border-indigo-400"
+              />
+            </div>
+          </div>
+          {/* Quick stroke color row */}
+          <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-100">
+            <span className="text-[10.5px] font-semibold text-slate-500">ពណ៌</span>
+            <div className="flex items-center gap-1">
+              {['#000000', '#334155', '#1d4ed8', '#dc2626', '#047857'].map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setStroke({ borderColor: c })}
+                  style={{ backgroundColor: c }}
+                  className={`h-5 w-5 rounded-full border ${
+                    curCol.toLowerCase() === c ? 'ring-2 ring-violet-500 ring-offset-1 border-white' : 'border-slate-300'
+                  }`}
+                />
+              ))}
+              <input
+                type="color"
+                value={/^#[0-9a-f]{6}$/i.test(curCol) ? curCol : '#000000'}
+                onChange={(e) => setStroke({ borderColor: e.target.value })}
+                className="h-5 w-5 border-0 bg-transparent p-0 cursor-pointer"
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (popover === 'borders' && onApplyBorderAction && onApplyBorderRulesCombo) {
+      return (
+        <div className="p-2.5 max-h-[75dvh] overflow-y-auto space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-extrabold text-slate-900">Borders (Word-style)</span>
+            <button
+              type="button"
+              onClick={() => setPopover(null)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              aria-label="បិទ"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <PrintBordersPanel
+            defaultColor={elStyle.borderColor || cfg.borderColor || '#000000'}
+            defaultWeight={elStyle.borderWidthPx ?? cfg.borderWidthPx ?? 1}
+            defaultStyle={elStyle.borderStyle || cfg.tableSheet?.borderStyle || 'solid'}
+            showGridlines={Boolean(cfg.tableSheet?.borderRules?.showGridlines)}
+            targetLabel={selection && selection.kind !== 'textbox' ? selection.label : undefined}
+            onApplyBorderAction={onApplyBorderAction}
+            onApplyBorderRulesCombo={onApplyBorderRulesCombo}
+            onToggleGridlines={onToggleGridlines}
+          />
+        </div>
+      );
+    }
+
+    if (popover === 'position' && isTextbox && tb && onSelectTextbox && onReorderTextbox && onToggleLockTextbox && onToggleHideTextbox) {
+      return (
+        <PrintPositionPopover
+          cfg={cfg}
+          tb={tb}
+          selectedTextboxIds={selectedTextboxIds}
+          onClose={() => setPopover(null)}
+          onUpdateTextbox={onUpdateTextbox}
+          onSelectTextbox={onSelectTextbox}
+          onReorderTextbox={onReorderTextbox}
+          onToggleLockTextbox={onToggleLockTextbox}
+          onToggleHideTextbox={onToggleHideTextbox}
+          onAlignSelectedTextboxes={onAlignSelectedTextboxes}
+        />
+      );
+    }
+
     return null;
   };
 
@@ -1171,7 +1371,33 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
           <SpacingIcon className="h-3.5 w-3.5" />
         </button>
 
-        {/* 7. Transparency / Opacity (Checkerboard) */}
+        {/* 7. Stroke Style & Weight (Canva 3-line icon) */}
+        <button
+          type="button"
+          onClick={(e) => openPopover('stroke', e)}
+          title="Stroke style & thickness"
+          className={`shrink-0 h-7 w-7 rounded-lg flex items-center justify-center transition ${
+            popover === 'stroke' ? 'bg-violet-100 text-violet-800' : 'text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          <StrokeIcon className="h-3.5 w-3.5" />
+        </button>
+
+        {/* 7b. Word-style Table/Cell Borders button */}
+        {!isTextbox && onApplyBorderAction && (
+          <button
+            type="button"
+            onClick={(e) => openPopover('borders', e)}
+            title="Table Borders (កម្រាស់/ស្ទីលខុសៗគ្នាតាមជ្រុង)"
+            className={`shrink-0 h-7 px-1.5 rounded-lg flex items-center justify-center text-[10.5px] font-extrabold transition ${
+              popover === 'borders' ? 'bg-indigo-100 text-indigo-800' : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            ⊞
+          </button>
+        )}
+
+        {/* 8. Transparency / Opacity (Checkerboard) */}
         <button
           type="button"
           onClick={(e) => openPopover('opacity', e)}
@@ -1210,6 +1436,22 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
             }`}
           >
             {`{{}}`}
+          </button>
+        )}
+
+        {/* 9b. Position (Arrange | Align to page | Layers) for TextBox */}
+        {isTextbox && onReorderTextbox && (
+          <button
+            type="button"
+            onClick={(e) => openPopover('position', e)}
+            title="Position (Arrange, Align to page, Advanced, Layers)"
+            className={`shrink-0 h-7 px-2 rounded-lg flex items-center justify-center text-[10.5px] font-extrabold transition ${
+              popover === 'position'
+                ? 'bg-violet-100 text-violet-800'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            Position
           </button>
         )}
 
@@ -1267,9 +1509,9 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
                   left: `${popoverAnchor.left}px`,
                   top: `${popoverAnchor.top}px`,
                   width:
-                    popover === 'font'
+                    popover === 'font' || popover === 'position' || popover === 'borders'
                       ? '272px'
-                      : popover === 'color' || popover === 'spacing'
+                      : popover === 'color' || popover === 'spacing' || popover === 'stroke'
                       ? '256px'
                       : '232px',
                 }}

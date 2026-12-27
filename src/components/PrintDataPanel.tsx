@@ -49,6 +49,8 @@ interface PrintDataPanelProps {
   onDeleteTextbox: (id: string) => void;
   onReorderTextbox: (id: string, dir: 'front' | 'back') => void;
   onChangeCustomVars: (vars: PrintCustomVar[]) => void;
+  /** Merged Header controls (ចំណងជើង, កាលបរិច្ឆេទខ្មែរ, ក្បាលឆ្វេង, គ្រូបន្ទុកថ្នាក់, នាយក) */
+  headerControls?: React.ReactNode;
 }
 
 const REGION_META: Array<{ id: PrintRegionId; label: string }> = [
@@ -80,6 +82,7 @@ export const PrintDataPanel: React.FC<PrintDataPanelProps> = ({
   onDeleteTextbox,
   onReorderTextbox,
   onChangeCustomVars,
+  headerControls,
 }) => {
   const [search, setSearch] = useState('');
   const [target, setTarget] = useState<InjectTarget>(
@@ -205,6 +208,9 @@ export const PrintDataPanel: React.FC<PrintDataPanelProps> = ({
           onChange={(val) => setTarget(val as InjectTarget)}
         />
       </div>
+
+      {/* Merged Header, Titles, Khmer Dates & Signatures Controls */}
+      {headerControls && <div className="space-y-1.5">{headerControls}</div>}
 
       {/* Live Fields Browser */}
       <div className="space-y-2">

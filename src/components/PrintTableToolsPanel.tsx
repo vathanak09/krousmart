@@ -22,9 +22,11 @@ import {
 import {
   GlobalPrintConfig,
   PrintBorderPreset,
+  PrintBorderSideRule,
   PrintBorderStyle,
   PrintNumberFormat,
   PrintSelection,
+  PrintTableBorderRules,
   PrintTableSheetConfig,
   PrintTextWrapMode,
   PrintVerticalAlign,
@@ -32,6 +34,7 @@ import {
 } from '../utils/printConfig';
 import type { CellRangeRef } from '../utils/printTableDom';
 import { CompactAccordion, CompactSelectMenu } from './PrintCompactUi';
+import { PrintBordersPanel, WordBorderAction } from './PrintBordersPopover';
 
 const BORDER_COLORS = ['#000000', '#334155', '#64748b', '#1d4ed8', '#047857', '#b91c1c'];
 
@@ -81,6 +84,9 @@ interface PrintTableToolsPanelProps {
   onToggleGroupCollapse: (groupId: string) => void;
   onDeleteGroup: (groupId: string) => void;
   onClearTableSheet: () => void;
+  onApplyBorderAction?: (action: WordBorderAction, rule: PrintBorderSideRule) => void;
+  onApplyBorderRulesCombo?: (rules: Partial<PrintTableBorderRules>) => void;
+  onToggleGridlines?: (next: boolean) => void;
 }
 
 export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
@@ -104,6 +110,9 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
   onToggleGroupCollapse,
   onDeleteGroup,
   onClearTableSheet,
+  onApplyBorderAction,
+  onApplyBorderRulesCombo,
+  onToggleGridlines,
 }) => {
   const ts = cfg.tableSheet || {};
   const [insertCount, setInsertCount] = useState(1);
@@ -227,87 +236,48 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
             </div>
           </CompactAccordion>
 
-          {/* 3. Borders */}
+          {/* 3. Borders (Word-style per-side/inner/header thickness & style) */}
           <CompactAccordion
-            title="ស៊ុមតារាង (Borders)"
-            summary={`${cfg.borderWidthPx}px`}
+            title="ស៊ុមតារាង (Word Borders)"
+            summary={ts.borderRules ? 'Custom' : `${cfg.borderWidthPx}px`}
             icon={<Grid className="h-3.5 w-3.5" />}
           >
-            <div className="flex items-center justify-between gap-1">
-              <div className="flex items-center gap-1">
-                {BORDER_COLORS.slice(0, 4).map((col) => (
+            {onApplyBorderAction && onApplyBorderRulesCombo ? (
+              <PrintBordersPanel
+                defaultColor={cfg.borderColor || '#000000'}
+                defaultWeight={cfg.borderWidthPx ?? 1}
+                defaultStyle={ts.borderStyle || 'solid'}
+                showGridlines={Boolean(ts.borderRules?.showGridlines)}
+                targetLabel={
+                  cellRange && (cellRange.endRow > cellRange.startRow || cellRange.endCol > cellRange.startCol)
+                    ? `ក្រឡាជ្រើស ${cellRange.endRow - cellRange.startRow + 1}×${cellRange.endCol - cellRange.startCol + 1}`
+                    : selection?.kind === 'cell'
+                    ? selection.label
+                    : 'តារាងទាំងមូល'
+                }
+                onApplyBorderAction={onApplyBorderAction}
+                onApplyBorderRulesCombo={onApplyBorderRulesCombo}
+                onToggleGridlines={onToggleGridlines}
+              />
+            ) : (
+              <div className="grid grid-cols-5 gap-1">
+                {BORDER_PRESETS.map((bp) => (
                   <button
-                    key={col}
+                    key={bp.id}
                     type="button"
-                    onClick={() => onPatchCfg({ borderColor: col })}
-                    className={`h-4 w-4 rounded-full border ${
-                      cfg.borderColor === col ? 'border-blue-600 scale-110 ring-1 ring-blue-300' : 'border-slate-300'
+                    title={bp.label}
+                    onClick={() => onPatchTableSheet({ borderPreset: bp.id })}
+                    className={`rounded-lg border py-1 text-center text-[11px] font-extrabold ${
+                      (ts.borderPreset || 'all') === bp.id
+                        ? 'border-indigo-500 bg-indigo-600 text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-700'
                     }`}
-                    style={{ backgroundColor: col }}
-                    aria-label={col}
-                  />
+                  >
+                    {bp.short}
+                  </button>
                 ))}
-                <input
-                  type="color"
-                  value={/^#[0-9a-f]{6}$/i.test(cfg.borderColor) ? cfg.borderColor : '#000000'}
-                  onChange={(e) => onPatchCfg({ borderColor: e.target.value })}
-                  className="h-4.5 w-4.5 rounded border-0 bg-transparent p-0 cursor-pointer"
-                  title="ពណ៌ស៊ុមផ្ទាល់ខ្លួន"
-                />
               </div>
-            </div>
-
-            <div className="grid grid-cols-5 gap-1">
-              {BORDER_PRESETS.map((bp) => (
-                <button
-                  key={bp.id}
-                  type="button"
-                  title={bp.label}
-                  onClick={() => onPatchTableSheet({ borderPreset: bp.id })}
-                  className={`rounded-lg border py-1 text-center text-[11px] font-extrabold ${
-                    (ts.borderPreset || 'all') === bp.id
-                      ? 'border-indigo-500 bg-indigo-600 text-white'
-                      : 'border-slate-200 bg-slate-50 text-slate-700'
-                  }`}
-                >
-                  {bp.short}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-4 gap-1">
-              {BORDER_STYLES.map((bs) => (
-                <button
-                  key={bs.id}
-                  type="button"
-                  onClick={() => onPatchTableSheet({ borderStyle: bs.id })}
-                  className={`rounded-lg border py-1 text-[10px] font-extrabold ${
-                    (ts.borderStyle || 'solid') === bs.id
-                      ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-                      : 'border-slate-200 bg-white text-slate-600'
-                  }`}
-                >
-                  {bs.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-5 gap-1">
-              {[0.5, 1, 1.5, 2, 3].map((w) => (
-                <button
-                  key={w}
-                  type="button"
-                  onClick={() => onPatchCfg({ borderWidthPx: w })}
-                  className={`rounded-lg border py-1 text-[10px] font-extrabold ${
-                    cfg.borderWidthPx === w
-                      ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-                      : 'border-slate-200 bg-white text-slate-600'
-                  }`}
-                >
-                  {w}px
-                </button>
-              ))}
-            </div>
+            )}
           </CompactAccordion>
 
           {/* 4. Alignment & Text Wrapping */}

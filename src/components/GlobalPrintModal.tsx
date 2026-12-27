@@ -56,6 +56,7 @@ import {
   loadSavedPrintConfig,
   PAPER_SIZE_DEFS,
   PaperSizeKey,
+  PrintBorderSideRule,
   PrintCustomVar,
   PrintElementStyle,
   PrintFitMode,
@@ -65,6 +66,7 @@ import {
   PrintRegionId,
   PrintSelection,
   PrintStyleSnapshot,
+  PrintTableBorderRules,
   PrintTableSheetConfig,
   PrintTemplate,
   PrintTextboxObject,
@@ -90,6 +92,7 @@ import { KhmerFontPicker, SelectionInspectorPanel } from './PrintEditorControls'
 import { PrintDataPanel } from './PrintDataPanel';
 import { PrintTableToolsPanel } from './PrintTableToolsPanel';
 import { CompactAccordion, CompactSelectMenu } from './PrintCompactUi';
+import type { WordBorderAction } from './PrintBordersPopover';
 import {
   PrintTableContextMenu,
   TableContextMenuState,
@@ -2523,6 +2526,185 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     }
   };
 
+  const handleApplyBorderAction = useCallback(
+    (action: WordBorderAction, rule: PrintBorderSideRule) => {
+      // 1) If a multi-cell range is selected, apply Word-style borders to those exact cells!
+      if (cellRange && (cellRange.endRow > cellRange.startRow || cellRange.endCol > cellRange.startCol)) {
+        updateCfg((prev) => {
+          const nextCells = { ...(prev.cellStyles || {}) };
+          for (let r = cellRange.startRow; r <= cellRange.endRow; r++) {
+            for (let c = cellRange.startCol; c <= cellRange.endCol; c++) {
+              const key = `t${cellRange.tableIdx}_r${r}_c${c}`;
+              const cur = { ...(nextCells[key] || {}) };
+              const isTop = r === cellRange.startRow;
+              const isBottom = r === cellRange.endRow;
+              const isLeft = c === cellRange.startCol;
+              const isRight = c === cellRange.endCol;
+              const noRule: PrintBorderSideRule = { widthPx: 0, style: 'solid', color: '#000000' };
+
+              if (action === 'none') {
+                cur.borderTop = noRule;
+                cur.borderBottom = noRule;
+                cur.borderLeft = noRule;
+                cur.borderRight = noRule;
+              } else if (action === 'all') {
+                cur.borderTop = rule;
+                cur.borderBottom = rule;
+                cur.borderLeft = rule;
+                cur.borderRight = rule;
+              } else if (action === 'outside') {
+                if (isTop) cur.borderTop = rule;
+                if (isBottom) cur.borderBottom = rule;
+                if (isLeft) cur.borderLeft = rule;
+                if (isRight) cur.borderRight = rule;
+              } else if (action === 'inside') {
+                if (!isTop) cur.borderTop = rule;
+                if (!isBottom) cur.borderBottom = rule;
+                if (!isLeft) cur.borderLeft = rule;
+                if (!isRight) cur.borderRight = rule;
+              } else if (action === 'inside_h') {
+                if (!isTop) cur.borderTop = rule;
+                if (!isBottom) cur.borderBottom = rule;
+              } else if (action === 'inside_v') {
+                if (!isLeft) cur.borderLeft = rule;
+                if (!isRight) cur.borderRight = rule;
+              } else if (action === 'top' || action === 'header_bottom') {
+                if (action === 'top' && isTop) cur.borderTop = rule;
+                if (action === 'header_bottom' && isBottom) cur.borderBottom = rule;
+              } else if (action === 'bottom' && isBottom) {
+                cur.borderBottom = rule;
+              } else if (action === 'left' && isLeft) {
+                cur.borderLeft = rule;
+              } else if (action === 'right' && isRight) {
+                cur.borderRight = rule;
+              }
+              nextCells[key] = cur;
+            }
+          }
+          return { ...prev, cellStyles: nextCells };
+        });
+        showNotice(`បានកែស៊ុមក្រឡា (${action})`);
+        return;
+      }
+
+      // 2) If a single cell is selected, apply border rule to that cell!
+      if (selection?.kind === 'cell') {
+        const key = selection.cellKey;
+        updateCfg((prev) => {
+          const nextCells = { ...(prev.cellStyles || {}) };
+          const cur = { ...(nextCells[key] || {}) };
+          const noRule: PrintBorderSideRule = { widthPx: 0, style: 'solid', color: '#000000' };
+          if (action === 'none') {
+            cur.borderTop = noRule;
+            cur.borderBottom = noRule;
+            cur.borderLeft = noRule;
+            cur.borderRight = noRule;
+          } else if (action === 'all' || action === 'outside') {
+            cur.borderTop = rule;
+            cur.borderBottom = rule;
+            cur.borderLeft = rule;
+            cur.borderRight = rule;
+          } else if (action === 'top') cur.borderTop = rule;
+          else if (action === 'bottom' || action === 'header_bottom') cur.borderBottom = rule;
+          else if (action === 'left') cur.borderLeft = rule;
+          else if (action === 'right') cur.borderRight = rule;
+          nextCells[key] = cur;
+          return { ...prev, cellStyles: nextCells };
+        });
+        showNotice(`បានកែស៊ុមក្រឡា (${action})`);
+        return;
+      }
+
+      // 3) Whole table Word-style borderRules!
+      updateCfg((prev) => {
+        const prevRules = { ...(prev.tableSheet?.borderRules || {}) };
+        const noRule: PrintBorderSideRule = { widthPx: 0, style: 'solid', color: '#000000' };
+        if (action === 'none') {
+          prevRules.outerTop = noRule;
+          prevRules.outerBottom = noRule;
+          prevRules.outerLeft = noRule;
+          prevRules.outerRight = noRule;
+          prevRules.insideHorizontal = noRule;
+          prevRules.insideVertical = noRule;
+          prevRules.headerBottom = noRule;
+        } else if (action === 'all') {
+          prevRules.outerTop = rule;
+          prevRules.outerBottom = rule;
+          prevRules.outerLeft = rule;
+          prevRules.outerRight = rule;
+          prevRules.insideHorizontal = rule;
+          prevRules.insideVertical = rule;
+        } else if (action === 'outside') {
+          prevRules.outerTop = rule;
+          prevRules.outerBottom = rule;
+          prevRules.outerLeft = rule;
+          prevRules.outerRight = rule;
+        } else if (action === 'inside') {
+          prevRules.insideHorizontal = rule;
+          prevRules.insideVertical = rule;
+        } else if (action === 'inside_h') {
+          prevRules.insideHorizontal = rule;
+        } else if (action === 'inside_v') {
+          prevRules.insideVertical = rule;
+        } else if (action === 'top') {
+          prevRules.outerTop = rule;
+        } else if (action === 'bottom') {
+          prevRules.outerBottom = rule;
+        } else if (action === 'left') {
+          prevRules.outerLeft = rule;
+        } else if (action === 'right') {
+          prevRules.outerRight = rule;
+        } else if (action === 'header_bottom') {
+          prevRules.headerBottom = rule;
+        }
+        return {
+          ...prev,
+          tableSheet: {
+            ...(prev.tableSheet || {}),
+            borderPreset: 'all',
+            borderRules: prevRules,
+          },
+        };
+      });
+      showNotice(`បានកែស៊ុមតារាង (${action})`);
+    },
+    [cellRange, selection, updateCfg, showNotice]
+  );
+
+  const handleApplyBorderRulesCombo = useCallback(
+    (rules: Partial<PrintTableBorderRules>) => {
+      updateCfg((prev) => ({
+        ...prev,
+        tableSheet: {
+          ...(prev.tableSheet || {}),
+          borderPreset: 'all',
+          borderRules: {
+            ...(prev.tableSheet?.borderRules || {}),
+            ...rules,
+          },
+        },
+      }));
+      showNotice('បានអនុវត្ត Border Combo រួចរាល់');
+    },
+    [updateCfg, showNotice]
+  );
+
+  const handleToggleGridlines = useCallback(
+    (next: boolean) => {
+      updateCfg((prev) => ({
+        ...prev,
+        tableSheet: {
+          ...(prev.tableSheet || {}),
+          borderRules: {
+            ...(prev.tableSheet?.borderRules || {}),
+            showGridlines: next,
+          },
+        },
+      }));
+    },
+    [updateCfg]
+  );
+
   if (!open) return null;
 
   const cssVars = buildPrintCssVars(cfg);
@@ -2540,13 +2722,184 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     { id: 'page', label: 'ទំព័រ', icon: <FileText className="h-3.5 w-3.5" /> },
     { id: 'font', label: 'អក្សរ', icon: <Type className="h-3.5 w-3.5" /> },
     { id: 'table', label: 'តារាង', icon: <Table2 className="h-3.5 w-3.5" /> },
-    { id: 'header', label: 'ក្បាល', icon: <Calendar className="h-3.5 w-3.5" /> },
   ];
+
+  // Merged Header, Titles, Khmer Dates & Signatures controls (rendered inside Tab `ទិន្នន័យ`)
+  const mergedHeaderControls = (
+    <div className="space-y-1.5">
+      <CompactAccordion title="ចំណងជើងឯកសារ">
+        <input
+          type="text"
+          value={cfg.customTitle}
+          onChange={(e) => patchCfg({ customTitle: e.target.value })}
+          placeholder="ឧ. លទ្ធផលប្រឡងតេស្តដើមឆ្នាំ"
+          className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-2 py-1 text-[11px] font-extrabold text-indigo-950"
+        />
+        <input
+          type="text"
+          value={cfg.customSubtitle}
+          onChange={(e) => patchCfg({ customSubtitle: e.target.value })}
+          placeholder="ចំណងជើងរង (ថ្នាក់/ឆ្នាំសិក្សា)"
+          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
+        />
+      </CompactAccordion>
+
+      <CompactAccordion
+        title="កាលបរិច្ឆេទខ្មែរ"
+        summary={cfg.placeName || cfg.dateIso}
+      >
+        <div className="grid grid-cols-2 gap-1">
+          <AppDatePicker
+            value={cfg.dateIso}
+            onChange={(iso) => handleSyncKhmerDates(iso, cfg.placeName)}
+            className="w-full rounded-lg border border-amber-300 bg-white px-1.5 py-1 text-[10.5px] font-bold"
+          />
+          <input
+            type="text"
+            value={cfg.placeName}
+            onChange={(e) => handleSyncKhmerDates(cfg.dateIso, e.target.value)}
+            placeholder="ទីកន្លែង"
+            className="w-full rounded-lg border border-amber-300 bg-white px-2 py-1 text-[10.5px] font-bold"
+          />
+        </div>
+      </CompactAccordion>
+
+      <CompactAccordion
+        title="ក្បាលឆ្វេង (Dept/School)"
+        summary={cfg.schoolLine3 || undefined}
+      >
+        <input
+          type="text"
+          value={cfg.deptLine1}
+          onChange={(e) => patchCfg({ deptLine1: e.target.value })}
+          placeholder="មន្ទីរអប់រំ យុវជន និងកីឡា"
+          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold"
+        />
+        <input
+          type="text"
+          value={cfg.deptLine2}
+          onChange={(e) => patchCfg({ deptLine2: e.target.value })}
+          placeholder="ការិយាល័យអប់រំក្រុង/ស្រុក"
+          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
+        />
+        <input
+          type="text"
+          value={cfg.schoolLine3}
+          onChange={(e) => patchCfg({ schoolLine3: e.target.value })}
+          placeholder="ឈ្មោះសាលារៀន"
+          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold"
+        />
+      </CompactAccordion>
+
+      <CompactAccordion
+        title="គ្រូបន្ទុកថ្នាក់"
+        summary={cfg.teacherNameOverride || undefined}
+      >
+        <input
+          type="text"
+          value={cfg.teacherLunarDate}
+          onChange={(e) => patchCfg({ teacherLunarDate: e.target.value })}
+          placeholder="ថ្ងៃចន្ទគតិខ្មែរ"
+          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
+        />
+        <input
+          type="text"
+          value={cfg.teacherSolarDate}
+          onChange={(e) => patchCfg({ teacherSolarDate: e.target.value })}
+          placeholder="ទីកន្លែង . ថ្ងៃទី... ខែ... ឆ្នាំ..."
+          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
+        />
+        <div className="grid grid-cols-2 gap-1">
+          <input
+            type="text"
+            value={cfg.teacherNameOverride}
+            onChange={(e) => patchCfg({ teacherNameOverride: e.target.value })}
+            placeholder="ឈ្មោះគ្រូ"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold"
+          />
+          <input
+            type="text"
+            value={cfg.teacherPhoneOverride}
+            onChange={(e) => patchCfg({ teacherPhoneOverride: e.target.value })}
+            placeholder="លេខទូរស័ព្ទ"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
+          />
+        </div>
+        <label className="flex items-center gap-1.5 text-[10.5px] font-bold text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={cfg.showTeacherPhone}
+            onChange={(e) => patchCfg({ showTeacherPhone: e.target.checked })}
+            className="h-3.5 w-3.5 accent-indigo-600"
+          />
+          បង្ហាញលេខទូរស័ព្ទគ្រូ
+        </label>
+      </CompactAccordion>
+
+      <CompactAccordion
+        title="នាយក"
+        summary={cfg.principalRoleLabel || 'នាយក'}
+        rightSlot={
+          <label className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={cfg.showPrincipalDate}
+              onChange={(e) => patchCfg({ showPrincipalDate: e.target.checked })}
+              className="h-3 w-3 accent-indigo-600"
+            />
+            ថ្ងៃ
+          </label>
+        }
+      >
+        {cfg.showPrincipalDate && (
+          <>
+            <input
+              type="text"
+              value={cfg.principalLunarDate}
+              onChange={(e) => patchCfg({ principalLunarDate: e.target.value })}
+              placeholder="ថ្ងៃចន្ទគតិនាយក"
+              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
+            />
+            <input
+              type="text"
+              value={cfg.principalSolarDate}
+              onChange={(e) => patchCfg({ principalSolarDate: e.target.value })}
+              placeholder="ថ្ងៃសុរិយគតិនាយក"
+              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
+            />
+          </>
+        )}
+        <div className="grid grid-cols-2 gap-1">
+          <input
+            type="text"
+            value={cfg.principalApprovalLine}
+            onChange={(e) => patchCfg({ principalApprovalLine: e.target.value })}
+            placeholder="បានឃើញ និងឯកភាព"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
+          />
+          <input
+            type="text"
+            value={cfg.principalRoleLabel}
+            onChange={(e) => patchCfg({ principalRoleLabel: e.target.value })}
+            placeholder="នាយក"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-bold"
+          />
+        </div>
+        <input
+          type="text"
+          value={cfg.principalNameOverride}
+          onChange={(e) => patchCfg({ principalNameOverride: e.target.value })}
+          placeholder="ឈ្មោះនាយក (បើចង់បង្ហាញ)"
+          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
+        />
+      </CompactAccordion>
+    </div>
+  );
 
   const controlsContent = (
     <div className="space-y-2 text-[11px]">
-      {/* Desktop Category Tabs (compact 1-row bar) */}
-      <div className="hidden lg:grid grid-cols-6 gap-0.5 rounded-xl bg-slate-100 p-0.5">
+      {/* Desktop Category Tabs (5 compact tabs — ក្បាល merged into ទិន្នន័យ!) */}
+      <div className="hidden lg:grid grid-cols-5 gap-0.5 rounded-xl bg-slate-100 p-0.5">
         {TABS.map((tab) => (
           <button
             key={tab.id}
@@ -2594,6 +2947,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onDeleteTextbox={handleDeleteTextbox}
           onReorderTextbox={handleReorderTextbox}
           onChangeCustomVars={handleChangeCustomVars}
+          headerControls={mergedHeaderControls}
         />
       )}
 
@@ -3065,180 +3419,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onToggleGroupCollapse={handleToggleGroupCollapse}
           onDeleteGroup={handleDeleteGroup}
           onClearTableSheet={handleClearTableSheet}
+          onApplyBorderAction={handleApplyBorderAction}
+          onApplyBorderRulesCombo={handleApplyBorderRulesCombo}
+          onToggleGridlines={handleToggleGridlines}
         />
-      )}
-
-      {/* TAB 4: HEADER, TITLES & KHMER DATES (Compact Accordions) */}
-      {activeTab === 'header' && (
-        <div className="space-y-2">
-          <CompactAccordion title="ចំណងជើងឯកសារ" defaultOpen>
-            <input
-              type="text"
-              value={cfg.customTitle}
-              onChange={(e) => patchCfg({ customTitle: e.target.value })}
-              placeholder="ឧ. លទ្ធផលប្រឡងតេស្តដើមឆ្នាំ"
-              className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-2 py-1 text-[11px] font-extrabold text-indigo-950"
-            />
-            <input
-              type="text"
-              value={cfg.customSubtitle}
-              onChange={(e) => patchCfg({ customSubtitle: e.target.value })}
-              placeholder="ចំណងជើងរង (ថ្នាក់/ឆ្នាំសិក្សា)"
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
-            />
-          </CompactAccordion>
-
-          <CompactAccordion
-            title="កាលបរិច្ឆេទខ្មែរ"
-            summary={cfg.placeName || cfg.dateIso}
-            defaultOpen
-          >
-            <div className="grid grid-cols-2 gap-1">
-              <AppDatePicker
-                value={cfg.dateIso}
-                onChange={(iso) => handleSyncKhmerDates(iso, cfg.placeName)}
-                className="w-full rounded-lg border border-amber-300 bg-white px-1.5 py-1 text-[10.5px] font-bold"
-              />
-              <input
-                type="text"
-                value={cfg.placeName}
-                onChange={(e) => handleSyncKhmerDates(cfg.dateIso, e.target.value)}
-                placeholder="ទីកន្លែង"
-                className="w-full rounded-lg border border-amber-300 bg-white px-2 py-1 text-[10.5px] font-bold"
-              />
-            </div>
-          </CompactAccordion>
-
-          <CompactAccordion
-            title="ក្បាលឆ្វេង (Dept/School)"
-            summary={cfg.schoolLine3 || undefined}
-          >
-            <input
-              type="text"
-              value={cfg.deptLine1}
-              onChange={(e) => patchCfg({ deptLine1: e.target.value })}
-              placeholder="មន្ទីរអប់រំ យុវជន និងកីឡា"
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold"
-            />
-            <input
-              type="text"
-              value={cfg.deptLine2}
-              onChange={(e) => patchCfg({ deptLine2: e.target.value })}
-              placeholder="ការិយាល័យអប់រំក្រុង/ស្រុក"
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
-            />
-            <input
-              type="text"
-              value={cfg.schoolLine3}
-              onChange={(e) => patchCfg({ schoolLine3: e.target.value })}
-              placeholder="ឈ្មោះសាលារៀន"
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold"
-            />
-          </CompactAccordion>
-
-          <CompactAccordion
-            title="គ្រូបន្ទុកថ្នាក់"
-            summary={cfg.teacherNameOverride || undefined}
-          >
-            <input
-              type="text"
-              value={cfg.teacherLunarDate}
-              onChange={(e) => patchCfg({ teacherLunarDate: e.target.value })}
-              placeholder="ថ្ងៃចន្ទគតិខ្មែរ"
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
-            />
-            <input
-              type="text"
-              value={cfg.teacherSolarDate}
-              onChange={(e) => patchCfg({ teacherSolarDate: e.target.value })}
-              placeholder="ទីកន្លែង . ថ្ងៃទី... ខែ... ឆ្នាំ..."
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
-            />
-            <div className="grid grid-cols-2 gap-1">
-              <input
-                type="text"
-                value={cfg.teacherNameOverride}
-                onChange={(e) => patchCfg({ teacherNameOverride: e.target.value })}
-                placeholder="ឈ្មោះគ្រូ"
-                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold"
-              />
-              <input
-                type="text"
-                value={cfg.teacherPhoneOverride}
-                onChange={(e) => patchCfg({ teacherPhoneOverride: e.target.value })}
-                placeholder="លេខទូរស័ព្ទ"
-                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
-              />
-            </div>
-            <label className="flex items-center gap-1.5 text-[10.5px] font-bold text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={cfg.showTeacherPhone}
-                onChange={(e) => patchCfg({ showTeacherPhone: e.target.checked })}
-                className="h-3.5 w-3.5 accent-indigo-600"
-              />
-              បង្ហាញលេខទូរស័ព្ទគ្រូ
-            </label>
-          </CompactAccordion>
-
-          <CompactAccordion
-            title="នាយក"
-            summary={cfg.principalRoleLabel || 'នាយក'}
-            rightSlot={
-              <label className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={cfg.showPrincipalDate}
-                  onChange={(e) => patchCfg({ showPrincipalDate: e.target.checked })}
-                  className="h-3 w-3 accent-indigo-600"
-                />
-                ថ្ងៃ
-              </label>
-            }
-          >
-            {cfg.showPrincipalDate && (
-              <>
-                <input
-                  type="text"
-                  value={cfg.principalLunarDate}
-                  onChange={(e) => patchCfg({ principalLunarDate: e.target.value })}
-                  placeholder="ថ្ងៃចន្ទគតិនាយក"
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
-                />
-                <input
-                  type="text"
-                  value={cfg.principalSolarDate}
-                  onChange={(e) => patchCfg({ principalSolarDate: e.target.value })}
-                  placeholder="ថ្ងៃសុរិយគតិនាយក"
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
-                />
-              </>
-            )}
-            <div className="grid grid-cols-2 gap-1">
-              <input
-                type="text"
-                value={cfg.principalApprovalLine}
-                onChange={(e) => patchCfg({ principalApprovalLine: e.target.value })}
-                placeholder="បានឃើញ និងឯកភាព"
-                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
-              />
-              <input
-                type="text"
-                value={cfg.principalRoleLabel}
-                onChange={(e) => patchCfg({ principalRoleLabel: e.target.value })}
-                placeholder="នាយក"
-                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-bold"
-              />
-            </div>
-            <input
-              type="text"
-              value={cfg.principalNameOverride}
-              onChange={(e) => patchCfg({ principalNameOverride: e.target.value })}
-              placeholder="ឈ្មោះនាយក (បើចង់បង្ហាញ)"
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
-            />
-          </CompactAccordion>
-        </div>
       )}
     </div>
   );
@@ -3715,8 +3899,20 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 }
                 copyStyleActive={Boolean(copiedStyle)}
                 liveFields={liveFields}
+                selectedTextboxIds={selectedTextboxIds}
                 onInjectTokenIntoSelected={(tokenKey) => handleInjectToken(tokenKey, 'selected_box')}
                 onUpdateTextbox={handleUpdateTextbox}
+                onSelectTextbox={(id) => {
+                  setSelection({ kind: 'textbox', id });
+                  setSelectedTextboxIds([id]);
+                }}
+                onReorderTextbox={handleReorderTextbox}
+                onToggleLockTextbox={handleToggleLockTextbox}
+                onToggleHideTextbox={handleToggleHideTextbox}
+                onAlignSelectedTextboxes={handleAlignSelectedTextboxes}
+                onApplyBorderAction={handleApplyBorderAction}
+                onApplyBorderRulesCombo={handleApplyBorderRulesCombo}
+                onToggleGridlines={handleToggleGridlines}
                 onApplyRichOrTextboxStyle={handleApplyRichOrTextboxStyle}
                 onUpdateElementStyle={handleUpdateElementStyle}
                 onToggleCopyStyle={handleToggleCopyStyle}
@@ -4118,9 +4314,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
           )}
 
-          {/* Mobile Compact Pinned Bottom Dock (48px, hidden for read-only viewers!) */}
+          {/* Mobile Compact Pinned Bottom Dock (6 spacious items: Text + 5 tabs!) */}
           {canEdit && (
-            <div className="lg:hidden shrink-0 border-t border-slate-200 bg-white px-1 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] grid grid-cols-7 gap-0.5 no-print">
+            <div className="lg:hidden shrink-0 border-t border-slate-200 bg-white px-1 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] grid grid-cols-6 gap-0.5 no-print">
             <button
               type="button"
               onClick={handleAddTextbox}

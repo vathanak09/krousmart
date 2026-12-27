@@ -153,6 +153,24 @@ export interface PrintTableGroup {
   collapsed: boolean;
 }
 
+export interface PrintBorderSideRule {
+  widthPx: number;
+  style: PrintBorderStyle;
+  color: string;
+}
+
+export interface PrintTableBorderRules {
+  outerTop?: PrintBorderSideRule;
+  outerBottom?: PrintBorderSideRule;
+  outerLeft?: PrintBorderSideRule;
+  outerRight?: PrintBorderSideRule;
+  insideHorizontal?: PrintBorderSideRule;
+  insideVertical?: PrintBorderSideRule;
+  headerBottom?: PrintBorderSideRule;
+  /** Editor-only faint gridlines when borders are hidden (never printed). */
+  showGridlines?: boolean;
+}
+
 export interface PrintTableSheetConfig {
   /** True when "Convert to table" (Ctrl+Alt+T) has been activated */
   converted?: boolean;
@@ -165,6 +183,8 @@ export interface PrintTableSheetConfig {
   footerBg?: string;
   borderPreset?: PrintBorderPreset;
   borderStyle?: PrintBorderStyle;
+  /** Word-style per-side/inner/header border rules with independent thickness, style & color. */
+  borderRules?: PrintTableBorderRules;
   verticalAlign?: PrintVerticalAlign;
   textWrap?: PrintTextWrapMode;
   numberFormat?: PrintNumberFormat;
@@ -194,6 +214,10 @@ export interface PrintElementStyle {
   borderColor?: string;
   borderWidthPx?: number;
   borderStyle?: PrintBorderStyle;
+  borderTop?: PrintBorderSideRule;
+  borderBottom?: PrintBorderSideRule;
+  borderLeft?: PrintBorderSideRule;
+  borderRight?: PrintBorderSideRule;
   borderRadiusPx?: number;
   bold?: boolean;
   italic?: boolean;
@@ -1375,6 +1399,12 @@ function cssRulesFromElementStyle(
   if (typeof st.borderRadiusPx === 'number' && st.borderRadiusPx >= 0) {
     rules.push(`border-radius: ${st.borderRadiusPx}px !important;`);
   }
+  const formatSide = (r: PrintBorderSideRule) =>
+    r.widthPx <= 0 ? 'none' : `${r.widthPx}px ${r.style} ${bw ? '#000000' : r.color || '#000000'}`;
+  if (st.borderTop) rules.push(`border-top: ${formatSide(st.borderTop)} !important;`);
+  if (st.borderBottom) rules.push(`border-bottom: ${formatSide(st.borderBottom)} !important;`);
+  if (st.borderLeft) rules.push(`border-left: ${formatSide(st.borderLeft)} !important;`);
+  if (st.borderRight) rules.push(`border-right: ${formatSide(st.borderRight)} !important;`);
   if (typeof st.bold === 'boolean') rules.push(`font-weight: ${st.bold ? 700 : 400} !important;`);
   if (typeof st.italic === 'boolean') rules.push(`font-style: ${st.italic ? 'italic' : 'normal'} !important;`);
   if (typeof st.underline === 'boolean') {
@@ -1522,6 +1552,60 @@ export function buildDynamicTableOverrideCss(cfg: GlobalPrintConfig): string {
       }
     } else if (ts.borderStyle && ts.borderStyle !== 'solid') {
       chunks.push(`.ks-a4-paper table th, .ks-a4-paper table td { border-style: ${borderSt} !important; }`);
+    }
+
+    // Word-style per-side/inner/header border rules (different thickness, style & color per edge!)
+    const br = ts.borderRules;
+    if (br) {
+      const fmtRule = (r: PrintBorderSideRule) =>
+        r.widthPx <= 0 ? 'none' : `${r.widthPx}px ${r.style} ${bw ? '#000000' : r.color || '#000000'}`;
+      if (br.insideHorizontal) {
+        const d = fmtRule(br.insideHorizontal);
+        chunks.push(
+          `.ks-a4-paper table tr > * { border-top: ${d} !important; border-bottom: ${d} !important; }`
+        );
+      }
+      if (br.insideVertical) {
+        const d = fmtRule(br.insideVertical);
+        chunks.push(
+          `.ks-a4-paper table tr > * { border-left: ${d} !important; border-right: ${d} !important; }`
+        );
+      }
+      if (br.headerBottom) {
+        const d = fmtRule(br.headerBottom);
+        chunks.push(
+          `.ks-a4-paper table thead tr:last-child > * { border-bottom: ${d} !important; }`
+        );
+      }
+      if (br.outerTop) {
+        const d = fmtRule(br.outerTop);
+        chunks.push(
+          `.ks-a4-paper table { border-top: ${d} !important; } .ks-a4-paper table thead tr:first-child > *, .ks-a4-paper table tbody:first-child tr:first-child > * { border-top: ${d} !important; }`
+        );
+      }
+      if (br.outerBottom) {
+        const d = fmtRule(br.outerBottom);
+        chunks.push(
+          `.ks-a4-paper table { border-bottom: ${d} !important; } .ks-a4-paper table tbody:last-child tr:last-child > *, .ks-a4-paper table tfoot tr:last-child > * { border-bottom: ${d} !important; }`
+        );
+      }
+      if (br.outerLeft) {
+        const d = fmtRule(br.outerLeft);
+        chunks.push(
+          `.ks-a4-paper table { border-left: ${d} !important; } .ks-a4-paper table tr > *:first-child { border-left: ${d} !important; }`
+        );
+      }
+      if (br.outerRight) {
+        const d = fmtRule(br.outerRight);
+        chunks.push(
+          `.ks-a4-paper table { border-right: ${d} !important; } .ks-a4-paper table tr > *:last-child { border-right: ${d} !important; }`
+        );
+      }
+      if (br.showGridlines) {
+        chunks.push(
+          `@media screen { .ks-a4-paper table th, .ks-a4-paper table td { outline: 0.75px dashed rgba(148, 163, 184, 0.7) !important; outline-offset: -0.75px !important; } }`
+        );
+      }
     }
 
     if (ts.verticalAlign) {

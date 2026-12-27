@@ -39,6 +39,8 @@ import {
   computeAutoFitPrintPatch,
   createDefaultPrintConfig,
   createDefaultTextbox,
+  extractElementStyleSnapshot,
+  extractTextboxStyleSnapshot,
   getPaperDimensionsMm,
   GlobalPrintConfig,
   loadCustomPrintPresets,
@@ -53,16 +55,23 @@ import {
   PrintPreset,
   PrintRegionId,
   PrintSelection,
+  PrintStyleSnapshot,
   PrintTableSheetConfig,
   PrintTextboxObject,
   resolveLiveTokens,
   saveCustomPrintPresets,
   savePrintConfig,
+  snapshotToElementStylePatch,
   splitTextboxObjects,
   TABLE_THEME_PRESETS,
 } from '../utils/printConfig';
 import { AppDatePicker } from './ui/SystemControls';
 import { PrintCanvasOverlay, RichSelectionHandle } from './PrintCanvasOverlay';
+import { PrintCanvaToolbar } from './PrintCanvaToolbar';
+import {
+  RichTextStylePatch,
+  stripInlineStylePropsFromHtml,
+} from '../utils/printRichText';
 import { KhmerFontPicker, SelectionInspectorPanel } from './PrintEditorControls';
 import { PrintDataPanel } from './PrintDataPanel';
 import { PrintTableToolsPanel } from './PrintTableToolsPanel';
@@ -222,6 +231,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [selectedTextboxIds, setSelectedTextboxIds] = useState<string[]>([]);
   const [enterEditSignal, setEnterEditSignal] = useState(0);
   const [activeEditingTbId, setActiveEditingTbId] = useState<string | null>(null);
+  const [copiedStyle, setCopiedStyle] = useState<PrintStyleSnapshot | null>(null);
   const loadedScopeRef = useRef<string | null>(null);
   const skipNextSaveRef = useRef<boolean>(true);
   const scopeKey = `${open ? '1' : '0'}::${scope || '__default__'}`;
@@ -1217,6 +1227,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       } else if (isObjMode && e.key === 'Enter') {
         e.preventDefault();
         setEnterEditSignal((s) => s + 1);
+      } else if (copiedStyle && e.key === 'Escape') {
+        e.preventDefault();
+        setCopiedStyle(null);
       } else if (isObjMode && e.key === 'Escape') {
         e.preventDefault();
         setSelection(null);
@@ -1309,6 +1322,92 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     },
     [updateCfg]
   );
+
+  const handleApplyRichOrTextboxStyle = useCallback(
+    (tb: PrintTextboxObject, patch: RichTextStylePatch) => {
+      // 1. If text is highlighted inside the inline canvas editor, apply strictly to that range
+      if (richSelectionMeta?.tbId === tb.id && richSelectionRef.current?.applyStyle(patch)) {
+        return;
+      }
+      // 2. Otherwise apply to the whole TextBox while keeping all other mixed formats & spacer gaps intact
+      const stripProps: Array<
+        'color' | 'font-family' | 'font-size' | 'font-weight' | 'font-style' | 'text-decoration' | 'background-color'
+      > = [];
+      const wholePatch: Partial<PrintTextboxObject> = {};
+      if (patch.fontFamily) {
+        wholePatch.fontFamily = patch.fontFamily;
+        stripProps.push('font-family');
+      }
+      if (typeof patch.fontSizePt === 'number') {
+        wholePatch.fontSizePt = patch.fontSizePt;
+        stripProps.push('font-size');
+      }
+      if (patch.color) {
+        wholePatch.color = patch.color;
+        stripProps.push('color');
+      }
+      if (typeof patch.bold === 'boolean') {
+        wholePatch.bold = patch.bold;
+        stripProps.push('font-weight');
+      }
+      if (typeof patch.italic === 'boolean') {
+        wholePatch.italic = patch.italic;
+        stripProps.push('font-style');
+      }
+      if (typeof patch.underline === 'boolean') {
+        wholePatch.underline = patch.underline;
+        stripProps.push('text-decoration');
+      }
+      if (typeof patch.strikethrough === 'boolean') {
+        wholePatch.strikethrough = patch.strikethrough;
+        stripProps.push('text-decoration');
+      }
+      if (tb.richHtml && stripProps.length > 0) {
+        wholePatch.richHtml = stripInlineStylePropsFromHtml(tb.richHtml, stripProps);
+      }
+      handleUpdateTextbox(tb.id, wholePatch, true);
+    },
+    [richSelectionMeta?.tbId, handleUpdateTextbox]
+  );
+
+  const handleToggleCopyStyle = useCallback(() => {
+    if (copiedStyle) {
+      setCopiedStyle(null);
+      return;
+    }
+    if (!selection) return;
+    if (selection.kind === 'textbox') {
+      const tb = cfg.textboxes.find((x) => x.id === selection.id);
+      if (tb) {
+        setCopiedStyle(extractTextboxStyleSnapshot(tb));
+        showNotice('បានចម្លងម៉ូដ — ចុចលើ TextBox ឬក្រឡាផ្សេងដើម្បី Paste (Esc = បោះបង់)');
+      }
+      return;
+    }
+    const id =
+      selection.kind === 'col'
+        ? selection.colId
+        : selection.kind === 'row'
+        ? selection.rowId
+        : selection.kind === 'cell'
+        ? selection.cellKey
+        : selection.kind === 'table'
+        ? String(selection.tableIdx)
+        : selection.id;
+    const map =
+      selection.kind === 'col'
+        ? cfg.colStyles
+        : selection.kind === 'row'
+        ? cfg.rowStyles
+        : selection.kind === 'cell'
+        ? cfg.cellStyles
+        : selection.kind === 'table'
+        ? cfg.tableStyles
+        : cfg.regionStyles;
+    const st = map?.[id] || {};
+    setCopiedStyle(extractElementStyleSnapshot(st));
+    showNotice('បានចម្លងម៉ូដ — ចុចលើ TextBox ឬក្រឡាផ្សេងដើម្បី Paste (Esc = បោះបង់)');
+  }, [copiedStyle, selection, cfg, showNotice]);
 
   const handleDuplicateTextbox = useCallback(
     (id: string) => {
@@ -1772,6 +1871,19 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       const colId = explicitColId || `t${tIdx}_c${cIdx}`;
       const rowId = explicitRowId || `t${tIdx}_r${rIdx}`;
 
+      // Paint Roller Paste Style onto clicked cell/col/row!
+      if (copiedStyle) {
+        const patch = snapshotToElementStylePatch(copiedStyle);
+        if (cell.tagName === 'TH') {
+          handleUpdateElementStyle('col', colId, patch);
+        } else {
+          handleUpdateElementStyle('cell', `t${tIdx}_r${rIdx}_c${cIdx}`, patch);
+        }
+        setCopiedStyle(null);
+        showNotice('បាន Paste ម៉ូដរួចរាល់!');
+        return;
+      }
+
       let colLabel = explicitColLabel || '';
       if (!colLabel) {
         const thMatch = tbl.querySelector(`thead tr > *:nth-child(${cIdx + 1})`);
@@ -1863,6 +1975,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         | 'footer_principal'
         | 'footer_teacher';
       const regLabel = reg.getAttribute('data-ks-region-label') || regId;
+      if (copiedStyle) {
+        handleUpdateElementStyle('region', regId, snapshotToElementStylePatch(copiedStyle));
+        setCopiedStyle(null);
+        showNotice('បាន Paste ម៉ូដលើតំបន់នេះរួចរាល់!');
+        return;
+      }
       setSelection({ kind: 'region', id: regId, label: regLabel });
       setActiveTab('select');
       if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -3148,10 +3266,30 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               </div>
             </div>
 
+            {/* Canva-Style Floating White Pill Toolbar (appears whenever text or any object is selected!) */}
+            {selection && !exportingPng && (
+              <PrintCanvaToolbar
+                cfg={cfg}
+                selection={selection}
+                richSelectionText={
+                  selection.kind === 'textbox' && richSelectionMeta?.tbId === selection.id
+                    ? richSelectionMeta.text
+                    : undefined
+                }
+                copyStyleActive={Boolean(copiedStyle)}
+                onUpdateTextbox={handleUpdateTextbox}
+                onApplyRichOrTextboxStyle={handleApplyRichOrTextboxStyle}
+                onUpdateElementStyle={handleUpdateElementStyle}
+                onToggleCopyStyle={handleToggleCopyStyle}
+              />
+            )}
+
             {/* Scrollable Paper Viewport */}
             <div
               ref={canvasScrollRef}
-              className="ks-print-modal-canvas flex-1 min-h-0 overflow-auto p-2.5 sm:p-5 flex items-start justify-center"
+              className={`ks-print-modal-canvas flex-1 min-h-0 overflow-auto p-2.5 sm:p-5 flex items-start justify-center ${
+                copiedStyle ? 'cursor-crosshair' : ''
+              }`}
             >
               {/* Scaled wrapper keeps exact scrollbars on screen across ALL pages; reset to block/auto during Chrome Print */}
               <div
@@ -3406,6 +3544,52 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       liveMap={liveMap}
                       showRawTokens={showRawTokens && !exportingPng}
                       onSelect={(id, opts) => {
+                        if (copiedStyle) {
+                          const targetTb = cfg.textboxes.find((x) => x.id === id);
+                          if (targetTb) {
+                            const nextPatch: Partial<PrintTextboxObject> = {
+                              ...(copiedStyle.fontFamily ? { fontFamily: copiedStyle.fontFamily } : {}),
+                              ...(typeof copiedStyle.fontSizePt === 'number' ? { fontSizePt: copiedStyle.fontSizePt } : {}),
+                              ...(copiedStyle.color ? { color: copiedStyle.color } : {}),
+                              ...(copiedStyle.highlightColor !== undefined ? { highlightColor: copiedStyle.highlightColor } : {}),
+                              ...(typeof copiedStyle.textOpacity === 'number' ? { textOpacity: copiedStyle.textOpacity } : {}),
+                              ...(copiedStyle.bgColor ? { bgColor: copiedStyle.bgColor } : {}),
+                              ...(copiedStyle.fillMode ? { fillMode: copiedStyle.fillMode } : {}),
+                              ...(copiedStyle.gradientColor2 ? { gradientColor2: copiedStyle.gradientColor2 } : {}),
+                              ...(typeof copiedStyle.gradientAngleDeg === 'number' ? { gradientAngleDeg: copiedStyle.gradientAngleDeg } : {}),
+                              ...(typeof copiedStyle.fillOpacity === 'number' ? { fillOpacity: copiedStyle.fillOpacity } : {}),
+                              ...(copiedStyle.borderColor ? { borderColor: copiedStyle.borderColor } : {}),
+                              ...(typeof copiedStyle.borderWidthPx === 'number' ? { borderWidthPx: copiedStyle.borderWidthPx } : {}),
+                              ...(copiedStyle.strokeStyle ? { strokeStyle: copiedStyle.strokeStyle } : {}),
+                              ...(typeof copiedStyle.strokeOpacity === 'number' ? { strokeOpacity: copiedStyle.strokeOpacity } : {}),
+                              ...(typeof copiedStyle.borderRadiusPx === 'number' ? { borderRadiusPx: copiedStyle.borderRadiusPx } : {}),
+                              ...(typeof copiedStyle.bold === 'boolean' ? { bold: copiedStyle.bold } : {}),
+                              ...(typeof copiedStyle.italic === 'boolean' ? { italic: copiedStyle.italic } : {}),
+                              ...(typeof copiedStyle.underline === 'boolean' ? { underline: copiedStyle.underline } : {}),
+                              ...(typeof copiedStyle.strikethrough === 'boolean' ? { strikethrough: copiedStyle.strikethrough } : {}),
+                              ...(copiedStyle.textCase ? { textCase: copiedStyle.textCase } : {}),
+                              ...(copiedStyle.listStyle ? { listStyle: copiedStyle.listStyle } : {}),
+                              ...(copiedStyle.align ? { align: copiedStyle.align } : {}),
+                              ...(copiedStyle.verticalAlign ? { verticalAlign: copiedStyle.verticalAlign } : {}),
+                              ...(typeof copiedStyle.lineHeight === 'number' ? { lineHeight: copiedStyle.lineHeight } : {}),
+                              ...(typeof copiedStyle.letterSpacingPx === 'number' ? { letterSpacingPx: copiedStyle.letterSpacingPx } : {}),
+                            };
+                            if (targetTb.richHtml) {
+                              nextPatch.richHtml = stripInlineStylePropsFromHtml(targetTb.richHtml, [
+                                'font-family',
+                                'font-size',
+                                'color',
+                                'font-weight',
+                                'font-style',
+                                'text-decoration',
+                              ]);
+                            }
+                            handleUpdateTextbox(id, nextPatch, true);
+                            setCopiedStyle(null);
+                            showNotice('បាន Paste ម៉ូដលើ TextBox រួចរាល់!');
+                            return;
+                          }
+                        }
                         setSelection({ kind: 'textbox', id });
                         if (opts?.shiftKey) {
                           setSelectedTextboxIds((prev) =>

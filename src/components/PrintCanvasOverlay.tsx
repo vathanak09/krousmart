@@ -1,17 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Bold,
   Check,
   Copy,
-  Italic,
   Lock,
   Move,
   Pencil,
   RotateCw,
   Scissors,
-  Strikethrough,
   Trash2,
-  Underline,
   Unlock,
 } from 'lucide-react';
 import {
@@ -26,7 +22,6 @@ import {
   RichTextStylePatch,
   sanitizePrintRichHtml,
   stripHtmlToPlainText,
-  stripInlineStylePropsFromHtml,
 } from '../utils/printRichText';
 
 export interface RichSelectionHandle {
@@ -65,11 +60,23 @@ function renderTokenizedText(
   text: string,
   liveMap: Record<string, string>,
   showRawTokens: boolean,
-  hideChrome: boolean
+  hideChrome: boolean,
+  listStyle?: PrintTextboxObject['listStyle']
 ): React.ReactNode {
   if (!text) return ' ';
+  const formatPlainWithList = (raw: string): string => {
+    if (!listStyle || listStyle === 'none') return raw;
+    return raw
+      .split(/\r?\n/)
+      .map((line, idx) => {
+        const trimmed = line.trim();
+        if (!trimmed) return line;
+        return listStyle === 'bullet' ? `• ${trimmed}` : `${idx + 1}. ${trimmed}`;
+      })
+      .join('\n');
+  };
   if (hideChrome || !showRawTokens || !text.includes('{{')) {
-    return resolveLiveTokens(text, liveMap);
+    return formatPlainWithList(resolveLiveTokens(text, liveMap));
   }
   const parts = text.split(/(\{\{\s*[a-zA-Z0-9_]+\s*\}\})/g);
   return parts.map((part, idx) => {
@@ -370,53 +377,6 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
 
   if (visibleBoxes.length === 0) return null;
 
-  const applyQuickFormat = (tb: PrintTextboxObject, patch: RichTextStylePatch) => {
-    if (editingId === tb.id && localHasSelection && applySelectionStyle(patch)) {
-      return;
-    }
-    const stripProps: Array<
-      'color' | 'font-family' | 'font-size' | 'font-weight' | 'font-style' | 'text-decoration' | 'background-color'
-    > = [];
-    const boxPatch: Partial<PrintTextboxObject> = {};
-    if (patch.color) {
-      boxPatch.color = patch.color;
-      stripProps.push('color');
-    }
-    if (typeof patch.bold === 'boolean') {
-      boxPatch.bold = patch.bold;
-      stripProps.push('font-weight');
-    }
-    if (typeof patch.italic === 'boolean') {
-      boxPatch.italic = patch.italic;
-      stripProps.push('font-style');
-    }
-    if (typeof patch.underline === 'boolean') {
-      boxPatch.underline = patch.underline;
-      stripProps.push('text-decoration');
-    }
-    if (typeof patch.strikethrough === 'boolean') {
-      boxPatch.strikethrough = patch.strikethrough;
-      stripProps.push('text-decoration');
-    }
-    if (typeof patch.fontSizePt === 'number') {
-      boxPatch.fontSizePt = patch.fontSizePt;
-      stripProps.push('font-size');
-    }
-    if (patch.fontFamily) {
-      boxPatch.fontFamily = patch.fontFamily;
-      stripProps.push('font-family');
-    }
-    if (tb.richHtml && stripProps.length > 0) {
-      const nextHtml = stripInlineStylePropsFromHtml(tb.richHtml, stripProps);
-      boxPatch.richHtml = nextHtml;
-      lastHtmlRef.current = nextHtml;
-      if (editingId === tb.id && editDivRef.current) {
-        editDivRef.current.innerHTML = nextHtml;
-      }
-    }
-    onUpdate(tb.id, boxPatch, true);
-  };
-
   const startPointer = (
     e: React.PointerEvent,
     tb: PrintTextboxObject,
@@ -712,6 +672,14 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
           fontWeight: tb.bold ? 700 : 400,
           fontStyle: tb.italic ? 'italic' : 'normal',
           textDecoration: decoParts.length > 0 ? decoParts.join(' ') : 'none',
+          textTransform:
+            tb.textCase === 'upper'
+              ? 'uppercase'
+              : tb.textCase === 'lower'
+              ? 'lowercase'
+              : tb.textCase === 'title'
+              ? 'capitalize'
+              : undefined,
           textAlign: tb.align,
           padding: `${padT}px ${padR}px ${padB}px ${padL}px`,
           lineHeight: tb.lineHeight ?? 1.45,
@@ -852,7 +820,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                     }
                   : {})}
               >
-                {tb.richHtml ? undefined : renderTokenizedText(tb.text, liveMap, showRawTokens, hideChrome)}
+                {tb.richHtml ? undefined : renderTokenizedText(tb.text, liveMap, showRawTokens, hideChrome, tb.listStyle)}
               </div>
             )}
 
@@ -879,14 +847,14 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                   </div>
                 )}
 
-                {/* Floating Quick Toolbar */}
+                {/* Slim Micro-Pill above TextBox (formatting moved to the Canva White Pill Toolbar!) */}
                 <div
                   onMouseDown={(e) => {
                     if (isEditing && (e.target as HTMLElement).tagName !== 'INPUT') {
                       e.preventDefault();
                     }
                   }}
-                  className="ks-editor-chrome no-print absolute -top-16 left-0 flex items-center gap-0.5 rounded-lg bg-slate-900/95 px-1.5 py-1 shadow-lg text-white z-[52] whitespace-nowrap"
+                  className="ks-editor-chrome no-print absolute -top-14 left-0 flex items-center gap-0.5 rounded-full bg-slate-900/95 px-1.5 py-0.5 shadow-lg text-white z-[52] whitespace-nowrap"
                 >
                   {isEditing ? (
                     <button
@@ -896,7 +864,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                         exitToObjectMode();
                       }}
                       title="រួចរាល់ / Object Mode (Esc)"
-                      className="inline-flex items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold hover:bg-emerald-500 mr-0.5"
+                      className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold hover:bg-emerald-500"
                     >
                       <Check className="h-3 w-3" />
                       <span>រួច</span>
@@ -912,7 +880,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                         onPointerCancel={handlePointerUp}
                         style={{ touchAction: 'none' }}
                         title="ចាប់ទាញផ្លាស់ទី (Shift = ត្រង់ដេក/ឈរ)"
-                        className="inline-flex items-center gap-1 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold cursor-grab active:cursor-grabbing mr-0.5"
+                        className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-2 py-0.5 text-[10px] font-bold cursor-grab active:cursor-grabbing"
                       >
                         <Move className="h-3 w-3" />
                         <span className="hidden sm:inline">ទាញ</span>
@@ -920,110 +888,18 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                     )
                   )}
 
-                  {!tb.locked && (
-                    <>
-                      {!isEditing && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEditing(tb.id);
-                          }}
-                          title="កែអក្សរផ្ទាល់ (Enter / Double-click)"
-                          className="rounded p-0.5 hover:bg-white/20"
-                        >
-                          <Pencil className="h-3 w-3" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          applyQuickFormat(tb, { bold: !tb.bold });
-                        }}
-                        title={localHasSelection ? 'ដិតលើផ្នែកជ្រើស' : 'ដិត (Bold)'}
-                        className={`rounded p-0.5 ${
-                          localHasSelection
-                            ? 'bg-sky-500/80 hover:bg-sky-500 text-white'
-                            : tb.bold
-                            ? 'bg-indigo-500 text-white'
-                            : 'hover:bg-white/20'
-                        }`}
-                      >
-                        <Bold className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          applyQuickFormat(tb, { italic: !tb.italic });
-                        }}
-                        title="ទ្រេត (Italic)"
-                        className={`rounded p-0.5 ${tb.italic && !localHasSelection ? 'bg-indigo-500 text-white' : 'hover:bg-white/20'}`}
-                      >
-                        <Italic className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          applyQuickFormat(tb, { underline: !tb.underline });
-                        }}
-                        title="គូសបន្ទាត់ក្រោម"
-                        className={`rounded p-0.5 ${tb.underline && !localHasSelection ? 'bg-indigo-500 text-white' : 'hover:bg-white/20'}`}
-                      >
-                        <Underline className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          applyQuickFormat(tb, { strikethrough: !tb.strikethrough });
-                        }}
-                        title="គូសឆូតកណ្ដាល (Strike)"
-                        className={`rounded p-0.5 ${tb.strikethrough && !localHasSelection ? 'bg-indigo-500 text-white' : 'hover:bg-white/20'}`}
-                      >
-                        <Strikethrough className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          applyQuickFormat(tb, {
-                            fontSizePt: Math.max(6, Number((tb.fontSizePt - 0.5).toFixed(1))),
-                          });
-                        }}
-                        title="បង្រួមអក្សរ"
-                        className="rounded px-1 py-0.5 text-[9.5px] font-extrabold hover:bg-white/20"
-                      >
-                        A-
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          applyQuickFormat(tb, {
-                            fontSizePt: Math.min(48, Number((tb.fontSizePt + 0.5).toFixed(1))),
-                          });
-                        }}
-                        title="ពង្រីកអក្សរ"
-                        className="rounded px-1 py-0.5 text-[9.5px] font-extrabold hover:bg-white/20"
-                      >
-                        A+
-                      </button>
-                      <label
-                        title="ពណ៌អក្សរ"
-                        onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center justify-center rounded p-0.5 hover:bg-white/20 cursor-pointer"
-                      >
-                        <input
-                          type="color"
-                          value={/^#[0-9a-f]{6}$/i.test(tb.color) ? tb.color : '#000000'}
-                          onChange={(e) => applyQuickFormat(tb, { color: e.target.value })}
-                          className="h-3 w-3 cursor-pointer border-0 bg-transparent p-0"
-                        />
-                      </label>
-                    </>
+                  {!tb.locked && !isEditing && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditing(tb.id);
+                      }}
+                      title="កែអក្សរផ្ទាល់ (Enter / Double-click)"
+                      className="rounded-full p-1 hover:bg-white/20"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
                   )}
                   {!isEditing && onQuickSplit && hasMultipleParts && !tb.locked && (
                     <button

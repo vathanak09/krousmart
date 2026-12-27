@@ -217,6 +217,36 @@ export interface PrintElementStyle {
 export type PrintTextboxShape = 'rect' | 'rounded' | 'pill' | 'circle' | 'diamond' | 'arrow' | 'speech';
 export type PrintTextboxFillMode = 'none' | 'solid' | 'gradient';
 export type PrintTextboxDirection = 'horizontal' | 'vertical-rl' | 'rotate-90' | 'rotate-270';
+export type PrintTextCase = 'none' | 'upper' | 'lower' | 'title';
+export type PrintListStyle = 'none' | 'bullet' | 'number';
+
+export interface PrintStyleSnapshot {
+  fontFamily?: string;
+  fontSizePt?: number;
+  color?: string;
+  highlightColor?: string;
+  textOpacity?: number;
+  bgColor?: string;
+  fillMode?: PrintTextboxFillMode;
+  gradientColor2?: string;
+  gradientAngleDeg?: number;
+  fillOpacity?: number;
+  borderColor?: string;
+  borderWidthPx?: number;
+  strokeStyle?: PrintBorderStyle;
+  strokeOpacity?: number;
+  borderRadiusPx?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  textCase?: PrintTextCase;
+  listStyle?: PrintListStyle;
+  align?: 'left' | 'center' | 'right' | 'justify';
+  verticalAlign?: 'top' | 'middle' | 'bottom';
+  lineHeight?: number;
+  letterSpacingPx?: number;
+}
 
 export interface PrintTextboxObject {
   id: string;
@@ -253,6 +283,8 @@ export interface PrintTextboxObject {
   italic: boolean;
   underline?: boolean;
   strikethrough?: boolean;
+  textCase?: PrintTextCase;
+  listStyle?: PrintListStyle;
   lineHeight?: number;
   paragraphGapPx?: number;
   letterSpacingPx?: number;
@@ -1370,6 +1402,79 @@ export function buildDynamicTableOverrideCss(cfg: GlobalPrintConfig): string {
   }
 
   return chunks.join('\n');
+}
+
+export function extractTextboxStyleSnapshot(tb: PrintTextboxObject): PrintStyleSnapshot {
+  return {
+    fontFamily: tb.fontFamily,
+    fontSizePt: tb.fontSizePt,
+    color: tb.color,
+    highlightColor: tb.highlightColor,
+    textOpacity: tb.textOpacity,
+    bgColor: tb.bgColor,
+    fillMode: tb.fillMode,
+    gradientColor2: tb.gradientColor2,
+    gradientAngleDeg: tb.gradientAngleDeg,
+    fillOpacity: tb.fillOpacity,
+    borderColor: tb.borderColor,
+    borderWidthPx: tb.borderWidthPx,
+    strokeStyle: tb.strokeStyle,
+    strokeOpacity: tb.strokeOpacity,
+    borderRadiusPx: tb.borderRadiusPx,
+    bold: tb.bold,
+    italic: tb.italic,
+    underline: tb.underline,
+    strikethrough: tb.strikethrough,
+    textCase: tb.textCase,
+    listStyle: tb.listStyle,
+    align: tb.align,
+    verticalAlign: tb.verticalAlign,
+    lineHeight: tb.lineHeight,
+    letterSpacingPx: tb.letterSpacingPx,
+  };
+}
+
+export function extractElementStyleSnapshot(st: PrintElementStyle): PrintStyleSnapshot {
+  return {
+    fontFamily: st.fontFamily,
+    fontSizePt: st.fontSizePt,
+    color: st.color,
+    bgColor: st.bgColor,
+    fillOpacity: st.bgOpacity,
+    borderColor: st.borderColor,
+    borderWidthPx: st.borderWidthPx,
+    borderStyle: st.borderStyle,
+    strokeStyle: st.borderStyle,
+    borderRadiusPx: st.borderRadiusPx,
+    bold: st.bold,
+    italic: st.italic,
+    underline: st.underline,
+    align: st.align,
+    verticalAlign: st.verticalAlign,
+    lineHeight: st.lineHeight,
+    letterSpacingPx: st.letterSpacingPx,
+  } as PrintStyleSnapshot;
+}
+
+export function snapshotToElementStylePatch(snap: PrintStyleSnapshot): Partial<PrintElementStyle> {
+  const out: Partial<PrintElementStyle> = {};
+  if (snap.fontFamily) out.fontFamily = snap.fontFamily;
+  if (typeof snap.fontSizePt === 'number') out.fontSizePt = snap.fontSizePt;
+  if (snap.color) out.color = snap.color;
+  if (snap.bgColor) out.bgColor = snap.bgColor;
+  if (typeof snap.fillOpacity === 'number') out.bgOpacity = snap.fillOpacity;
+  if (snap.borderColor) out.borderColor = snap.borderColor;
+  if (typeof snap.borderWidthPx === 'number') out.borderWidthPx = snap.borderWidthPx;
+  if (snap.strokeStyle) out.borderStyle = snap.strokeStyle;
+  if (typeof snap.borderRadiusPx === 'number') out.borderRadiusPx = snap.borderRadiusPx;
+  if (typeof snap.bold === 'boolean') out.bold = snap.bold;
+  if (typeof snap.italic === 'boolean') out.italic = snap.italic;
+  if (typeof snap.underline === 'boolean') out.underline = snap.underline;
+  if (snap.align && snap.align !== 'justify') out.align = snap.align;
+  if (snap.verticalAlign) out.verticalAlign = snap.verticalAlign;
+  if (typeof snap.lineHeight === 'number') out.lineHeight = snap.lineHeight;
+  if (typeof snap.letterSpacingPx === 'number') out.letterSpacingPx = snap.letterSpacingPx;
+  return out;
 }
 
 export function buildPrintCssVars(cfg: GlobalPrintConfig): React.CSSProperties {

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { toPng } from 'html-to-image';
 import {
   AlignCenter,
   AlignLeft,
@@ -8,10 +7,13 @@ import {
   BookmarkPlus,
   Bold,
   Calendar,
+  ChevronDown,
   Database,
   Download,
+  FileDown,
   FileText,
   ImageDown,
+  Loader2,
   Maximize2,
   MoreVertical,
   MousePointerClick,
@@ -112,6 +114,14 @@ import {
   captureRegionAsTextboxes,
   captureSplitTextboxLines,
 } from '../utils/printDomMeasure';
+import {
+  exportPaperToPdf,
+  exportPaperToPng,
+  loadSavedExportScale,
+  PRINT_EXPORT_SCALES,
+  PrintExportScale,
+  saveExportScale,
+} from '../utils/printStudioExport';
 
 interface GlobalPrintModalProps {
   open: boolean;
@@ -244,7 +254,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   );
   const [presetName, setPresetName] = useState('');
   const [savingPreset, setSavingPreset] = useState(false);
-  const [exportingPng, setExportingPng] = useState(false);
+  const [exportingMode, setExportingMode] = useState<null | 'png' | 'pdf'>(null);
+  const exportingPng = exportingMode !== null;
+  const [exportScale, setExportScale] = useState<PrintExportScale>(() => loadSavedExportScale());
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [colResizeHandle, setColResizeHandle] = useState<{
     colId: string;
@@ -2661,27 +2674,59 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     }
   };
 
-  const handleDownloadPng = async () => {
-    if (!paperRef.current || exportingPng) return;
-    setExportingPng(true);
+  const handleSelectExportScale = (next: PrintExportScale) => {
+    setExportScale(next);
+    saveExportScale(next);
+  };
+
+  const handleDownloadPng = async (scaleOverride?: PrintExportScale) => {
+    if (!paperRef.current || exportingMode) return;
+    const requested = scaleOverride ?? exportScale;
+    setSelection(null);
+    setSelectedTextboxIds([]);
+    setCellRange(null);
+    setActiveEditingTbId(null);
+    setExportingMode('png');
     try {
-      await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
-      const dataUrl = await toPng(paperRef.current, {
-        backgroundColor: '#ffffff',
-        pixelRatio: 2,
-        cacheBust: true,
-        style: { transform: 'none', margin: '0' },
-      });
-      const a = document.createElement('a');
-      a.download = `${exportFileName}.png`;
-      a.href = dataUrl;
-      a.click();
-      showNotice('បានទាញយករូបភាព PNG រួចរាល់');
+      const res = await exportPaperToPng(paperRef.current, exportFileName, requested);
+      showNotice(
+        res.clamped
+          ? `បានទាញយករូបភាព PNG (${res.effectiveRatio}x • ${res.width}×${res.height}px — បន្ថយស្វ័យប្រវត្តិ)`
+          : `បានទាញយករូបភាព PNG (x${requested} • ${res.width}×${res.height}px)`
+      );
     } catch (err) {
       console.error('PNG export error:', err);
       showNotice('មិនអាចទាញ PNG បានទេ — សូមសាក Print / Save PDF');
     } finally {
-      setExportingPng(false);
+      setExportingMode(null);
+    }
+  };
+
+  const handleDownloadPdf = async (scaleOverride?: PrintExportScale) => {
+    if (!paperRef.current || exportingMode) return;
+    const requested = scaleOverride ?? exportScale;
+    setSelection(null);
+    setSelectedTextboxIds([]);
+    setCellRange(null);
+    setActiveEditingTbId(null);
+    setExportingMode('pdf');
+    try {
+      const res = await exportPaperToPdf(paperRef.current, exportFileName, requested, {
+        paperWidthMm,
+        paperHeightMm: paperMinHeightMm,
+        marginTopMm: cfg.marginTopMm,
+        breakYPxs: pageMetrics.breaks.map((b) => b.yPx),
+      });
+      showNotice(
+        res.clamped
+          ? `បានរក្សាទុក PDF (${res.pages} ទំព័រ • ${res.effectiveRatio}x — បន្ថយស្វ័យប្រវត្តិ)`
+          : `បានរក្សាទុក PDF ដូច Studio (${res.pages} ទំព័រ • x${requested})`
+      );
+    } catch (err) {
+      console.error('PDF export error:', err);
+      showNotice('មិនអាចរក្សាទុក PDF បានទេ — សូមសាកប៊ូតុង Print ឬបន្ថយកម្រិត x2');
+    } finally {
+      setExportingMode(null);
     }
   };
 
@@ -3773,6 +3818,51 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               <MoreVertical className="h-3.5 w-3.5" />
             </button>
 
+            {/* Image Quality Picker Button (រូបភាព x2–x5) */}
+            <button
+              type="button"
+              disabled={exportingPng}
+              onClick={() => {
+                setTopMenuOpen(false);
+                setExportMenuOpen((v) => !v);
+              }}
+              title={`ទាញយករូបភាព PNG (គុណភាព x${exportScale})`}
+              aria-label="រូបភាព"
+              className={`hidden sm:inline-flex items-center gap-1 rounded-lg border px-2 h-7 text-[11px] font-extrabold transition disabled:opacity-50 ${
+                exportMenuOpen
+                  ? 'border-emerald-400 bg-emerald-50 text-emerald-800'
+                  : 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100'
+              }`}
+            >
+              {exportingMode === 'png' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ImageDown className="h-3.5 w-3.5" />
+              )}
+              <span>រូបភាព</span>
+              <span className="rounded bg-emerald-600/15 px-1 text-[9.5px] font-black tabular-nums">
+                x{exportScale}
+              </span>
+              <ChevronDown className="h-3 w-3 opacity-70" />
+            </button>
+
+            {/* Exact Studio View PDF Button */}
+            <button
+              type="button"
+              disabled={exportingPng}
+              onClick={() => void handleDownloadPdf()}
+              title={`រក្សាទុក PDF ដូច Print Studio 100% (x${exportScale})`}
+              aria-label="រក្សាទុក PDF"
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2 sm:px-2.5 h-7 text-[11px] font-extrabold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50"
+            >
+              {exportingMode === 'pdf' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileDown className="h-3.5 w-3.5" />
+              )}
+              <span>PDF</span>
+            </button>
+
             <button
               type="button"
               onClick={handlePrint}
@@ -3791,6 +3881,97 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Image / PDF Quality Picker Portal (z-[65] mobile bottom sheet / desktop dropdown — AGENTS.md compliant) */}
+        {exportMenuOpen &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              className="ks-picker-backdrop no-print sm:bg-transparent sm:items-start sm:justify-end sm:pt-12 sm:pr-24"
+              data-ks-keep-edit="1"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setExportMenuOpen(false);
+              }}
+            >
+              <div className="ks-modal-sheet max-w-xs w-full sm:w-64 rounded-t-3xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-slate-900">គុណភាពរូបភាព & PDF</p>
+                    <p className="text-[10px] text-slate-500 truncate">
+                      {paperWidthMm}×{paperMinHeightMm}mm • ~
+                      {Math.round(paperPxW * exportScale)}×{Math.round(paperPxH * exportScale)}px / ទំព័រ
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setExportMenuOpen(false)}
+                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {PRINT_EXPORT_SCALES.map((opt) => {
+                    const active = exportScale === opt.scale;
+                    return (
+                      <button
+                        key={opt.scale}
+                        type="button"
+                        onClick={() => handleSelectExportScale(opt.scale)}
+                        className={`flex flex-col items-center justify-center rounded-xl border py-1.5 px-1 transition ${
+                          active
+                            ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50'
+                        }`}
+                      >
+                        <span className="text-xs font-black tabular-nums">{opt.label}</span>
+                        <span
+                          className={`text-[8.5px] font-bold leading-tight mt-0.5 ${
+                            active ? 'text-emerald-100' : 'text-slate-400'
+                          }`}
+                        >
+                          {opt.scale * 96}dpi
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="text-[10px] text-slate-500 text-center">
+                  {PRINT_EXPORT_SCALES.find((x) => x.scale === exportScale)?.desc}
+                </p>
+
+                <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                  <button
+                    type="button"
+                    disabled={exportingPng}
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      void handleDownloadPng(exportScale);
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <ImageDown className="h-3.5 w-3.5" />
+                    <span>ទាញយករូបភាព PNG (x{exportScale})</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingPng}
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      void handleDownloadPdf(exportScale);
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50"
+                  >
+                    <FileDown className="h-3.5 w-3.5" />
+                    <span>រក្សាទុក PDF ដូច Studio (x{exportScale})</span>
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body
+          )}
 
         {/* Top Bar More Actions Portal Menu (z-[65] mobile bottom sheet / desktop dropdown) */}
         {topMenuOpen &&
@@ -3823,12 +4004,29 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   disabled={exportingPng}
                   onClick={() => {
                     setTopMenuOpen(false);
-                    void handleDownloadPng();
+                    setExportMenuOpen(true);
                   }}
-                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
+                  className="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
                 >
-                  <ImageDown className="h-3.5 w-3.5" />
-                  ទាញយករូបភាព PNG
+                  <span className="inline-flex items-center gap-2">
+                    <ImageDown className="h-3.5 w-3.5" />
+                    រូបភាព PNG (x2–x5)
+                  </span>
+                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-black">
+                    x{exportScale}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingPng}
+                  onClick={() => {
+                    setTopMenuOpen(false);
+                    void handleDownloadPdf();
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                >
+                  <FileDown className="h-3.5 w-3.5" />
+                  រក្សាទុក PDF ដូច Studio
                 </button>
                 {(cfg.manualPageBreaks?.length || 0) > 0 && (
                   <button

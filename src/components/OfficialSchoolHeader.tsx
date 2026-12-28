@@ -28,9 +28,9 @@ export const OfficialSchoolHeader: React.FC<HeaderProps> = ({
             ជាតិ សាសនា ព្រះមហាក្សត្រ
           </p>
           <div className="mx-auto mt-1 flex items-center justify-center gap-1 text-amber-600">
-            <span className="h-[1.5px] w-10 bg-amber-500 inline-block" />
+            <span data-ks-keep-bg="true" className="h-[1.5px] w-10 bg-amber-500 inline-block" />
             <span className="text-xs">❖</span>
-            <span className="h-[1.5px] w-10 bg-amber-500 inline-block" />
+            <span data-ks-keep-bg="true" className="h-[1.5px] w-10 bg-amber-500 inline-block" />
           </div>
         </div>
       </div>

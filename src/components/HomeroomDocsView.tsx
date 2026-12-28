@@ -691,7 +691,7 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
               </p>
             </div>
 
-            <div className="h-5 w-0.5 bg-indigo-300" />
+            <div data-ks-keep-bg="true" className="h-5 w-0.5 bg-indigo-300" />
 
             {/* Second Level: Class Leader */}
             <div className="w-full max-w-xs rounded-2xl border-2 border-amber-500 bg-amber-50 p-3 text-center">
@@ -701,7 +701,7 @@ export const HomeroomDocsView: React.FC<HomeroomDocsViewProps> = ({
               </p>
             </div>
 
-            <div className="h-4 w-0.5 bg-amber-300" />
+            <div data-ks-keep-bg="true" className="h-4 w-0.5 bg-amber-300" />
 
             {/* Third Level: Vice Leaders */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-xl">

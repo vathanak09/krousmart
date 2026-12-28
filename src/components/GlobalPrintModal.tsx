@@ -3172,6 +3172,24 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       {/* TAB 1: PAGE (Compact Dropdowns + Collapsible Groups) */}
       {activeTab === 'page' && (
         <div className="space-y-2">
+          {/* Transparent Report Background Toggle (default ON so R2 frames show through) */}
+          <label className="flex items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/40 px-2.5 py-1.5 cursor-pointer">
+            <div className="min-w-0">
+              <p className="text-[10.5px] font-extrabold text-indigo-950 truncate">
+                ផ្ទៃខាងក្រោយថ្លា (Transparent)
+              </p>
+              <p className="text-[9.5px] text-slate-500 truncate">
+                បង្ហាញស៊ុម & watermark ឆ្លងតារាង
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={cfg.transparentReportBg !== false}
+              onChange={(e) => patchCfg({ transparentReportBg: e.target.checked })}
+              className="h-4 w-4 rounded accent-indigo-600 shrink-0"
+            />
+          </label>
+
           {/* Preset 1-line Dropdown */}
           <div className="flex items-center gap-1">
             <CompactSelectMenu
@@ -4212,7 +4230,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
                   <div
                     ref={contentRef}
-                    className="ks-a4-content"
+                    className={`ks-a4-content ${cfg.transparentReportBg !== false ? 'ks-transparent-bg' : ''}`}
                     style={{
                       position: 'relative',
                       zIndex: 1,

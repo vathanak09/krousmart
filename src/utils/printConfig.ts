@@ -59,7 +59,7 @@ export const TABLE_THEME_PRESETS: PrintTableThemePreset[] = [
     name: 'ខៀវផ្លូវការ',
     headerBg: '#1e3a8a',
     headerColor: '#ffffff',
-    evenRowBg: '#ffffff',
+    evenRowBg: 'transparent',
     oddRowBg: '#eff6ff',
     footerBg: '#dbeafe',
     borderColor: '#93c5fd',
@@ -69,7 +69,7 @@ export const TABLE_THEME_PRESETS: PrintTableThemePreset[] = [
     name: 'ប្រផេះទំនើប',
     headerBg: '#334155',
     headerColor: '#ffffff',
-    evenRowBg: '#ffffff',
+    evenRowBg: 'transparent',
     oddRowBg: '#f1f5f9',
     footerBg: '#e2e8f0',
     borderColor: '#cbd5e1',
@@ -79,7 +79,7 @@ export const TABLE_THEME_PRESETS: PrintTableThemePreset[] = [
     name: 'បៃតង',
     headerBg: '#047857',
     headerColor: '#ffffff',
-    evenRowBg: '#ffffff',
+    evenRowBg: 'transparent',
     oddRowBg: '#ecfdf5',
     footerBg: '#d1fae5',
     borderColor: '#6ee7b7',
@@ -89,7 +89,7 @@ export const TABLE_THEME_PRESETS: PrintTableThemePreset[] = [
     name: 'មាស/ទឹកក្រូច',
     headerBg: '#b45309',
     headerColor: '#ffffff',
-    evenRowBg: '#ffffff',
+    evenRowBg: 'transparent',
     oddRowBg: '#fffbeb',
     footerBg: '#fef3c7',
     borderColor: '#fcd34d',
@@ -99,7 +99,7 @@ export const TABLE_THEME_PRESETS: PrintTableThemePreset[] = [
     name: 'ក្រហមស្រាល',
     headerBg: '#be123c',
     headerColor: '#ffffff',
-    evenRowBg: '#ffffff',
+    evenRowBg: 'transparent',
     oddRowBg: '#fff1f2',
     footerBg: '#ffe4e6',
     borderColor: '#fda4af',
@@ -109,7 +109,7 @@ export const TABLE_THEME_PRESETS: PrintTableThemePreset[] = [
     name: 'ស្វាយ',
     headerBg: '#6d28d9',
     headerColor: '#ffffff',
-    evenRowBg: '#ffffff',
+    evenRowBg: 'transparent',
     oddRowBg: '#f5f3ff',
     footerBg: '#ede9fe',
     borderColor: '#c4b5fd',
@@ -661,6 +661,8 @@ export interface GlobalPrintConfig {
   letterSpacingPx: number;
   textAlign: 'left' | 'center' | 'right';
   colorMode: 'color' | 'bw';
+  /** Keep all report backgrounds transparent by default so behind-layer frames & watermarks show through. */
+  transparentReportBg?: boolean;
 
   // Table
   cellPaddingY: number;
@@ -754,6 +756,7 @@ export const BUILT_IN_PRINT_PRESETS: PrintPreset[] = [
       verticalHeaders: true,
       fillBlankRows: true,
       colorMode: 'color',
+    transparentReportBg: true,
       borderWidthPx: 1,
       borderColor: '#000000',
     },
@@ -777,6 +780,7 @@ export const BUILT_IN_PRINT_PRESETS: PrintPreset[] = [
       verticalHeaders: false,
       fillBlankRows: false,
       colorMode: 'color',
+    transparentReportBg: true,
       borderWidthPx: 1,
       borderColor: '#000000',
     },
@@ -811,6 +815,7 @@ export const BUILT_IN_PRINT_PRESETS: PrintPreset[] = [
       cellPaddingX: 5,
       verticalHeaders: false,
       colorMode: 'color',
+    transparentReportBg: true,
     },
   },
 ];
@@ -855,6 +860,7 @@ export function createDefaultPrintConfig(
     letterSpacingPx: 0,
     textAlign: 'left',
     colorMode: 'color',
+    transparentReportBg: true,
 
     cellPaddingY: 2,
     cellPaddingX: 3,
@@ -963,6 +969,7 @@ export function loadSavedPrintConfig(
       teacherPhoneOverride:
         eff.teacherPhoneOverride ?? overrides?.teacherPhone ?? base.teacherPhoneOverride,
       showSchoolRank: eff.showSchoolRank ?? base.showSchoolRank,
+      transparentReportBg: eff.transparentReportBg ?? true,
       colStyles: eff.colStyles && typeof eff.colStyles === 'object' ? eff.colStyles : {},
       rowStyles: eff.rowStyles && typeof eff.rowStyles === 'object' ? eff.rowStyles : {},
       cellStyles: eff.cellStyles && typeof eff.cellStyles === 'object' ? eff.cellStyles : {},
@@ -1065,6 +1072,7 @@ export function extractTemplateSnapshot(cfg: GlobalPrintConfig): Partial<GlobalP
     verticalHeaders: cfg.verticalHeaders,
     showSchoolRank: cfg.showSchoolRank,
     colorMode: cfg.colorMode,
+    transparentReportBg: cfg.transparentReportBg,
     showTeacherPhone: cfg.showTeacherPhone,
     showPrincipalDate: cfg.showPrincipalDate,
     principalApprovalLine: cfg.principalApprovalLine,
@@ -1594,7 +1602,9 @@ function cssRulesFromElementStyle(
   if (st.fontFamily) rules.push(`font-family: "${st.fontFamily.replace(/"/g, '')}", sans-serif !important;`);
   if (typeof st.fontSizePt === 'number' && st.fontSizePt > 0) rules.push(`font-size: ${st.fontSizePt}pt !important;`);
   if (st.color) rules.push(`color: ${bw ? '#000000' : st.color} !important;`);
-  if (st.bgColor && st.bgColor !== 'transparent') {
+  if (st.bgColor === 'transparent') {
+    rules.push('background-color: transparent !important;');
+  } else if (st.bgColor) {
     const resolvedBg = colorWithOpacity(bw ? '#f1f5f9' : st.bgColor, st.bgOpacity ?? 100);
     rules.push(`background-color: ${resolvedBg} !important;`);
   }
@@ -1837,7 +1847,13 @@ export function buildDynamicTableOverrideCss(cfg: GlobalPrintConfig): string {
       const theme = TABLE_THEME_PRESETS.find((t) => t.id === ts.themeId) || TABLE_THEME_PRESETS[0];
       const hdrBg = bw ? '#e2e8f0' : ts.headerBg || theme.headerBg;
       const hdrColor = bw ? '#000000' : ts.headerColor || theme.headerColor;
-      const evenBg = bw ? '#ffffff' : ts.evenRowBg || theme.evenRowBg;
+      const rawEvenBg = ts.evenRowBg ?? theme.evenRowBg;
+      const evenBg =
+        !rawEvenBg || rawEvenBg === 'transparent'
+          ? 'transparent'
+          : bw
+          ? '#ffffff'
+          : rawEvenBg;
       const oddBg = bw ? '#f1f5f9' : ts.oddRowBg || theme.oddRowBg;
       const footBg = bw ? '#e2e8f0' : ts.footerBg || theme.footerBg;
 

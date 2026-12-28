@@ -633,6 +633,19 @@ input[type="number"].no-spinner {
   position: relative;
 }
 
+/* Transparent-by-default report layer so behind-layer R2 frames, corners & watermarks show through.
+ * Uses :not([data-ks-keep-bg="true"]) with (0,2,0) specificity and NO !important so:
+ *  - Tailwind defaults (bg-white, bg-slate-50, bg-amber-50...) at (0,1,0) become transparent
+ *  - Inline style={{ backgroundColor }} (1,0,0) and user-intentional !important overrides ALWAYS win! */
+.ks-a4-paper .ks-a4-content.ks-transparent-bg,
+.ks-a4-paper .ks-a4-content.ks-transparent-bg :where(
+  div, section, article, header, footer, aside,
+  table, thead, tbody, tfoot, tr, th, td, span, p, ul, li
+):not([data-ks-keep-bg="true"]):not(.ks-keep-bg):not(.ks-editor-chrome) {
+  background-color: transparent;
+  background-image: none;
+}
+
 @media print {
   .ks-editor-chrome {
     display: none !important;

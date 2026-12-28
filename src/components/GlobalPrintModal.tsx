@@ -116,6 +116,7 @@ import {
 } from '../utils/printDomMeasure';
 import {
   exportPaperToPng,
+  exportPaperToVectorPdf,
   loadSavedExportScale,
   PRINT_EXPORT_SCALES,
   PrintExportScale,
@@ -255,6 +256,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [presetName, setPresetName] = useState('');
   const [savingPreset, setSavingPreset] = useState(false);
   const [exportingPng, setExportingPng] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [exportScale, setExportScale] = useState<PrintExportScale>(() => loadSavedExportScale());
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [notice, setNotice] = useState('');
@@ -2718,8 +2720,53 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     }
   };
 
-  const handleDownloadPdf = () => {
-    handlePrint(true);
+  const handleDownloadPdf = async () => {
+    if (!paperRef.current || exportingPdf || exportingPng) return;
+    setSelection(null);
+    setSelectedTextboxIds([]);
+    setCellRange(null);
+    setActiveEditingTbId(null);
+    setShowRawTokens(false);
+    setExportingPdf(true);
+    try {
+      await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
+      const pxPerMm = 96 / 25.4;
+      const livePaperHeightMm = Math.max(
+        paperMinHeightMm - 0.5,
+        (paperRef.current.clientHeight || paperRef.current.offsetHeight || 0) / pxPerMm
+      );
+      const dynamicPageCss = buildDynamicPageCss(livePaperHeightMm);
+      const dynamicTableCss = buildDynamicTableOverrideCss(cfg);
+
+      const res = await exportPaperToVectorPdf(paperRef.current, exportFileName, {
+        paperWidthMm,
+        paperHeightMm: paperMinHeightMm,
+        marginTopMm: cfg.marginTopMm,
+        marginRightMm: cfg.marginRightMm,
+        marginBottomMm: cfg.marginBottomMm,
+        marginLeftMm: cfg.marginLeftMm,
+        dynamicPageCss,
+        dynamicTableCss,
+      });
+
+      if (res.ok) {
+        showNotice('បានទាញយក PDF អក្សរពិត (Vector) រួចរាល់!');
+        return;
+      }
+      if (res.configured === false) {
+        showNotice(
+          'មិនទាន់កំណត់ CF_BROWSER_API_TOKEN ទេ — បើក Save as PDF ជំនួស (អក្សរពិត Vector)'
+        );
+        handlePrint(true);
+        return;
+      }
+      showNotice(res.error || 'មិនអាចបង្កើត PDF លើ Server បានទេ — សូមសាក Print / Save as PDF');
+    } catch (err) {
+      console.error('Vector PDF export error:', err);
+      showNotice('មិនអាចបង្កើត PDF លើ Server បានទេ — សូមសាក Print / Save as PDF');
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   const handleApplyBorderAction = useCallback(
@@ -3838,15 +3885,20 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
 
-            {/* True Vector PDF Button (Browser HarfBuzz Khmer shaping — selectable real text!) */}
+            {/* True Vector PDF Button (Cloudflare Browser Rendering — 1-click download, NO Print Preview!) */}
             <button
               type="button"
-              onClick={handleDownloadPdf}
-              title="រក្សាទុក PDF អក្សរពិត (Vector • ជ្រើស Save as PDF)"
+              disabled={exportingPdf || exportingPng}
+              onClick={() => void handleDownloadPdf()}
+              title="ទាញយក PDF អក្សរពិត (Vector • 1-click តាម Cloudflare)"
               aria-label="រក្សាទុក PDF"
-              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2 sm:px-2.5 h-7 text-[11px] font-extrabold text-white shadow-xs hover:bg-rose-700"
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2 sm:px-2.5 h-7 text-[11px] font-extrabold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50"
             >
-              <FileDown className="h-3.5 w-3.5" />
+              {exportingPdf ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileDown className="h-3.5 w-3.5" />
+              )}
               <span>PDF</span>
             </button>
 
@@ -3944,11 +3996,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   </button>
                   <button
                     type="button"
+                    disabled={exportingPdf || exportingPng}
                     onClick={() => {
                       setExportMenuOpen(false);
-                      handleDownloadPdf();
+                      void handleDownloadPdf();
                     }}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-rose-700"
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50"
                   >
                     <FileDown className="h-3.5 w-3.5" />
                     <span>PDF អក្សរពិត (Vector)</span>
@@ -4004,11 +4057,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={exportingPdf || exportingPng}
                   onClick={() => {
                     setTopMenuOpen(false);
-                    handleDownloadPdf();
+                    void handleDownloadPdf();
                   }}
-                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
                 >
                   <FileDown className="h-3.5 w-3.5" />
                   PDF អក្សរពិត (Vector)

@@ -1,4 +1,5 @@
 import { toCanvas } from 'html-to-image';
+import { supabase } from '../lib/supabase';
 
 export type PrintExportScale = 2 | 3 | 4 | 5;
 
@@ -165,4 +166,258 @@ export async function exportPaperToPng(
   }
   triggerBlobDownload(blob, `${exportFileName}.png`);
   return { effectiveRatio, clamped, width: canvas.width, height: canvas.height };
+}
+
+export interface VectorPdfExportOptions {
+  paperWidthMm: number;
+  paperHeightMm: number;
+  marginTopMm: number;
+  marginRightMm: number;
+  marginBottomMm: number;
+  marginLeftMm: number;
+  dynamicPageCss: string;
+  dynamicTableCss?: string;
+}
+
+export interface VectorPdfExportResult {
+  ok: boolean;
+  configured?: boolean;
+  error?: string;
+}
+
+function escapeAttr(val: string): string {
+  return val.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function collectStandalonePrintStyles(): { fontLinksHtml: string; inlineCss: string } {
+  const fontLinks = new Set<string>();
+  const cssParts: string[] = [];
+
+  document.querySelectorAll('link[rel="stylesheet"]').forEach((link) => {
+    const href = (link as HTMLLinkElement).href || '';
+    if (/fonts\.googleapis\.com/i.test(href)) {
+      fontLinks.add(href);
+    }
+  });
+
+  Array.from(document.styleSheets).forEach((sheet) => {
+    const owner = sheet.ownerNode as HTMLElement | null;
+    // Skip dynamic print/table sheets here — we inject the exact freshly measured versions below
+    if (owner?.id === 'ks-dynamic-page-style' || owner?.id === 'ks-dynamic-table-style') {
+      return;
+    }
+    const href = sheet.href || '';
+    if (href && /fonts\.googleapis\.com/i.test(href)) {
+      fontLinks.add(href);
+      return;
+    }
+    try {
+      const rules = sheet.cssRules;
+      if (!rules) return;
+      for (let i = 0; i < rules.length; i++) {
+        cssParts.push(rules[i].cssText);
+      }
+    } catch {
+      // Cross-origin stylesheet not readable — keep link tag if absolute HTTPS
+      if (href.startsWith('https://')) {
+        fontLinks.add(href);
+      }
+    }
+  });
+
+  const fontLinksHtml = Array.from(fontLinks)
+    .map((href) => `<link rel="stylesheet" href="${escapeAttr(href)}" />`)
+    .join('\n');
+
+  return {
+    fontLinksHtml,
+    inlineCss: cssParts.join('\n'),
+  };
+}
+
+function buildStandaloneVectorHtml(
+  paperEl: HTMLElement,
+  exportFileName: string,
+  opts: VectorPdfExportOptions
+): string {
+  const clone = paperEl.cloneNode(true) as HTMLElement;
+
+  // Strip all editor UI chrome, handles, scripts, and active selection outlines
+  clone.querySelectorAll('.ks-editor-chrome, .no-print, script').forEach((node) => node.remove());
+  clone.classList.remove('ks-a4-interactive', 'ks-exporting-png');
+
+  clone
+    .querySelectorAll(
+      '.ks-sel-active, .ks-cell-single-selected, .ks-table-selected, .ks-col-selected, .ks-row-selected, .ks-cell-range, .ks-cell-range-edge-top, .ks-cell-range-edge-bottom, .ks-cell-range-edge-left, .ks-cell-range-edge-right'
+    )
+    .forEach((node) => {
+      node.classList.remove(
+        'ks-sel-active',
+        'ks-cell-single-selected',
+        'ks-table-selected',
+        'ks-col-selected',
+        'ks-row-selected',
+        'ks-cell-range',
+        'ks-cell-range-edge-top',
+        'ks-cell-range-edge-bottom',
+        'ks-cell-range-edge-left',
+        'ks-cell-range-edge-right'
+      );
+    });
+
+  // Reset inline preview transform/border on the root cloned paper sheet
+  clone.style.transform = 'none';
+  clone.style.margin = '0';
+  clone.style.padding = '0';
+  clone.style.border = 'none';
+  clone.style.boxShadow = 'none';
+  clone.style.borderRadius = '0';
+  clone.style.width = `${opts.paperWidthMm}mm`;
+  clone.style.minHeight = '0';
+
+  // Ensure every image URL is absolute HTTPS so Cloudflare headless Chromium fetches it cleanly
+  const liveImgs = Array.from(paperEl.querySelectorAll('img'));
+  const clonedImgs = Array.from(clone.querySelectorAll('img'));
+  clonedImgs.forEach((cImg, idx) => {
+    const liveSrc = liveImgs[idx]?.currentSrc || liveImgs[idx]?.src || cImg.getAttribute('src') || '';
+    if (liveSrc) {
+      try {
+        cImg.setAttribute('src', new URL(liveSrc, window.location.origin).href);
+      } catch {
+        // leave as-is
+      }
+    }
+    cImg.removeAttribute('loading');
+    cImg.removeAttribute('crossorigin');
+  });
+
+  // Snapshot root font-size & --ks-* custom vars so desktop typography stays exact 1:1
+  const rootCs = window.getComputedStyle(document.documentElement);
+  const rootVars: string[] = [];
+  if (rootCs.fontSize) rootVars.push(`font-size: ${rootCs.fontSize}`);
+  [
+    '--ks-active-normal-font',
+    '--ks-active-h1-font',
+    '--ks-active-normal-size',
+    '--ks-normal-scale',
+  ].forEach((v) => {
+    const val = rootCs.getPropertyValue(v).trim();
+    if (val) rootVars.push(`${v}: ${val}`);
+  });
+
+  const { fontLinksHtml, inlineCss } = collectStandalonePrintStyles();
+  const safeBase = escapeAttr(window.location.origin);
+  const safeTitle = escapeAttr(exportFileName || 'krousmart-report');
+
+  return `<!DOCTYPE html>
+<html lang="km" class="ks-printing-modal-html" style="${escapeAttr(rootVars.join('; '))}">
+<head>
+  <meta charset="UTF-8" />
+  <base href="${safeBase}/" />
+  <title>${safeTitle}</title>
+  ${fontLinksHtml}
+  <style>${inlineCss}</style>
+  <style>${opts.dynamicTableCss || ''}</style>
+  <style>${opts.dynamicPageCss}</style>
+  <style>
+    html, body { margin: 0 !important; padding: 0 !important; background: #ffffff !important; }
+    .ks-print-modal-root, .ks-print-modal-card, .ks-print-modal-body, .ks-print-modal-desk, .ks-print-modal-canvas, .ks-print-paper-wrap {
+      display: block !important; position: static !important; margin: 0 !important; padding: 0 !important; width: ${opts.paperWidthMm}mm !important; overflow: visible !important;
+    }
+    .ks-a4-paper {
+      border: none !important; box-shadow: none !important; border-radius: 0 !important; margin: 0 !important; padding: 0 !important;
+      width: ${opts.paperWidthMm}mm !important; transform: none !important;
+    }
+    .ks-a4-content-shell {
+      width: ${opts.paperWidthMm}mm !important; max-width: ${opts.paperWidthMm}mm !important;
+      padding: ${opts.marginTopMm}mm ${opts.marginRightMm}mm ${opts.marginBottomMm}mm ${opts.marginLeftMm}mm !important;
+      box-sizing: border-box !important;
+      box-decoration-break: clone !important;
+      -webkit-box-decoration-break: clone !important;
+    }
+    [data-ks-textbox], [data-ks-element], .ks-sel-active, .ks-cell-single-selected, .ks-table-selected {
+      outline: none !important; box-shadow: none !important;
+    }
+    .ks-a4-paper, .ks-a4-paper * {
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+  </style>
+</head>
+<body class="ks-printing-modal">
+  <div class="ks-print-modal-root">
+    <div class="ks-print-modal-card">
+      <div class="ks-print-modal-body">
+        <div class="ks-print-modal-desk">
+          <div class="ks-print-modal-canvas">
+            <div class="ks-print-paper-wrap">
+              ${clone.outerHTML}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+/**
+ * Generates a 100% TRUE VECTOR Khmer PDF via Cloudflare Browser Rendering (/api/staff/export-pdf)
+ * and downloads it directly with 1 click (NO Chrome Print Preview dialog, selectable real Khmer text!).
+ */
+export async function exportPaperToVectorPdf(
+  paperEl: HTMLElement,
+  exportFileName: string,
+  opts: VectorPdfExportOptions
+): Promise<VectorPdfExportResult> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready;
+  }
+  await waitForImagesReady(paperEl);
+
+  const html = buildStandaloneVectorHtml(paperEl, exportFileName, opts);
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (supabase) {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (session?.access_token) {
+      headers.Authorization = `Bearer ${session.access_token}`;
+    }
+  }
+
+  const res = await fetch('/api/staff/export-pdf', {
+    method: 'POST',
+    headers,
+    credentials: 'same-origin',
+    body: JSON.stringify({
+      html,
+      filename: exportFileName,
+      paperWidthMm: opts.paperWidthMm,
+      paperHeightMm: opts.paperHeightMm,
+      landscape: opts.paperWidthMm > opts.paperHeightMm,
+    }),
+  });
+
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as
+      | { configured?: boolean; error?: string }
+      | null;
+    return {
+      ok: false,
+      configured: data?.configured ?? res.status !== 503,
+      error: data?.error || `HTTP ${res.status}`,
+    };
+  }
+
+  const blob = await res.blob();
+  if (blob.size === 0) {
+    return { ok: false, configured: true, error: 'Server returned an empty PDF.' };
+  }
+  triggerBlobDownload(blob, `${exportFileName}.pdf`);
+  return { ok: true, configured: true };
 }

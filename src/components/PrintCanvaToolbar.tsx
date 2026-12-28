@@ -466,7 +466,7 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
     if (isTextbox && tb) {
       onUpdateTextbox(tb.id, { highlightColor: c === 'transparent' ? undefined : c });
     } else if (elKind) {
-      onUpdateElementStyle(elKind, elId, { bgColor: c === 'transparent' ? undefined : c });
+      onUpdateElementStyle(elKind, elId, { bgColor: c === 'transparent' ? 'transparent' : c });
     }
   };
 

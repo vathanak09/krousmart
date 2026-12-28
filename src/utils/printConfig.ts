@@ -1734,7 +1734,8 @@ export function buildDynamicTableOverrideCss(cfg: GlobalPrintConfig): string {
     chunks.push(`.ks-a4-paper table[data-ks-auto-table="${tIdx}"] th, .ks-a4-paper table[data-ks-auto-table="${tIdx}"] td { ${body} }`);
   }
 
-  // Single-cell style overrides (highest specificity so 1 cell overrides col/row/table/zebra!)
+  // Single-cell & custom multi-cell style overrides (highest specificity so cells override col/row/table/zebra!)
+  const CELL_CHILD_TEXT_PROPS = /^(color|font-family|font-size|font-weight|font-style|text-decoration|letter-spacing|line-height)\s*:/i;
   for (const [cKey, st] of Object.entries(cfg.cellStyles || {})) {
     if (!st) continue;
     const m = /^t(\d+)_r(\d+)_c(\d+)$/.exec(cKey);
@@ -1744,9 +1745,12 @@ export function buildDynamicTableOverrideCss(cfg: GlobalPrintConfig): string {
     const cNum = Number(m[3]) + 1;
     const rules = cssRulesFromElementStyle(st, bw, false);
     if (rules.length === 0) continue;
-    chunks.push(
-      `.ks-a4-paper table[data-ks-auto-table="${tIdx}"] tr[data-ks-auto-row="${rIdx}"] > *:nth-child(${cNum}) { ${rules.join(' ')} }`
-    );
+    const sel = `.ks-a4-paper table[data-ks-auto-table="${tIdx}"] tr[data-ks-auto-row="${rIdx}"] > *:nth-child(${cNum})`;
+    chunks.push(`${sel} { ${rules.join(' ')} }`);
+    const childTextRules = rules.filter((r) => CELL_CHILD_TEXT_PROPS.test(r.trim()));
+    if (childTextRules.length > 0) {
+      chunks.push(`${sel} * { ${childTextRules.join(' ')} }`);
+    }
   }
 
   // Google Sheets-style table formatting rules (alternating colors, border presets, wrapping, vertical align, collapsed groups)

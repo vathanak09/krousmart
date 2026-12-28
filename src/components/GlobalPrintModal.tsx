@@ -1354,7 +1354,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, activeEditingTbId, selectedTextboxIds, handleUndo, handleRedo, handleConvertToTable, selection, updateCfg]);
 
-  // Update per-cell, per-column, per-row, per-table, or per-region style override
+  // Update per-cell (single OR full multi-cell cellRange!), per-column, per-row, per-table, or per-region style override
   const handleUpdateElementStyle = useCallback(
     (
       kind: 'col' | 'row' | 'region' | 'cell' | 'table',
@@ -1373,6 +1373,26 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             ? 'tableStyles'
             : 'regionStyles';
         const map = { ...((prev[key] as Record<string, PrintElementStyle> | undefined) || {}) };
+
+        // When multiple custom cells are selected via drag / Shift+Click / multi-select, apply formatting to ALL of them!
+        if (
+          kind === 'cell' &&
+          cellRange &&
+          (cellRange.endRow > cellRange.startRow || cellRange.endCol > cellRange.startCol)
+        ) {
+          for (let r = cellRange.startRow; r <= cellRange.endRow; r++) {
+            for (let c = cellRange.startCol; c <= cellRange.endCol; c++) {
+              const cellId = `t${cellRange.tableIdx}_r${r}_c${c}`;
+              if (patch === null) {
+                delete map[cellId];
+              } else {
+                map[cellId] = { ...(map[cellId] || {}), ...patch };
+              }
+            }
+          }
+          return { ...prev, [key]: map };
+        }
+
         if (patch === null) {
           delete map[id];
         } else {
@@ -1381,7 +1401,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         return { ...prev, [key]: map };
       });
     },
-    [updateCfg]
+    [updateCfg, cellRange]
   );
 
   // TextBox CRUD
@@ -2089,12 +2109,31 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         window.getSelection()?.removeAllRanges();
       }
       anchorCellRef.current = { tableIdx: d.tableIdx, row: d.startRow, col: d.startCol };
+      const minR = Math.min(d.startRow, hit.rIdx);
+      const maxR = Math.max(d.startRow, hit.rIdx);
+      const minC = Math.min(d.startCol, hit.cIdx);
+      const maxC = Math.max(d.startCol, hit.cIdx);
+      const rCount = maxR - minR + 1;
+      const cCount = maxC - minC + 1;
       setCellRange({
         tableIdx: d.tableIdx,
-        startRow: Math.min(d.startRow, hit.rIdx),
-        endRow: Math.max(d.startRow, hit.rIdx),
-        startCol: Math.min(d.startCol, hit.cIdx),
-        endCol: Math.max(d.startCol, hit.cIdx),
+        startRow: minR,
+        endRow: maxR,
+        startCol: minC,
+        endCol: maxC,
+      });
+      // Keep selection synced to the custom cell range so Canva Toolbar & Inspector format ALL selected cells!
+      setSelection({
+        kind: 'cell',
+        tableIdx: d.tableIdx,
+        rowIndex: minR,
+        colIndex: minC,
+        cellKey: `t${d.tableIdx}_r${minR}_c${minC}`,
+        label: `${rCount}×${cCount} (${rCount * cCount} ប្រអប់)`,
+        colIdFallback: `t${d.tableIdx}_c${minC}`,
+        colLabelFallback: `ជួរឈរទី ${minC + 1}`,
+        rowIdFallback: `t${d.tableIdx}_r${minR}`,
+        rowLabelFallback: `ជួរដេកទី ${minR + 1}`,
       });
     }
   };
@@ -2148,17 +2187,32 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       if (extendSelection && anchorCellRef.current) {
         window.getSelection()?.removeAllRanges();
         const a = anchorCellRef.current;
-        const rows = Math.abs(rIdx - a.row) + 1;
-        const cols = Math.abs(cIdx - a.col) + 1;
+        const minR = Math.min(a.row, rIdx);
+        const maxR = Math.max(a.row, rIdx);
+        const minC = Math.min(a.col, cIdx);
+        const maxC = Math.max(a.col, cIdx);
+        const rows = maxR - minR + 1;
+        const cols = maxC - minC + 1;
         setCellRange({
           tableIdx: tIdx,
-          startRow: Math.min(a.row, rIdx),
-          endRow: Math.max(a.row, rIdx),
-          startCol: Math.min(a.col, cIdx),
-          endCol: Math.max(a.col, cIdx),
+          startRow: minR,
+          endRow: maxR,
+          startCol: minC,
+          endCol: maxC,
         });
-        setActiveTab('table');
-        showNotice(`បានជ្រើស ${rows}×${cols} (${rows * cols} ប្រអប់) — ចុច Merge / Group!`);
+        setSelection({
+          kind: 'cell',
+          tableIdx: tIdx,
+          rowIndex: minR,
+          colIndex: minC,
+          cellKey: `t${tIdx}_r${minR}_c${minC}`,
+          label: `${rows}×${cols} (${rows * cols} ប្រអប់)`,
+          colIdFallback: `t${tIdx}_c${minC}`,
+          colLabelFallback: colLabel || `ជួរឈរទី ${minC + 1}`,
+          rowIdFallback: `t${tIdx}_r${minR}`,
+          rowLabelFallback: rowLabel || `ជួរដេកទី ${minR + 1}`,
+        });
+        showNotice(`បានជ្រើស ${rows}×${cols} (${rows * cols} ប្រអប់) — កែម៉ូដនៅរបារខាងលើ ឬ Merge/Group!`);
         return;
       }
 
@@ -2166,6 +2220,18 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       setCellRange({ tableIdx: tIdx, startRow: rIdx, endRow: rIdx, startCol: cIdx, endCol: cIdx });
 
       if (multiSelectMode) {
+        setSelection({
+          kind: 'cell',
+          tableIdx: tIdx,
+          rowIndex: rIdx,
+          colIndex: cIdx,
+          cellKey: `t${tIdx}_r${rIdx}_c${cIdx}`,
+          label: `ក្រឡា R${rIdx + 1}:C${cIdx + 1}`,
+          colIdFallback: colId || `t${tIdx}_c${cIdx}`,
+          colLabelFallback: colLabel || `ជួរឈរទី ${cIdx + 1}`,
+          rowIdFallback: rowId || `t${tIdx}_r${rIdx}`,
+          rowLabelFallback: rowLabel || `ជួរដេកទី ${rIdx + 1}`,
+        });
         setActiveTab('table');
         showNotice(`បានជ្រើសចំណុចចាប់ផ្ដើម R${rIdx + 1}:C${cIdx + 1} — ចុចប្រអប់ទី ២`);
         return;
@@ -4299,10 +4365,34 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           <div className="ks-print-modal-desk flex-1 min-h-0 flex flex-col bg-slate-200/85 overflow-hidden">
             {/* Conditional Contextual Multi-Cell Bar (ONLY shown when 2+ cells are selected!) */}
             {cellRange && (cellRange.endRow > cellRange.startRow || cellRange.endCol > cellRange.startCol) && (
-              <div className="shrink-0 flex items-center justify-center gap-1.5 px-2 py-1 bg-sky-50 border-b border-sky-200 text-[10.5px] font-extrabold text-sky-950 no-print">
+              <div className="shrink-0 flex flex-wrap items-center justify-center gap-1.5 px-2 py-1 bg-sky-50 border-b border-sky-200 text-[10.5px] font-extrabold text-sky-950 no-print">
                 <span>
                   ⊞ {cellRange.endRow - cellRange.startRow + 1}×{cellRange.endCol - cellRange.startCol + 1}
                 </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleUpdateElementStyle(
+                      'cell',
+                      `t${cellRange.tableIdx}_r${cellRange.startRow}_c${cellRange.startCol}`,
+                      {
+                        bold: !cfg.cellStyles?.[`t${cellRange.tableIdx}_r${cellRange.startRow}_c${cellRange.startCol}`]?.bold,
+                      }
+                    )
+                  }
+                  className="rounded-md bg-white border border-sky-300 px-1.5 py-0.5 text-sky-900 hover:bg-sky-100"
+                  title="ដិត (Bold) គ្រប់ប្រអប់ដែលជ្រើស"
+                >
+                  B
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('select')}
+                  className="rounded-md bg-white border border-sky-300 px-2 py-0.5 text-sky-900 hover:bg-sky-100"
+                  title="បើកផ្ទាំងកែម៉ូដលម្អិត"
+                >
+                  កែម៉ូដ
+                </button>
                 <button
                   type="button"
                   onClick={handleMergeSelectedCells}
@@ -4316,6 +4406,20 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   className="rounded-md bg-white border border-sky-300 px-2 py-0.5 text-sky-900 hover:bg-sky-50"
                 >
                   Group
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleUpdateElementStyle(
+                      'cell',
+                      `t${cellRange.tableIdx}_r${cellRange.startRow}_c${cellRange.startCol}`,
+                      null
+                    )
+                  }
+                  className="rounded-md bg-white border border-rose-200 px-1.5 py-0.5 text-rose-700 hover:bg-rose-50"
+                  title="លុបម៉ូដលើគ្រប់ប្រអប់ដែលជ្រើស"
+                >
+                  ↺
                 </button>
                 <button
                   type="button"

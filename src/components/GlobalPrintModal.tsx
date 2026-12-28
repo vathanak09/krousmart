@@ -488,14 +488,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const buildDynamicPageCss = useCallback(
     (overlayHeightMm: number) => {
-      const innerPrintW = Math.max(40, paperWidthMm - cfg.marginLeftMm - cfg.marginRightMm);
       const manualBreakCss = (cfg.manualPageBreaks || [])
         .map(
           (mb) =>
             `.ks-a4-paper table[data-ks-auto-table="${mb.tableIdx}"] tr[data-ks-auto-row="${mb.beforeRowIndex}"] { break-before: page !important; page-break-before: always !important; }`
         )
         .join('\n');
-      return `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm; } body.ks-printing-modal .ks-a4-content { width: ${innerPrintW}mm !important; max-width: ${innerPrintW}mm !important; } body.ks-printing-modal .ks-print-overlay-layer { top: -${cfg.marginTopMm}mm !important; left: -${cfg.marginLeftMm}mm !important; right: auto !important; bottom: auto !important; width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; height: 0 !important; overflow-x: clip !important; overflow-y: visible !important; contain: inline-size !important; clip-path: inset(0 0 -${overlayHeightMm.toFixed(2)}mm 0) !important; --ks-overlay-h: ${overlayHeightMm.toFixed(2)}mm !important; }\n${manualBreakCss}\n}`;
+      // Use @page { margin: 0mm } + top:0/left:0 overlay so Chrome Print Preview & Save-as-PDF
+      // NEVER drift -marginMm left/up when Margins=None or custom browser defaults apply.
+      return `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: 0mm !important; } body.ks-printing-modal .ks-a4-paper { width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; padding: 0 !important; margin: 0 !important; } body.ks-printing-modal .ks-a4-content-shell { width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; padding: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm !important; box-sizing: border-box !important; box-decoration-break: clone !important; -webkit-box-decoration-break: clone !important; } body.ks-printing-modal .ks-print-overlay-layer { top: 0 !important; left: 0 !important; right: auto !important; bottom: auto !important; width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; height: 0 !important; overflow-x: clip !important; overflow-y: visible !important; clip-path: inset(0 0 -${overlayHeightMm.toFixed(2)}mm 0) !important; --ks-overlay-h: ${overlayHeightMm.toFixed(2)}mm !important; }\n${manualBreakCss}\n}`;
     },
     [
       paperWidthMm,
@@ -4338,7 +4339,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   onClick={canEdit ? handlePaperClick : undefined}
                   onContextMenu={canEdit ? handlePaperContextMenu : undefined}
                   className={`ks-a4-paper bg-white shadow-xl border border-slate-300/80 ${
-                    exportingPng ? 'overflow-clip' : ''
+                    exportingPng ? 'ks-exporting-png' : ''
                   } ${
                     canEdit && !exportingPng ? 'ks-a4-interactive' : ''
                   } ${cfg.colorMode === 'bw' ? 'ks-bw-print' : ''}`}
@@ -4412,18 +4413,22 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     />
                   </div>
 
+                  {/* Outer shell carries margins in @media print (at zoom:1) so CSS zoom NEVER shrinks print margins! */}
                   <div
-                    ref={contentRef}
-                    className={`ks-a4-content ${cfg.transparentReportBg !== false ? 'ks-transparent-bg' : ''}`}
-                    style={{
-                      position: 'relative',
-                      zIndex: 1,
-                      ...(Math.abs(effectiveContentZoom - 1) > 0.002
-                        ? { zoom: effectiveContentZoom }
-                        : {}),
-                    }}
+                    className="ks-a4-content-shell"
+                    style={{ position: 'relative', zIndex: 1 }}
                   >
-                    {renderContent(resolvedCfg)}
+                    <div
+                      ref={contentRef}
+                      className={`ks-a4-content ${cfg.transparentReportBg !== false ? 'ks-transparent-bg' : ''}`}
+                      style={
+                        Math.abs(effectiveContentZoom - 1) > 0.002
+                          ? { zoom: effectiveContentZoom }
+                          : undefined
+                      }
+                    >
+                      {renderContent(resolvedCfg)}
+                    </div>
                   </div>
 
                   {/* Floating Whole-Table Select Handle (like MS Word table handle!) */}

@@ -411,10 +411,9 @@ input[type="number"].no-spinner {
   }
 
   body.ks-printing-modal .ks-a4-content {
-    width: auto !important;
+    width: 100% !important;
     max-width: none !important;
     box-sizing: border-box !important;
-    padding-bottom: 1.5mm !important;
   }
 
   body.ks-printing-modal .ks-a4-paper,
@@ -631,6 +630,26 @@ input[type="number"].no-spinner {
 
 .ks-a4-paper {
   position: relative;
+}
+
+/* Never show horizontal/vertical scrollbars inside paper sheets (Print Studio, PNG, PDF, Print) */
+.ks-a4-paper .overflow-x-auto {
+  overflow: visible !important;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+.ks-a4-paper .overflow-x-auto::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+/* Pure paper sheet during PNG capture: strip preview border/shadow and clip only outside canvas */
+.ks-a4-paper.ks-exporting-png {
+  border: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  overflow: clip !important;
 }
 
 /* Transparent-by-default report layer so behind-layer R2 frames, corners & watermarks show through.

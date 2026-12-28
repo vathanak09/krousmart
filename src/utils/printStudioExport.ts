@@ -130,6 +130,9 @@ export async function capturePaperCanvas(
       transform: 'none',
       transformOrigin: 'top left',
       margin: '0',
+      border: 'none',
+      boxShadow: 'none',
+      borderRadius: '0',
       overflow: 'clip',
     },
   });

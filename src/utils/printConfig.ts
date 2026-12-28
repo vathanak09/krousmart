@@ -339,6 +339,203 @@ export interface PrintTextboxObject {
   autoHideInPrint?: boolean;
 }
 
+export type PrintElementCategory = 'frame' | 'corner' | 'badge' | 'logo' | 'divider' | 'other';
+
+export interface PrintR2Asset {
+  id: string;
+  key: string;
+  url: string;
+  label: string;
+  category: PrintElementCategory;
+  mimeType: string;
+  bytes: number;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  createdAt: string;
+  uploadedBy?: string;
+}
+
+export interface PrintElementObject {
+  id: string;
+  assetId?: string;
+  assetKey?: string;
+  url: string;
+  mimeType: string;
+  label: string;
+  category?: PrintElementCategory;
+  xPct: number;
+  yPct: number;
+  widthPct: number;
+  heightPct: number;
+  keepAspectRatio?: boolean;
+  rotationDeg: number;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  /** Original defaults stored for 1-click Reset */
+  defaultXPct?: number;
+  defaultYPct?: number;
+  defaultWidthPct?: number;
+  defaultHeightPct?: number;
+  opacity?: number;
+  objectFit?: 'contain' | 'fill' | 'cover';
+  flipX?: boolean;
+  flipY?: boolean;
+  grayscaleInBw?: boolean;
+  borderColor?: string;
+  borderWidthPx?: number;
+  strokeStyle?: PrintBorderStyle;
+  borderRadiusPx?: number;
+  shadow?: 'none' | 'soft' | 'strong';
+  zIndex: number;
+  wrapLayer?: 'front' | 'behind';
+  groupId?: string;
+  locked?: boolean;
+  hidden?: boolean;
+  autoHideInPrint?: boolean;
+}
+
+export function createElementObjectFromAsset(
+  asset: PrintR2Asset,
+  existingElements: PrintElementObject[],
+  paperW: number,
+  paperH: number,
+  mode: 'normal' | 'full_frame' | 'inner_frame' = 'normal',
+  margins?: { top: number; right: number; bottom: number; left: number }
+): PrintElementObject {
+  const maxZ = existingElements.reduce((m, e) => Math.max(m, e.zIndex || 10), 10);
+  const id = `pel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  if (mode === 'full_frame') {
+    return {
+      id,
+      assetId: asset.id,
+      assetKey: asset.key,
+      url: asset.url,
+      mimeType: asset.mimeType,
+      label: asset.label,
+      category: asset.category,
+      xPct: 0,
+      yPct: 0,
+      widthPct: 100,
+      heightPct: 100,
+      defaultXPct: 0,
+      defaultYPct: 0,
+      defaultWidthPct: 100,
+      defaultHeightPct: 100,
+      keepAspectRatio: false,
+      objectFit: 'fill',
+      rotationDeg: 0,
+      naturalWidth: asset.naturalWidth,
+      naturalHeight: asset.naturalHeight,
+      opacity: 100,
+      flipX: false,
+      flipY: false,
+      grayscaleInBw: true,
+      borderColor: '#000000',
+      borderWidthPx: 0,
+      strokeStyle: 'solid',
+      borderRadiusPx: 0,
+      shadow: 'none',
+      zIndex: 1,
+      wrapLayer: 'behind',
+      locked: false,
+      hidden: false,
+      autoHideInPrint: false,
+    };
+  }
+
+  if (mode === 'inner_frame' && margins) {
+    const xPct = Number(((margins.left / paperW) * 100).toFixed(2));
+    const yPct = Number(((margins.top / paperH) * 100).toFixed(2));
+    const wPct = Number((((paperW - margins.left - margins.right) / paperW) * 100).toFixed(2));
+    const hPct = Number((((paperH - margins.top - margins.bottom) / paperH) * 100).toFixed(2));
+    return {
+      id,
+      assetId: asset.id,
+      assetKey: asset.key,
+      url: asset.url,
+      mimeType: asset.mimeType,
+      label: asset.label,
+      category: asset.category,
+      xPct,
+      yPct,
+      widthPct: wPct,
+      heightPct: hPct,
+      defaultXPct: xPct,
+      defaultYPct: yPct,
+      defaultWidthPct: wPct,
+      defaultHeightPct: hPct,
+      keepAspectRatio: false,
+      objectFit: 'fill',
+      rotationDeg: 0,
+      naturalWidth: asset.naturalWidth,
+      naturalHeight: asset.naturalHeight,
+      opacity: 100,
+      flipX: false,
+      flipY: false,
+      grayscaleInBw: true,
+      borderColor: '#000000',
+      borderWidthPx: 0,
+      strokeStyle: 'solid',
+      borderRadiusPx: 0,
+      shadow: 'none',
+      zIndex: 1,
+      wrapLayer: 'behind',
+      locked: false,
+      hidden: false,
+      autoHideInPrint: false,
+    };
+  }
+
+  // Normal placement keeping exact natural aspect ratio
+  const natW = asset.naturalWidth && asset.naturalWidth > 0 ? asset.naturalWidth : 400;
+  const natH = asset.naturalHeight && asset.naturalHeight > 0 ? asset.naturalHeight : 400;
+  const aspect = natW / natH;
+  const widthPct = asset.category === 'divider' ? 50 : asset.category === 'logo' ? 14 : 22;
+  const widthMm = (widthPct / 100) * paperW;
+  const heightMm = widthMm / Math.max(0.1, aspect);
+  const heightPct = Number(Math.max(4, Math.min(80, (heightMm / paperH) * 100)).toFixed(2));
+  const xPct = Number(Math.max(2, Math.min(96 - widthPct, 50 - widthPct / 2)).toFixed(2));
+  const yPct = Number(Math.max(2, Math.min(90 - heightPct, 12 + (existingElements.length % 4) * 5)).toFixed(2));
+
+  return {
+    id,
+    assetId: asset.id,
+    assetKey: asset.key,
+    url: asset.url,
+    mimeType: asset.mimeType,
+    label: asset.label,
+    category: asset.category,
+    xPct,
+    yPct,
+    widthPct,
+    heightPct,
+    defaultXPct: xPct,
+    defaultYPct: yPct,
+    defaultWidthPct: widthPct,
+    defaultHeightPct: heightPct,
+    keepAspectRatio: true,
+    objectFit: 'contain',
+    rotationDeg: 0,
+    naturalWidth: natW,
+    naturalHeight: natH,
+    opacity: 100,
+    flipX: false,
+    flipY: false,
+    grayscaleInBw: true,
+    borderColor: '#000000',
+    borderWidthPx: 0,
+    strokeStyle: 'solid',
+    borderRadiusPx: 0,
+    shadow: 'none',
+    zIndex: maxZ + 1,
+    wrapLayer: 'front',
+    locked: false,
+    hidden: false,
+    autoHideInPrint: false,
+  };
+}
+
 export interface PrintLiveDataField {
   key: string;
   label: string;
@@ -418,6 +615,11 @@ export type PrintSelection =
   | {
       kind: 'textbox';
       id: string;
+    }
+  | {
+      kind: 'element';
+      id: string;
+      label?: string;
     };
 
 export interface GlobalPrintConfig {
@@ -473,6 +675,7 @@ export interface GlobalPrintConfig {
   regionStyles: Record<string, PrintElementStyle>;
   tableSheet?: PrintTableSheetConfig;
   textboxes: PrintTextboxObject[];
+  elements?: PrintElementObject[];
   customVars: PrintCustomVar[];
 
   // Official Khmer header / footer & dates
@@ -664,6 +867,7 @@ export function createDefaultPrintConfig(
     regionStyles: {},
     tableSheet: {},
     textboxes: [],
+    elements: [],
     customVars: [],
 
     deptLine1: settings.departmentName || 'មន្ទីរអប់រំ យុវជន និងកីឡា',
@@ -758,6 +962,7 @@ export function loadSavedPrintConfig(
       tableStyles: eff.tableStyles && typeof eff.tableStyles === 'object' ? eff.tableStyles : {},
       regionStyles: eff.regionStyles && typeof eff.regionStyles === 'object' ? eff.regionStyles : {},
       textboxes: Array.isArray(eff.textboxes) ? eff.textboxes : [],
+      elements: Array.isArray(eff.elements) ? eff.elements : [],
       customVars: Array.isArray(eff.customVars) ? eff.customVars : [],
     };
   } catch {
@@ -864,6 +1069,7 @@ export function extractTemplateSnapshot(cfg: GlobalPrintConfig): Partial<GlobalP
     regionStyles: cfg.regionStyles,
     tableSheet: cfg.tableSheet,
     textboxes: Array.isArray(cfg.textboxes) ? cfg.textboxes : [],
+    elements: Array.isArray(cfg.elements) ? cfg.elements : [],
     customVars: Array.isArray(cfg.customVars) ? cfg.customVars : [],
     manualPageBreaks: Array.isArray(cfg.manualPageBreaks) ? cfg.manualPageBreaks : [],
   };

@@ -354,6 +354,78 @@ export async function deleteObjectFromR2(objectKey: string, configOverride?: R2C
 }
 
 /**
+ * Pure SigV4 GET helper for reading small JSON/manifest objects from Cloudflare R2.
+ * Returns null if the object does not exist (HTTP 404).
+ */
+export async function getObjectFromR2(
+  objectKey: string,
+  configOverride?: R2Config
+): Promise<{ body: Buffer; contentType: string; etag?: string } | null> {
+  const config = configOverride || getR2Config();
+  if (!config) return null;
+  const now = new Date();
+  const { amzDate, dateStamp } = formatAmzDate(now);
+  const host = `${config.accountId}.r2.cloudflarestorage.com`;
+  const cleanKey = objectKey.replace(/^\/+/, '');
+  const canonicalUri = `/${encodeURIComponent(config.bucketName)}/${encodeObjectPath(cleanKey)}`;
+  const region = 'auto';
+  const service = 's3';
+
+  const canonicalHeaders =
+    `host:${host}\n` +
+    `x-amz-content-sha256:${EMPTY_SHA256_HEX}\n` +
+    `x-amz-date:${amzDate}\n`;
+  const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
+
+  const canonicalRequest = [
+    'GET',
+    canonicalUri,
+    '',
+    canonicalHeaders,
+    signedHeaders,
+    EMPTY_SHA256_HEX,
+  ].join('\n');
+
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join('\n');
+
+  const kSigning = deriveSigningKey(config.secretAccessKey, dateStamp, region, service);
+  const signature = crypto
+    .createHmac('sha256', kSigning)
+    .update(stringToSign, 'utf8')
+    .digest('hex');
+
+  const authorization =
+    `AWS4-HMAC-SHA256 Credential=${config.accessKeyId}/${credentialScope}, ` +
+    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  const res = await fetch(`https://${host}${canonicalUri}`, {
+    method: 'GET',
+    headers: {
+      'x-amz-content-sha256': EMPTY_SHA256_HEX,
+      'x-amz-date': amzDate,
+      Authorization: authorization,
+    },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`R2 get failed (HTTP ${res.status}): ${text.slice(0, 180)}`);
+  }
+  const ab = await res.arrayBuffer();
+  return {
+    body: Buffer.from(ab),
+    contentType: res.headers.get('content-type') || 'application/octet-stream',
+    etag: res.headers.get('etag') || undefined,
+  };
+}
+
+/**
  * Deletes both `-thumb` and `-orig` R2 objects for any matching URLs strictly inside `allowedPrefix`.
  * Silently ignores non-R2 URLs, missing env config, and keys outside the caller's tenant prefix.
  */

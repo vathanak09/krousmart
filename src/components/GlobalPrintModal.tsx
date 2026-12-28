@@ -19,6 +19,7 @@ import {
   Printer,
   Redo2,
   RotateCcw,
+  Sparkles,
   Star,
   Table2,
   Trash2,
@@ -43,6 +44,7 @@ import {
   computeAutoFitPrintPatch,
   createDefaultPrintConfig,
   createDefaultTextbox,
+  createElementObjectFromAsset,
   extractElementStyleSnapshot,
   extractTemplateSnapshot,
   extractTextboxStyleSnapshot,
@@ -58,11 +60,13 @@ import {
   PaperSizeKey,
   PrintBorderSideRule,
   PrintCustomVar,
+  PrintElementObject,
   PrintElementStyle,
   PrintFitMode,
   PrintLiveDataField,
   PrintManualPageBreak,
   PrintPreset,
+  PrintR2Asset,
   PrintRegionId,
   PrintSelection,
   PrintStyleSnapshot,
@@ -82,6 +86,8 @@ import {
 } from '../utils/printConfig';
 import { AppDatePicker } from './ui/SystemControls';
 import { PrintCanvasOverlay, RichSelectionHandle } from './PrintCanvasOverlay';
+import { PrintElementsOverlay } from './PrintElementsOverlay';
+import { PrintElementsPanel } from './PrintElementsPanel';
 import { PrintCanvaToolbar } from './PrintCanvaToolbar';
 import {
   escapeHtml,
@@ -141,7 +147,7 @@ interface GlobalPrintModalProps {
   renderContent: (cfg: GlobalPrintConfig) => React.ReactNode;
 }
 
-type PrintTab = 'data' | 'select' | 'page' | 'font' | 'table' | 'header';
+type PrintTab = 'data' | 'elements' | 'select' | 'page' | 'font' | 'table' | 'header';
 
 const TITLE_COLOR_SWATCHES = ['#1d4ed8', '#0f172a', '#b91c1c', '#047857', '#6d28d9'];
 const MAX_HISTORY = 35;
@@ -1502,6 +1508,156 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     [updateCfg]
   );
 
+  // ==================== R2 ELEMENTS HANDLERS ====================
+  const handleAddElement = useCallback(
+    (asset: PrintR2Asset, mode: 'normal' | 'full_frame' | 'inner_frame' = 'normal') => {
+      const created = createElementObjectFromAsset(
+        asset,
+        cfg.elements || [],
+        paperWidthMm,
+        paperMinHeightMm,
+        mode,
+        {
+          top: cfg.marginTopMm,
+          right: cfg.marginRightMm,
+          bottom: cfg.marginBottomMm,
+          left: cfg.marginLeftMm,
+        }
+      );
+      updateCfg((prev) => ({
+        ...prev,
+        elements: [...(prev.elements || []), created],
+      }));
+      setSelection({ kind: 'element', id: created.id, label: created.label });
+      setSelectedTextboxIds([]);
+      setActiveTab('select');
+    },
+    [
+      cfg.elements,
+      cfg.marginBottomMm,
+      cfg.marginLeftMm,
+      cfg.marginRightMm,
+      cfg.marginTopMm,
+      paperMinHeightMm,
+      paperWidthMm,
+      updateCfg,
+    ]
+  );
+
+  const handleUpdateElement = useCallback(
+    (id: string, patch: Partial<PrintElementObject>, commitHistory = true) => {
+      updateCfg(
+        (prev) => ({
+          ...prev,
+          elements: (prev.elements || []).map((el) => (el.id === id ? { ...el, ...patch } : el)),
+        }),
+        commitHistory
+      );
+    },
+    [updateCfg]
+  );
+
+  const handleDuplicateElement = useCallback(
+    (id: string) => {
+      const src = (cfg.elements || []).find((x) => x.id === id);
+      if (!src) return;
+      const copy: PrintElementObject = {
+        ...src,
+        id: `el_obj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        xPct: Math.min(90, src.xPct + 3),
+        yPct: Math.min(90, src.yPct + 3),
+        locked: false,
+      };
+      updateCfg((prev) => ({
+        ...prev,
+        elements: [...(prev.elements || []), copy],
+      }));
+      setSelection({ kind: 'element', id: copy.id, label: copy.label });
+    },
+    [cfg.elements, updateCfg]
+  );
+
+  const handleDeleteElement = useCallback(
+    (id: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        elements: (prev.elements || []).filter((el) => el.id !== id),
+      }));
+      setSelection((sel) => (sel?.kind === 'element' && sel.id === id ? null : sel));
+    },
+    [updateCfg]
+  );
+
+  const handleResetElement = useCallback(
+    (id: string, scope: 'all' | 'pos' | 'size' | 'rot' | 'style' = 'all') => {
+      updateCfg((prev) => ({
+        ...prev,
+        elements: (prev.elements || []).map((el) => {
+          if (el.id !== id) return el;
+          const next = { ...el };
+          if (scope === 'all' || scope === 'pos') {
+            next.xPct = el.defaultXPct ?? 35;
+            next.yPct = el.defaultYPct ?? 20;
+          }
+          if (scope === 'all' || scope === 'size') {
+            next.widthPct = el.defaultWidthPct ?? 25;
+            next.heightPct = el.defaultHeightPct ?? 20;
+          }
+          if (scope === 'all' || scope === 'rot') {
+            next.rotationDeg = 0;
+            next.flipX = false;
+            next.flipY = false;
+          }
+          if (scope === 'all' || scope === 'style') {
+            next.opacity = 1;
+            next.shadow = 'none';
+            next.borderWidthPx = 0;
+          }
+          return next;
+        }),
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleToggleLockElement = useCallback(
+    (id: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        elements: (prev.elements || []).map((el) =>
+          el.id === id ? { ...el, locked: !el.locked } : el
+        ),
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleToggleHideElement = useCallback(
+    (id: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        elements: (prev.elements || []).map((el) =>
+          el.id === id ? { ...el, hidden: !el.hidden } : el
+        ),
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleToggleLayerElement = useCallback(
+    (id: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        elements: (prev.elements || []).map((el) =>
+          el.id === id
+            ? { ...el, wrapLayer: el.wrapLayer === 'behind' ? 'front' : 'behind' }
+            : el
+        ),
+      }));
+    },
+    [updateCfg]
+  );
+
   const handleBatchUpdateTextboxes = useCallback(
     (updates: Array<{ id: string; patch: Partial<PrintTextboxObject> }>, commitHistory = true) => {
       const map = new Map(updates.map((u) => [u.id, u.patch]));
@@ -2721,6 +2877,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const TABS: Array<{ id: PrintTab; label: string; icon: React.ReactNode }> = [
     { id: 'data', label: 'ទិន្នន័យ', icon: <Database className="h-3.5 w-3.5" /> },
+    { id: 'elements', label: 'ធាតុ', icon: <Sparkles className="h-3.5 w-3.5" /> },
     { id: 'select', label: 'ជ្រើស', icon: <MousePointerClick className="h-3.5 w-3.5" /> },
     { id: 'page', label: 'ទំព័រ', icon: <FileText className="h-3.5 w-3.5" /> },
     { id: 'font', label: 'អក្សរ', icon: <Type className="h-3.5 w-3.5" /> },
@@ -2901,8 +3058,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const controlsContent = (
     <div className="space-y-2 text-[11px]">
-      {/* Desktop Category Tabs (5 compact tabs — ក្បាល merged into ទិន្នន័យ!) */}
-      <div className="hidden lg:grid grid-cols-5 gap-0.5 rounded-xl bg-slate-100 p-0.5">
+      {/* Desktop Category Tabs (6 compact tabs including R2 Elements!) */}
+      <div className="hidden lg:grid grid-cols-6 gap-0.5 rounded-xl bg-slate-100 p-0.5">
         {TABS.map((tab) => (
           <button
             key={tab.id}
@@ -2954,6 +3111,27 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         />
       )}
 
+      {/* TAB: R2 ELEMENTS LIBRARY (Frames, Corners, Stamps, Logos) */}
+      {activeTab === 'elements' && (
+        <PrintElementsPanel
+          elements={cfg.elements || []}
+          selectedElementId={selection?.kind === 'element' ? selection.id : null}
+          canEdit={canEdit}
+          onAddElement={handleAddElement}
+          onSelectElement={(id) => {
+            const found = (cfg.elements || []).find((x) => x.id === id);
+            setSelection({ kind: 'element', id, label: found?.label });
+            setSelectedTextboxIds([]);
+            setActiveTab('select');
+          }}
+          onToggleHide={handleToggleHideElement}
+          onToggleLock={handleToggleLockElement}
+          onResetElement={handleResetElement}
+          onDuplicateElement={handleDuplicateElement}
+          onDeleteElement={handleDeleteElement}
+        />
+      )}
+
       {/* TAB 0: SELECTION / TEXTBOX INSPECTOR */}
       {activeTab === 'select' && (
         <SelectionInspectorPanel
@@ -2980,6 +3158,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           richSelectionMeta={richSelectionMeta}
           onApplyRichSelection={handleApplyRichSelection}
           onClearRichSelection={handleClearRichSelection}
+          onUpdateElement={handleUpdateElement}
+          onResetElement={handleResetElement}
+          onDuplicateElement={handleDuplicateElement}
+          onDeleteElement={handleDeleteElement}
+          onToggleLockElement={handleToggleLockElement}
+          onToggleHideElement={handleToggleHideElement}
+          onToggleLayerElement={handleToggleLayerElement}
+          onOpenElementsTab={() => setActiveTab('elements')}
         />
       )}
 
@@ -3918,6 +4104,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 onToggleGridlines={handleToggleGridlines}
                 onApplyRichOrTextboxStyle={handleApplyRichOrTextboxStyle}
                 onUpdateElementStyle={handleUpdateElementStyle}
+                onUpdateElement={handleUpdateElement}
+                onResetElement={handleResetElement}
+                onDuplicateElement={handleDuplicateElement}
+                onDeleteElement={handleDeleteElement}
+                onToggleLockElement={handleToggleLockElement}
+                onToggleLayerElement={handleToggleLayerElement}
                 onToggleCopyStyle={handleToggleCopyStyle}
               />
             )}
@@ -3992,6 +4184,27 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       onToggleLock={handleToggleLockTextbox}
                       onRichSelectionChange={handleRichSelectionChange}
                       onEditingChange={setActiveEditingTbId}
+                      onCommitDrag={commitPendingDrag}
+                    />
+                    <PrintElementsOverlay
+                      layerFilter="behind"
+                      elements={cfg.elements || []}
+                      selectedId={selection?.kind === 'element' ? selection.id : null}
+                      paperRef={paperRef}
+                      bw={cfg.colorMode === 'bw'}
+                      hideChrome={exportingPng || !canEdit}
+                      onSelect={(id) => {
+                        const found = (cfg.elements || []).find((x) => x.id === id);
+                        setSelection({ kind: 'element', id, label: found?.label });
+                        setSelectedTextboxIds([]);
+                        setActiveTab('select');
+                      }}
+                      onUpdate={handleUpdateElement}
+                      onReset={handleResetElement}
+                      onDuplicate={handleDuplicateElement}
+                      onDelete={handleDeleteElement}
+                      onToggleLock={handleToggleLockElement}
+                      onToggleLayer={handleToggleLayerElement}
                       onCommitDrag={commitPendingDrag}
                     />
                   </div>
@@ -4254,6 +4467,30 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       onEditingChange={setActiveEditingTbId}
                       onCommitDrag={commitPendingDrag}
                     />
+                    <PrintElementsOverlay
+                      layerFilter="front"
+                      elements={cfg.elements || []}
+                      selectedId={selection?.kind === 'element' ? selection.id : null}
+                      paperRef={paperRef}
+                      bw={cfg.colorMode === 'bw'}
+                      hideChrome={exportingPng || !canEdit}
+                      onSelect={(id) => {
+                        const found = (cfg.elements || []).find((x) => x.id === id);
+                        setSelection({ kind: 'element', id, label: found?.label });
+                        setSelectedTextboxIds([]);
+                        setActiveTab('select');
+                        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                          setMobileSheetOpen(true);
+                        }
+                      }}
+                      onUpdate={handleUpdateElement}
+                      onReset={handleResetElement}
+                      onDuplicate={handleDuplicateElement}
+                      onDelete={handleDeleteElement}
+                      onToggleLock={handleToggleLockElement}
+                      onToggleLayer={handleToggleLayerElement}
+                      onCommitDrag={commitPendingDrag}
+                    />
                   </div>
 
                   {/* Interactive Column Width Drag Handle (drag = resize; double-click = Fit to data!) */}
@@ -4317,9 +4554,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
           )}
 
-          {/* Mobile Compact Pinned Bottom Dock (6 spacious items: Text + 5 tabs!) */}
+          {/* Mobile Compact Pinned Bottom Dock (7 spacious items: Text + 6 tabs!) */}
           {canEdit && (
-            <div className="lg:hidden shrink-0 border-t border-slate-200 bg-white px-1 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] grid grid-cols-6 gap-0.5 no-print">
+            <div className="lg:hidden shrink-0 border-t border-slate-200 bg-white px-1 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] grid grid-cols-7 gap-0.5 no-print">
             <button
               type="button"
               onClick={handleAddTextbox}

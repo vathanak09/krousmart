@@ -35,6 +35,7 @@ import { KHMER_GOOGLE_FONTS } from '../utils/khmerFonts';
 import {
   GlobalPrintConfig,
   PrintBorderStyle,
+  PrintElementObject,
   PrintElementStyle,
   PrintLiveDataField,
   PrintRegionId,
@@ -271,6 +272,14 @@ interface SelectionInspectorPanelProps {
   richSelectionMeta?: { tbId: string; text: string } | null;
   onApplyRichSelection?: (patch: RichTextStylePatch) => boolean;
   onClearRichSelection?: () => void;
+  onUpdateElement?: (id: string, patch: Partial<PrintElementObject>, commit?: boolean) => void;
+  onResetElement?: (id: string, scope?: 'all' | 'pos' | 'size' | 'rot' | 'style') => void;
+  onDuplicateElement?: (id: string) => void;
+  onDeleteElement?: (id: string) => void;
+  onToggleLockElement?: (id: string) => void;
+  onToggleHideElement?: (id: string) => void;
+  onToggleLayerElement?: (id: string) => void;
+  onOpenElementsTab?: () => void;
 }
 
 export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = ({
@@ -297,6 +306,14 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
   richSelectionMeta,
   onApplyRichSelection,
   onClearRichSelection,
+  onUpdateElement,
+  onResetElement,
+  onDuplicateElement,
+  onDeleteElement,
+  onToggleLockElement,
+  onToggleHideElement,
+  onToggleLayerElement,
+  onOpenElementsTab,
 }) => {
   const [tbSubTab, setTbSubTab] = useState<'text' | 'box' | 'layout'>('text');
   const [nudgeStep, setNudgeStep] = useState<number>(1);
@@ -1698,6 +1715,233 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
             </div>
           </div>
         )}
+      </div>
+    );
+  }
+
+  // R2 ELEMENT (PNG / SVG / WebP) INSPECTOR
+  if (selection.kind === 'element') {
+    const elObj = (cfg.elements || []).find((x) => x.id === selection.id);
+    if (!elObj) {
+      return (
+        <div className="p-3 text-center text-xs text-slate-400">
+          រកមិនឃើញធាតុនេះទេ។{' '}
+          {onOpenElementsTab && (
+            <button type="button" onClick={onOpenElementsTab} className="text-indigo-600 font-bold underline">
+              បើកបណ្ណាល័យធាតុ
+            </button>
+          )}
+        </div>
+      );
+    }
+    const updEl = (patch: Partial<PrintElementObject>, commit = true) =>
+      onUpdateElement?.(elObj.id, patch, commit);
+
+    return (
+      <div className="space-y-3 text-xs">
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-2.5 flex items-center gap-2">
+          <img
+            src={elObj.url}
+            alt={elObj.label}
+            className="w-10 h-10 object-contain rounded bg-white border border-indigo-100 shrink-0"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-[10px] font-bold uppercase text-indigo-700">ធាតុ R2 (Element)</div>
+            <div className="font-extrabold text-slate-900 truncate">{elObj.label}</div>
+          </div>
+          <div className="flex gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => onToggleHideElement?.(elObj.id)}
+              className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600"
+              title={elObj.hidden ? 'បង្ហាញ' : 'លាក់'}
+            >
+              {elObj.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => onToggleLockElement?.(elObj.id)}
+              className={`p-1.5 rounded-lg border border-slate-200 bg-white ${elObj.locked ? 'text-amber-600' : 'text-slate-600'}`}
+              title={elObj.locked ? 'ដោះសោ' : 'ចាក់សោ'}
+            >
+              {elObj.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Position & Size (%) */}
+        <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-slate-700 text-[11px]">ទីតាំង & ទំហំ (%)</span>
+            <button
+              type="button"
+              onClick={() => onResetElement?.(elObj.id, 'all')}
+              className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 hover:underline"
+            >
+              <RotateCcw className="w-3 h-3" /> Reset ដើម
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                ['X (%)', 'xPct', elObj.xPct],
+                ['Y (%)', 'yPct', elObj.yPct],
+                ['ទទឹង (%)', 'widthPct', elObj.widthPct],
+                ['កម្ពស់ (%)', 'heightPct', elObj.heightPct],
+              ] as const
+            ).map(([lbl, key, val]) => (
+              <label key={key} className="space-y-0.5 text-[10px] text-slate-500 font-semibold">
+                <span>{lbl}</span>
+                <input
+                  type="number"
+                  step={0.5}
+                  value={Math.round(val * 100) / 100}
+                  onChange={(e) => updEl({ [key]: Number(e.target.value) } as Partial<PrintElementObject>, true)}
+                  className="w-full rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-mono text-slate-900"
+                />
+              </label>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="space-y-0.5 text-[10px] text-slate-500 font-semibold">
+              <span>បង្វិល (°)</span>
+              <input
+                type="number"
+                step={1}
+                value={elObj.rotationDeg || 0}
+                onChange={(e) => updEl({ rotationDeg: Number(e.target.value) }, true)}
+                className="w-full rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-mono text-slate-900"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-[10.5px] font-semibold text-slate-700 pt-4 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={elObj.keepAspectRatio !== false}
+                onChange={(e) => updEl({ keepAspectRatio: e.target.checked }, true)}
+                className="rounded accent-indigo-600"
+              />
+              <span>រក្សាសមាមាត្រ</span>
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-1 pt-1">
+            <button
+              type="button"
+              onClick={() => updEl({ xPct: 0, yPct: 0, widthPct: 100, heightPct: 100, rotationDeg: 0, objectFit: 'fill' }, true)}
+              className="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 text-[10px] font-bold"
+            >
+              ស៊ុមពេញទំព័រ
+            </button>
+            <button
+              type="button"
+              onClick={() => updEl({ xPct: Math.max(0, (100 - elObj.widthPct) / 2) }, true)}
+              className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 text-[10px] font-bold"
+            >
+              កណ្ដាលផ្ដេក
+            </button>
+            <button
+              type="button"
+              onClick={() => onToggleLayerElement?.(elObj.id)}
+              className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 text-[10px] font-bold"
+            >
+              {elObj.wrapLayer === 'behind' ? 'ដាក់មុខតារាង' : 'ដាក់ក្រោយតារាង'}
+            </button>
+          </div>
+        </div>
+
+        {/* Visual style */}
+        <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">
+          <div className="font-bold text-slate-700 text-[11px]">រូបរាង & ស្រមោល</div>
+          <label className="block space-y-0.5 text-[10px] text-slate-500 font-semibold">
+            <div className="flex justify-between">
+              <span>ភាពថ្លា (Opacity)</span>
+              <span>{Math.round((elObj.opacity ?? 1) * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0.05}
+              max={1}
+              step={0.05}
+              value={elObj.opacity ?? 1}
+              onChange={(e) => updEl({ opacity: Number(e.target.value) }, false)}
+              className="w-full accent-indigo-600"
+            />
+          </label>
+          <div className="grid grid-cols-3 gap-1">
+            {(['contain', 'fill', 'cover'] as const).map((fit) => (
+              <button
+                key={fit}
+                type="button"
+                onClick={() => updEl({ objectFit: fit }, true)}
+                className={`py-1 rounded-lg border text-[10px] font-bold ${
+                  (elObj.objectFit || 'contain') === fit
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-white text-slate-600 border-slate-200'
+                }`}
+              >
+                {fit === 'contain' ? 'សម' : fit === 'fill' ? 'លាតពេញ' : 'កាត់ពេញ'}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              onClick={() => updEl({ flipX: !elObj.flipX }, true)}
+              className={`py-1 rounded-lg border text-[10px] font-bold ${elObj.flipX ? 'bg-indigo-50 border-indigo-400 text-indigo-700' : 'border-slate-200 text-slate-600'}`}
+            >
+              ត្រឡប់ឆ្វេង/ស្ដាំ
+            </button>
+            <button
+              type="button"
+              onClick={() => updEl({ flipY: !elObj.flipY }, true)}
+              className={`py-1 rounded-lg border text-[10px] font-bold ${elObj.flipY ? 'bg-indigo-50 border-indigo-400 text-indigo-700' : 'border-slate-200 text-slate-600'}`}
+            >
+              ត្រឡប់លើ/ក្រោម
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {(['none', 'soft', 'strong'] as const).map((sh) => (
+              <button
+                key={sh}
+                type="button"
+                onClick={() => updEl({ shadow: sh }, true)}
+                className={`py-1 rounded-lg border text-[10px] font-bold ${
+                  (elObj.shadow || 'none') === sh
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-200'
+                }`}
+              >
+                {sh === 'none' ? 'គ្មានស្រមោល' : sh === 'soft' ? 'ស្រាល' : 'ខ្លាំង'}
+              </button>
+            ))}
+          </div>
+          <label className="flex items-center gap-1.5 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={elObj.grayscaleInBw !== false}
+              onChange={(e) => updEl({ grayscaleInBw: e.target.checked }, true)}
+              className="rounded accent-indigo-600"
+            />
+            <span>បម្លែងស-ខ្មៅពេល Print B&W</span>
+          </label>
+        </div>
+
+        {/* Actions */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => onDuplicateElement?.(elObj.id)}
+            className="inline-flex items-center justify-center gap-1 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 text-[11px] font-bold"
+          >
+            <Copy className="w-3.5 h-3.5" /> ចម្លង
+          </button>
+          <button
+            type="button"
+            onClick={() => onDeleteElement?.(elObj.id)}
+            className="inline-flex items-center justify-center gap-1 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-bold"
+          >
+            <Trash2 className="w-3.5 h-3.5" /> លុប
+          </button>
+        </div>
       </div>
     );
   }

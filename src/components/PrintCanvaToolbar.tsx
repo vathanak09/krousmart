@@ -8,16 +8,24 @@ import {
   Bold,
   Check,
   ChevronDown,
+  Copy,
+  FlipHorizontal2,
+  FlipVertical2,
   Italic,
+  Layers,
   List,
   ListOrdered,
+  Lock,
   MoreHorizontal,
   PaintRoller,
   Pipette,
   Plus,
+  RotateCcw,
   Search,
   Strikethrough,
+  Trash2,
   Underline,
+  Unlock,
   X,
 } from 'lucide-react';
 import { KHMER_GOOGLE_FONTS } from '../utils/khmerFonts';
@@ -25,6 +33,7 @@ import {
   GlobalPrintConfig,
   PrintBorderSideRule,
   PrintBorderStyle,
+  PrintElementObject,
   PrintElementStyle,
   PrintListStyle,
   PrintLiveDataField,
@@ -134,6 +143,12 @@ interface PrintCanvaToolbarProps {
     id: string,
     patch: Partial<PrintElementStyle> | null
   ) => void;
+  onUpdateElement?: (id: string, patch: Partial<PrintElementObject>, commit?: boolean) => void;
+  onResetElement?: (id: string, scope?: 'all' | 'pos' | 'size' | 'rot' | 'style') => void;
+  onDuplicateElement?: (id: string) => void;
+  onDeleteElement?: (id: string) => void;
+  onToggleLockElement?: (id: string) => void;
+  onToggleLayerElement?: (id: string) => void;
   onToggleCopyStyle: () => void;
 }
 
@@ -156,6 +171,12 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
   onToggleGridlines,
   onApplyRichOrTextboxStyle,
   onUpdateElementStyle,
+  onUpdateElement,
+  onResetElement,
+  onDuplicateElement,
+  onDeleteElement,
+  onToggleLockElement,
+  onToggleLayerElement,
   onToggleCopyStyle,
 }) => {
   const [popover, setPopover] = useState<PopoverKind>(null);
@@ -232,6 +253,97 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
   }, [cfg]);
 
   if (!selection) return null;
+
+  // Dedicated compact toolbar pill for R2 image/SVG Elements (no text-only controls!)
+  if (selection.kind === 'element') {
+    const elObj = (cfg.elements || []).find((x) => x.id === selection.id);
+    if (!elObj) return null;
+    const isBehind = elObj.wrapLayer === 'behind';
+    return (
+      <div className="ks-editor-chrome shrink-0 px-2 pt-1.5 pb-1 flex justify-center z-20 no-print">
+        <div className="flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 shadow-md max-w-full overflow-x-auto no-scrollbar text-[11px]">
+          <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full truncate max-w-[110px]">
+            {elObj.label}
+          </span>
+          <div className="h-4 w-px bg-slate-200 shrink-0" />
+          <button
+            type="button"
+            onClick={() => onUpdateElement?.(elObj.id, { flipX: !elObj.flipX }, true)}
+            className={`p-1 rounded-full hover:bg-slate-100 ${elObj.flipX ? 'bg-indigo-50 text-indigo-700' : 'text-slate-600'}`}
+            title="ត្រឡប់ឆ្វេង/ស្ដាំ"
+          >
+            <FlipHorizontal2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onUpdateElement?.(elObj.id, { flipY: !elObj.flipY }, true)}
+            className={`p-1 rounded-full hover:bg-slate-100 ${elObj.flipY ? 'bg-indigo-50 text-indigo-700' : 'text-slate-600'}`}
+            title="ត្រឡប់លើ/ក្រោម"
+          >
+            <FlipVertical2 className="h-3.5 w-3.5" />
+          </button>
+          <div className="h-4 w-px bg-slate-200 shrink-0" />
+          <label className="inline-flex items-center gap-1 text-[10px] text-slate-600 px-1 shrink-0" title="ភាពថ្លា (Opacity)">
+            <span>{Math.round((elObj.opacity ?? 1) * 100)}%</span>
+            <input
+              type="range"
+              min={0.1}
+              max={1}
+              step={0.05}
+              value={elObj.opacity ?? 1}
+              onChange={(e) => onUpdateElement?.(elObj.id, { opacity: Number(e.target.value) }, false)}
+              className="w-14 accent-indigo-600"
+            />
+          </label>
+          <div className="h-4 w-px bg-slate-200 shrink-0" />
+          <button
+            type="button"
+            onClick={() => onToggleLayerElement?.(elObj.id)}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold hover:bg-slate-100 ${
+              isBehind ? 'bg-amber-50 text-amber-700' : 'bg-sky-50 text-sky-700'
+            }`}
+            title="ប្ដូរ Layer មុខ/ក្រោយតារាង"
+          >
+            <Layers className="h-3 w-3" />
+            <span className="hidden sm:inline">{isBehind ? 'ក្រោយ' : 'មុខ'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleLockElement?.(elObj.id)}
+            className={`p-1 rounded-full hover:bg-slate-100 ${elObj.locked ? 'text-amber-600 bg-amber-50' : 'text-slate-600'}`}
+            title={elObj.locked ? 'ដោះសោ' : 'ចាក់សោ'}
+          >
+            {elObj.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => onResetElement?.(elObj.id, 'all')}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full hover:bg-slate-100 text-slate-700 text-[10px] font-semibold"
+            title="Reset ទីតាំង & ទំហំដើម"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span className="hidden sm:inline">Reset</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onDuplicateElement?.(elObj.id)}
+            className="p-1 rounded-full hover:bg-slate-100 text-slate-600"
+            title="ចម្លង (Ctrl+D)"
+          >
+            <Copy className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onDeleteElement?.(elObj.id)}
+            className="p-1 rounded-full hover:bg-rose-50 text-rose-600"
+            title="លុប (Delete)"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const isTextbox = selection.kind === 'textbox';
   const tb = isTextbox ? cfg.textboxes.find((x) => x.id === selection.id) || null : null;

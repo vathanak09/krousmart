@@ -639,6 +639,7 @@ input[type="number"].no-spinner {
   }
   .ks-sel-active,
   [data-ks-textbox],
+  [data-ks-element],
   .ks-cell-single-selected,
   .ks-table-selected {
     outline: none !important;

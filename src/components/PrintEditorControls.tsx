@@ -54,6 +54,7 @@ import {
   stripInlineStylePropsFromHtml,
 } from '../utils/printRichText';
 import type { RichSelectionHandle } from './PrintCanvasOverlay';
+import { R2ElementImg } from './R2ElementImg';
 
 const TEXT_COLORS = ['#000000', '#0f172a', '#1d4ed8', '#b91c1c', '#15803d', '#a21caf', '#d97706', '#ffffff'];
 const BG_COLORS = ['transparent', '#fef08a', '#dbeafe', '#dcfce7', '#fee2e2', '#f3e8ff', '#f1f5f9', '#0f172a'];
@@ -1740,10 +1741,12 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
     return (
       <div className="space-y-3 text-xs">
         <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-2.5 flex items-center gap-2">
-          <img
-            src={elObj.url}
+          <R2ElementImg
+            url={elObj.url}
+            proxyUrl={elObj.proxyUrl}
             alt={elObj.label}
             className="w-10 h-10 object-contain rounded bg-white border border-indigo-100 shrink-0"
+            fallbackClassName="w-10 h-10 shrink-0 border border-indigo-100"
           />
           <div className="min-w-0 flex-1">
             <div className="text-[10px] font-bold uppercase text-indigo-700">ធាតុ R2 (Element)</div>
@@ -1854,14 +1857,25 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
           <label className="block space-y-0.5 text-[10px] text-slate-500 font-semibold">
             <div className="flex justify-between">
               <span>ភាពថ្លា (Opacity)</span>
-              <span>{Math.round((elObj.opacity ?? 1) * 100)}%</span>
+              <span>
+                {Math.round(
+                  Math.max(
+                    0.05,
+                    Math.min(1, (elObj.opacity ?? 1) > 1 ? (elObj.opacity ?? 100) / 100 : elObj.opacity ?? 1)
+                  ) * 100
+                )}
+                %
+              </span>
             </div>
             <input
               type="range"
               min={0.05}
               max={1}
               step={0.05}
-              value={elObj.opacity ?? 1}
+              value={Math.max(
+                0.05,
+                Math.min(1, (elObj.opacity ?? 1) > 1 ? (elObj.opacity ?? 100) / 100 : elObj.opacity ?? 1)
+              )}
               onChange={(e) => updEl({ opacity: Number(e.target.value) }, false)}
               className="w-full accent-indigo-600"
             />

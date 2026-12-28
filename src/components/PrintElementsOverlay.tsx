@@ -10,6 +10,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import type { PrintElementObject } from '../utils/printConfig';
+import { R2ElementImg } from './R2ElementImg';
 
 interface PrintElementsOverlayProps {
   elements: PrintElementObject[];
@@ -18,6 +19,7 @@ interface PrintElementsOverlayProps {
   paperRef: React.RefObject<HTMLDivElement | null>;
   bw: boolean;
   hideChrome?: boolean;
+  preferProxy?: boolean;
   onSelect: (id: string) => void;
   onUpdate: (id: string, patch: Partial<PrintElementObject>, commitHistory?: boolean) => void;
   onReset: (id: string, scope?: 'all' | 'pos' | 'size' | 'rot' | 'style') => void;
@@ -72,6 +74,7 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
   paperRef,
   bw,
   hideChrome = false,
+  preferProxy = false,
   onSelect,
   onUpdate,
   onReset,
@@ -385,11 +388,14 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
                 : ''
             }`}
           >
-            {/* Inner image wrapper — ALWAYS <img> for SVG XSS safety */}
+            {/* Inner image wrapper — ALWAYS <img> for SVG XSS safety; NO crossOrigin so R2 works without GET CORS */}
             <div
               className="w-full h-full overflow-hidden pointer-events-none"
               style={{
-                opacity: Math.max(0.05, Math.min(1, el.opacity ?? 1)),
+                opacity: Math.max(
+                  0.05,
+                  Math.min(1, (el.opacity ?? 1) > 1 ? (el.opacity ?? 100) / 100 : el.opacity ?? 1)
+                ),
                 borderRadius: el.borderRadiusPx ? `${el.borderRadiusPx}px` : undefined,
                 border:
                   borderW > 0
@@ -398,12 +404,14 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
                 boxSizing: 'border-box',
               }}
             >
-              <img
-                src={el.url}
+              <R2ElementImg
+                url={el.url}
+                proxyUrl={el.proxyUrl}
                 alt={el.label}
-                crossOrigin="anonymous"
+                preferProxy={preferProxy}
                 draggable={false}
                 className="w-full h-full block pointer-events-none"
+                fallbackClassName="w-full h-full"
                 style={{
                   objectFit: el.objectFit || 'contain',
                   transform:

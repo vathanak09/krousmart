@@ -17,7 +17,7 @@ import {
 
 const CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const MAX_RASTER_PROXY_BYTES = 2.8 * 1024 * 1024;
-const MAX_RASTER_PRESIGN_BYTES = 5 * 1024 * 1024;
+const MAX_RASTER_PRESIGN_BYTES = 10 * 1024 * 1024;
 const MAX_SVG_BYTES = 1 * 1024 * 1024;
 
 const ALLOWED_CATEGORIES = new Set(['frame', 'corner', 'badge', 'logo', 'divider', 'other']);
@@ -26,12 +26,63 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/svg+xml': 'svg',
   'image/webp': 'webp',
   'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/avif': 'avif',
+  'image/bmp': 'bmp',
+  'image/x-icon': 'ico',
+  'image/tiff': 'tiff',
+  'image/heic': 'heic',
+  'image/heif': 'heif',
+  'image/jxl': 'jxl',
 };
+
+const MIME_ALIASES: Record<string, string> = {
+  'image/jpg': 'image/jpeg',
+  'image/pjpeg': 'image/jpeg',
+  'image/jfif': 'image/jpeg',
+  'image/pjp': 'image/jpeg',
+  'image/x-citrix-jpeg': 'image/jpeg',
+  'image/x-png': 'image/png',
+  'image/apng': 'image/png',
+  'image/svg': 'image/svg+xml',
+  'image/x-ms-bmp': 'image/bmp',
+  'image/x-bmp': 'image/bmp',
+  'image/vnd.microsoft.icon': 'image/x-icon',
+  'image/ico': 'image/x-icon',
+  'image/tif': 'image/tiff',
+};
+
+const EXT_TO_MIME: Record<string, string> = {
+  png: 'image/png',
+  apng: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  jpe: 'image/jpeg',
+  jfif: 'image/jpeg',
+  pjpeg: 'image/jpeg',
+  pjp: 'image/jpeg',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  gif: 'image/gif',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  dib: 'image/bmp',
+  ico: 'image/x-icon',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  jxl: 'image/jxl',
+};
+
+const SAFE_PROXY_KEY_RE =
+  /^krousmart\/[a-zA-Z0-9_-]{1,64}\/elements\/(?:frame|corner|badge|logo|divider|other)\/[a-zA-Z0-9._-]+$/;
 
 interface ManifestItem {
   id: string;
   key: string;
   url: string;
+  proxyUrl?: string;
   label: string;
   category: string;
   mimeType: string;
@@ -48,15 +99,118 @@ interface AuthResult {
   actorLabel: string;
 }
 
+function getProxySecret(): string {
+  return (process.env.STAFF_SESSION_SECRET || process.env.R2_SECRET_ACCESS_KEY || '').trim();
+}
+
+function signProxyKey(key: string): string | null {
+  const secret = getProxySecret();
+  if (!secret) return null;
+  return crypto
+    .createHmac('sha256', secret)
+    .update(`krousmart-element-proxy:${key}`, 'utf8')
+    .digest('base64url');
+}
+
+function buildElementProxyUrl(key: string): string | undefined {
+  if (!SAFE_PROXY_KEY_RE.test(key) || key.includes('..')) return undefined;
+  const sig = signProxyKey(key);
+  if (!sig) return undefined;
+  return `/api/staff/elements?proxy=${encodeURIComponent(key)}&sig=${encodeURIComponent(sig)}`;
+}
+
+function verifyProxySignature(key: string, sig: string): boolean {
+  if (!SAFE_PROXY_KEY_RE.test(key) || key.includes('..') || !sig) return false;
+  const expected = signProxyKey(key);
+  if (!expected) return false;
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function withProxyUrl(item: ManifestItem): ManifestItem {
+  const proxyUrl = buildElementProxyUrl(item.key);
+  return proxyUrl ? { ...item, proxyUrl } : item;
+}
+
 function normalizeCategory(raw: unknown): string {
   const clean = String(raw || 'other').trim().toLowerCase();
   return ALLOWED_CATEGORIES.has(clean) ? clean : 'other';
 }
 
-function normalizeMime(raw: unknown): string | null {
+function normalizeMime(raw: unknown, filename?: string): string | null {
   const m = String(raw || '').trim().toLowerCase();
-  if (m === 'image/jpg') return 'image/jpeg';
-  return MIME_TO_EXT[m] ? m : null;
+  const mapped = MIME_ALIASES[m] || m;
+  if (MIME_TO_EXT[mapped]) return mapped;
+  if (filename) {
+    const ext = filename.split('.').pop()?.trim().toLowerCase() || '';
+    if (EXT_TO_MIME[ext]) return EXT_TO_MIME[ext];
+  }
+  return null;
+}
+
+function sniffImageMimeFromBuffer(buf: Buffer): string | null {
+  if (buf.byteLength < 4) return null;
+  // PNG
+  if (buf.byteLength >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return 'image/png';
+  }
+  // JPEG
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // GIF
+  if (buf.byteLength >= 6) {
+    const sig6 = buf.subarray(0, 6).toString('ascii');
+    if (sig6 === 'GIF87a' || sig6 === 'GIF89a') return 'image/gif';
+  }
+  // WebP (RIFF....WEBP)
+  if (
+    buf.byteLength >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  // BMP
+  if (buf[0] === 0x42 && buf[1] === 0x4d) return 'image/bmp';
+  // TIFF
+  if (
+    (buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a && buf[3] === 0x00) ||
+    (buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00 && buf[3] === 0x2a)
+  ) {
+    return 'image/tiff';
+  }
+  // ICO
+  if (buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00) {
+    return 'image/x-icon';
+  }
+  // ISO BMFF (AVIF / HEIC / HEIF)
+  if (buf.byteLength >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buf.subarray(8, 12).toString('ascii').toLowerCase();
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+    if (brand === 'heic' || brand === 'heix' || brand === 'hevc' || brand === 'hevx') return 'image/heic';
+    if (brand === 'mif1' || brand === 'msf1' || brand === 'heif') return 'image/heif';
+  }
+  // JXL codestream or container
+  if (
+    (buf[0] === 0xff && buf[1] === 0x0a) ||
+    (buf.byteLength >= 12 &&
+      buf[0] === 0x00 &&
+      buf[1] === 0x00 &&
+      buf[2] === 0x00 &&
+      buf[3] === 0x0c &&
+      buf.subarray(4, 8).toString('ascii') === 'JXL ')
+  ) {
+    return 'image/jxl';
+  }
+  // SVG text
+  const head = buf.subarray(0, Math.min(buf.byteLength, 1024)).toString('utf8').trimStart();
+  if (/^(?:<\?xml|<!--|<svg[\s>])/i.test(head) && /<svg[\s>]/i.test(buf.toString('utf8'))) {
+    return 'image/svg+xml';
+  }
+  return null;
 }
 
 function safeSlug(raw: string): string {
@@ -93,15 +247,19 @@ function validateSafeSvg(buf: Buffer): string | null {
   return null;
 }
 
-function decodeDataUrl(dataUrl: string): { contentType: string; ext: string; buffer: Buffer } | null {
+function decodeDataUrl(
+  dataUrl: string,
+  filename?: string
+): { contentType: string; ext: string; buffer: Buffer } | null {
   const m = String(dataUrl || '').match(
-    /^data:(image\/(?:png|webp|jpeg|jpg|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/i
+    /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/i
   );
   if (!m) return null;
-  const contentType = normalizeMime(m[1]);
-  if (!contentType) return null;
   const buffer = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
   if (buffer.byteLength === 0) return null;
+  // Prefer true magic bytes so e.g. a WebP renamed .jpg is stored with the right Content-Type
+  const contentType = sniffImageMimeFromBuffer(buffer) || normalizeMime(m[1], filename);
+  if (!contentType || !MIME_TO_EXT[contentType]) return null;
   return { contentType, ext: MIME_TO_EXT[contentType], buffer };
 }
 
@@ -176,15 +334,45 @@ export async function GET(request: Request): Promise<Response> {
       );
     }
 
+    const url = new URL(request.url);
+    // Signed same-origin image proxy fallback (works in <img> for both Admin & Teachers even without R2 GET CORS)
+    const proxyKey = url.searchParams.get('proxy')?.trim() || '';
+    const proxySig = url.searchParams.get('sig')?.trim() || '';
+    if (proxyKey) {
+      if (!verifyProxySignature(proxyKey, proxySig)) {
+        return jsonError('Invalid proxy signature', 403, { 'Cache-Control': 'no-store' });
+      }
+      const obj = await getObjectFromR2(proxyKey);
+      if (!obj) {
+        return jsonError('Element not found', 404, { 'Cache-Control': 'no-store' });
+      }
+      const ext = proxyKey.split('.').pop()?.toLowerCase() || '';
+      const safeMime =
+        sniffImageMimeFromBuffer(obj.body) ||
+        normalizeMime(obj.contentType, proxyKey) ||
+        EXT_TO_MIME[ext] ||
+        'application/octet-stream';
+      const headers: Record<string, string> = {
+        'Content-Type': safeMime,
+        'Cache-Control': CACHE_CONTROL,
+        'X-Content-Type-Options': 'nosniff',
+      };
+      if (safeMime === 'image/svg+xml') {
+        headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
+      }
+      return new Response(new Uint8Array(obj.body), { status: 200, headers });
+    }
+
     const auth = await resolveAuth(request);
     if (!auth) {
       return jsonError('Unauthorized', 401, { 'Cache-Control': 'no-store' });
     }
 
-    const url = new URL(request.url);
     const cat = url.searchParams.get('category')?.trim().toLowerCase();
     const allItems = await readManifest(auth.ownerId);
-    const items = cat && cat !== 'all' ? allItems.filter((x) => x.category === cat) : allItems;
+    const items = (cat && cat !== 'all' ? allItems.filter((x) => x.category === cat) : allItems).map(
+      withProxyUrl
+    );
 
     return Response.json(
       { ok: true, configured: true, canManage: auth.isAdmin, items },
@@ -240,19 +428,19 @@ export async function POST(request: Request): Promise<Response> {
     const config = getR2Config()!;
     const prefix = elementsPrefixFor(auth.ownerId);
 
-    // 1. Presign direct-to-R2 PUT (works for large PNG/WebP up to 5 MB)
+    // 1. Presign direct-to-R2 PUT (works for large raster images up to 10 MB)
     if (body.action === 'presign') {
-      const mime = normalizeMime(body.contentType);
+      const mime = normalizeMime(body.contentType, body.filename);
       const size = Number(body.bytes || 0);
       if (!mime) {
-        return jsonError('អនុញ្ញាតតែ PNG, SVG, WebP ឬ JPEG ប៉ុណ្ណោះ។', 400);
+        return jsonError('អនុញ្ញាតតែឯកសាររូបភាព (PNG, JPG, WebP, SVG, GIF, AVIF, BMP, ICO, TIFF, HEIC...) ប៉ុណ្ណោះ។', 400);
       }
       const maxBytes = mime === 'image/svg+xml' ? MAX_SVG_BYTES : MAX_RASTER_PRESIGN_BYTES;
       if (!Number.isFinite(size) || size <= 0 || size > maxBytes) {
         return jsonError(
           mime === 'image/svg+xml'
             ? 'ទំហំ SVG ធំពេក (អតិបរមា 1 MB)។'
-            : 'ទំហំរូបភាពធំពេក (អតិបរមា 5 MB)។',
+            : 'ទំហំរូបភាពធំពេក (អតិបរមា 10 MB)។',
           413
         );
       }
@@ -287,7 +475,7 @@ export async function POST(request: Request): Promise<Response> {
     if (body.action === 'register') {
       const key = String(body.key || '').trim();
       const publicUrl = String(body.url || '').trim();
-      const mime = normalizeMime(body.contentType);
+      const mime = normalizeMime(body.contentType, key);
       if (!key.startsWith(prefix) || key.includes('..') || !publicUrl || !mime) {
         return jsonError('Invalid element key or metadata.', 400);
       }
@@ -320,15 +508,15 @@ export async function POST(request: Request): Promise<Response> {
       await writeManifest(auth.ownerId, [item, ...existing.filter((x) => x.key !== key)]);
 
       return Response.json(
-        { ok: true, item },
+        { ok: true, item: withProxyUrl(item) },
         { status: 200, headers: { 'Cache-Control': 'no-store' } }
       );
     }
 
     // 3. Server-proxied upload (works even before R2 CORS is configured!)
-    const decoded = decodeDataUrl(String(body.dataUrl || ''));
+    const decoded = decodeDataUrl(String(body.dataUrl || ''), body.filename);
     if (!decoded) {
-      return jsonError('អនុញ្ញាតតែ PNG, SVG, WebP ឬ JPEG ប៉ុណ្ណោះ។', 400);
+      return jsonError('អនុញ្ញាតតែឯកសាររូបភាព (PNG, JPG, WebP, SVG, GIF, AVIF, BMP, ICO, TIFF, HEIC...) ប៉ុណ្ណោះ។', 400);
     }
     const maxBytes = decoded.contentType === 'image/svg+xml' ? MAX_SVG_BYTES : MAX_RASTER_PROXY_BYTES;
     if (decoded.buffer.byteLength > maxBytes) {
@@ -374,7 +562,7 @@ export async function POST(request: Request): Promise<Response> {
     await writeManifest(auth.ownerId, [item, ...existing]);
 
     return Response.json(
-      { ok: true, item },
+      { ok: true, item: withProxyUrl(item) },
       { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {
@@ -420,7 +608,7 @@ export async function PATCH(request: Request): Promise<Response> {
     await writeManifest(auth.ownerId, next);
 
     return Response.json(
-      { ok: true, item: nextItem },
+      { ok: true, item: withProxyUrl(nextItem) },
       { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {

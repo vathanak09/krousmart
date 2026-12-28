@@ -345,6 +345,8 @@ export interface PrintR2Asset {
   id: string;
   key: string;
   url: string;
+  /** Signed same-origin proxy URL used as CORS-safe fallback & for PNG export. */
+  proxyUrl?: string;
   label: string;
   category: PrintElementCategory;
   mimeType: string;
@@ -360,6 +362,8 @@ export interface PrintElementObject {
   assetId?: string;
   assetKey?: string;
   url: string;
+  /** Signed same-origin proxy URL fallback (avoids broken image / tainted canvas without R2 GET CORS). */
+  proxyUrl?: string;
   mimeType: string;
   label: string;
   category?: PrintElementCategory;
@@ -411,6 +415,7 @@ export function createElementObjectFromAsset(
       assetId: asset.id,
       assetKey: asset.key,
       url: asset.url,
+      proxyUrl: asset.proxyUrl,
       mimeType: asset.mimeType,
       label: asset.label,
       category: asset.category,
@@ -427,7 +432,7 @@ export function createElementObjectFromAsset(
       rotationDeg: 0,
       naturalWidth: asset.naturalWidth,
       naturalHeight: asset.naturalHeight,
-      opacity: 100,
+      opacity: 1,
       flipX: false,
       flipY: false,
       grayscaleInBw: true,
@@ -454,6 +459,7 @@ export function createElementObjectFromAsset(
       assetId: asset.id,
       assetKey: asset.key,
       url: asset.url,
+      proxyUrl: asset.proxyUrl,
       mimeType: asset.mimeType,
       label: asset.label,
       category: asset.category,
@@ -470,7 +476,7 @@ export function createElementObjectFromAsset(
       rotationDeg: 0,
       naturalWidth: asset.naturalWidth,
       naturalHeight: asset.naturalHeight,
-      opacity: 100,
+      opacity: 1,
       flipX: false,
       flipY: false,
       grayscaleInBw: true,
@@ -503,6 +509,7 @@ export function createElementObjectFromAsset(
     assetId: asset.id,
     assetKey: asset.key,
     url: asset.url,
+    proxyUrl: asset.proxyUrl,
     mimeType: asset.mimeType,
     label: asset.label,
     category: asset.category,
@@ -519,7 +526,7 @@ export function createElementObjectFromAsset(
     rotationDeg: 0,
     naturalWidth: natW,
     naturalHeight: natH,
-    opacity: 100,
+    opacity: 1,
     flipX: false,
     flipY: false,
     grayscaleInBw: true,

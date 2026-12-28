@@ -284,13 +284,24 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
           </button>
           <div className="h-4 w-px bg-slate-200 shrink-0" />
           <label className="inline-flex items-center gap-1 text-[10px] text-slate-600 px-1 shrink-0" title="ភាពថ្លា (Opacity)">
-            <span>{Math.round((elObj.opacity ?? 1) * 100)}%</span>
+            <span>
+              {Math.round(
+                Math.max(
+                  0.05,
+                  Math.min(1, (elObj.opacity ?? 1) > 1 ? (elObj.opacity ?? 100) / 100 : elObj.opacity ?? 1)
+                ) * 100
+              )}
+              %
+            </span>
             <input
               type="range"
               min={0.1}
               max={1}
               step={0.05}
-              value={elObj.opacity ?? 1}
+              value={Math.max(
+                0.1,
+                Math.min(1, (elObj.opacity ?? 1) > 1 ? (elObj.opacity ?? 100) / 100 : elObj.opacity ?? 1)
+              )}
               onChange={(e) => onUpdateElement?.(elObj.id, { opacity: Number(e.target.value) }, false)}
               className="w-14 accent-indigo-600"
             />

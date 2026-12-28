@@ -4193,6 +4193,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       paperRef={paperRef}
                       bw={cfg.colorMode === 'bw'}
                       hideChrome={exportingPng || !canEdit}
+                      preferProxy={exportingPng}
                       onSelect={(id) => {
                         const found = (cfg.elements || []).find((x) => x.id === id);
                         setSelection({ kind: 'element', id, label: found?.label });
@@ -4474,6 +4475,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       paperRef={paperRef}
                       bw={cfg.colorMode === 'bw'}
                       hideChrome={exportingPng || !canEdit}
+                      preferProxy={exportingPng}
                       onSelect={(id) => {
                         const found = (cfg.elements || []).find((x) => x.id === id);
                         setSelection({ kind: 'element', id, label: found?.label });

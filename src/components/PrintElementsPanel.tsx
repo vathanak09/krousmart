@@ -25,12 +25,15 @@ import type {
 } from '../utils/printConfig';
 import {
   deleteR2Element,
+  ELEMENT_FILE_ACCEPT,
   fetchR2Elements,
   formatElementBytes,
+  formatElementMimeLabel,
   probeImageDimensions,
   updateR2Element,
   uploadR2Element,
 } from '../utils/printElementsApi';
+import { R2ElementImg } from './R2ElementImg';
 
 const CATEGORIES: Array<{ id: PrintElementCategory | 'all'; label: string }> = [
   { id: 'all', label: 'ទាំងអស់' },
@@ -248,10 +251,13 @@ export const PrintElementsPanel: React.FC<PrintElementsPanelProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/png,image/svg+xml,image/webp,image/jpeg"
+                accept={ELEMENT_FILE_ACCEPT}
                 onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
                 className="block w-full text-[11px] text-slate-600 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-[11px] file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100"
               />
+              <div className="text-[9.5px] text-slate-400">
+                គាំទ្រ PNG, JPG, JPEG, JFIF, WebP, SVG, GIF, AVIF, BMP, ICO, TIFF, HEIC...
+              </div>
               {previewUrl && (
                 <div
                   className="rounded-md border border-slate-200 p-2 flex items-center justify-center relative"
@@ -261,6 +267,11 @@ export const PrintElementsPanel: React.FC<PrintElementsPanelProps> = ({
                     src={previewUrl}
                     alt="Preview"
                     className="max-h-24 max-w-full object-contain"
+                    onError={() =>
+                      setUploadError(
+                        'កម្មវិធីរុករកនេះមិនអាចបង្ហាញទម្រង់រូបភាពនេះបានទេ — សូមបំប្លែងជា PNG, JPG ឬ WebP ជាមុន។'
+                      )
+                    }
                   />
                   <button
                     type="button"
@@ -401,15 +412,16 @@ export const PrintElementsPanel: React.FC<PrintElementsPanelProps> = ({
                   style={checkerboardStyle}
                   title={isFrame ? 'ចុចដើម្បីដាក់ជាស៊ុមពេញទំព័រ' : 'ចុចដើម្បីបញ្ចូលទៅទំព័រ'}
                 >
-                  <img
-                    src={asset.url}
+                  <R2ElementImg
+                    url={asset.url}
+                    proxyUrl={asset.proxyUrl}
                     alt={asset.label}
-                    crossOrigin="anonymous"
                     loading="lazy"
                     className="max-h-full max-w-full object-contain pointer-events-none"
+                    fallbackClassName="h-full w-full"
                   />
                   <span className="absolute top-1 left-1 px-1 rounded bg-slate-900/65 text-white text-[9px] uppercase">
-                    {asset.mimeType.includes('svg') ? 'SVG' : asset.mimeType.split('/')[1]}
+                    {formatElementMimeLabel(asset.mimeType)}
                   </span>
                 </button>
 
@@ -560,10 +572,12 @@ export const PrintElementsPanel: React.FC<PrintElementsPanelProps> = ({
                       : 'border-slate-200 bg-white hover:bg-slate-50'
                   }`}
                 >
-                  <img
-                    src={el.url}
+                  <R2ElementImg
+                    url={el.url}
+                    proxyUrl={el.proxyUrl}
                     alt={el.label}
                     className="w-6 h-6 object-contain rounded bg-slate-100 shrink-0"
+                    fallbackClassName="w-6 h-6 shrink-0"
                   />
                   <div className="min-w-0 flex-1">
                     <div className="text-[10px] font-medium text-slate-800 truncate">{el.label}</div>

@@ -6,6 +6,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Loader2,
   Lock,
   Maximize2,
   Pencil,
@@ -34,6 +35,21 @@ import {
   uploadR2Element,
 } from '../utils/printElementsApi';
 import { R2ElementImg } from './R2ElementImg';
+import { FileDropZone } from './ui/FileDropZone';
+
+const MAX_UPLOAD_BATCH = 20;
+
+interface UploadQueueItem {
+  id: string;
+  file: File;
+  previewUrl: string;
+  label: string;
+  width?: number;
+  height?: number;
+  status: 'pending' | 'uploading' | 'done' | 'error';
+  progressText?: string;
+  error?: string;
+}
 
 const CATEGORIES: Array<{ id: PrintElementCategory | 'all'; label: string }> = [
   { id: 'all', label: 'ទាំងអស់' },
@@ -80,15 +96,14 @@ export const PrintElementsPanel: React.FC<PrintElementsPanelProps> = ({
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<PrintElementCategory | 'all'>('all');
 
-  // Upload drawer state (Admin only)
+  // Upload drawer state (Admin only — Drag & Drop + Multiple Files sequential queue)
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [file, setFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewDims, setPreviewDims] = useState<{ width?: number; height?: number }>({});
-  const [uploadLabel, setUploadLabel] = useState('');
+  const [queue, setQueue] = useState<UploadQueueItem[]>([]);
+  const queueRef = useRef<UploadQueueItem[]>([]);
+  queueRef.current = queue;
   const [uploadCategory, setUploadCategory] = useState<PrintElementCategory>('frame');
   const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState('');
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -117,53 +132,154 @@ export const PrintElementsPanel: React.FC<PrintElementsPanelProps> = ({
     loadLibrary();
   }, [loadLibrary]);
 
+  // Cleanup any remaining preview object URLs on unmount
   useEffect(() => {
     return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      queueRef.current.forEach((item) => URL.revokeObjectURL(item.previewUrl));
     };
-  }, [previewUrl]);
+  }, []);
 
-  const handleFileChange = async (next: File | null) => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+  const addFilesToQueue = useCallback((incoming: File[]) => {
+    if (incoming.length === 0) return;
+    setUploadOpen(true);
     setUploadError(null);
-    setFile(next);
-    if (!next) {
-      setPreviewUrl(null);
-      setPreviewDims({});
-      return;
+
+    const existingKeys = new Set(
+      queueRef.current.map((q) => `${q.file.name}_${q.file.size}_${q.file.lastModified}`)
+    );
+    const room = Math.max(0, MAX_UPLOAD_BATCH - queueRef.current.length);
+    const accepted: UploadQueueItem[] = [];
+
+    for (const f of incoming) {
+      const dedupKey = `${f.name}_${f.size}_${f.lastModified}`;
+      if (existingKeys.has(dedupKey)) continue;
+      if (accepted.length >= room) {
+        setUploadError(`អាចបន្ថែមអតិបរមា ${MAX_UPLOAD_BATCH} ឯកសារក្នុងមួយលើក។`);
+        break;
+      }
+      existingKeys.add(dedupKey);
+      accepted.push({
+        id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        file: f,
+        previewUrl: URL.createObjectURL(f),
+        label: f.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'Element',
+        status: 'pending',
+      });
     }
-    setPreviewUrl(URL.createObjectURL(next));
-    if (!uploadLabel.trim()) {
-      setUploadLabel(next.name.replace(/\.[^.]+$/, '').slice(0, 60));
-    }
-    const dims = await probeImageDimensions(next);
-    setPreviewDims(dims);
+
+    if (accepted.length === 0) return;
+    setQueue((prev) => [...prev, ...accepted]);
+
+    // Probe dimensions asynchronously without blocking drop/selection UI
+    accepted.forEach((item) => {
+      void probeImageDimensions(item.file).then((dims) => {
+        if (!dims.width || !dims.height) return;
+        setQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id ? { ...q, width: dims.width, height: dims.height } : q
+          )
+        );
+      });
+    });
+  }, []);
+
+  const removeQueueItem = (id: string) => {
+    setQueue((prev) => {
+      const target = prev.find((q) => q.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((q) => q.id !== id);
+    });
   };
 
-  const handleUpload = async () => {
-    if (!file || uploading) return;
+  const clearQueue = () => {
+    if (uploading) return;
+    queueRef.current.forEach((q) => URL.revokeObjectURL(q.previewUrl));
+    setQueue([]);
+    setUploadError(null);
+    setBatchProgress(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleUploadQueue = async (onlyErrors = false) => {
+    if (uploading) return;
+    const targets = queueRef.current.filter((q) =>
+      onlyErrors ? q.status === 'error' : q.status === 'pending' || q.status === 'error'
+    );
+    if (targets.length === 0) return;
+
     setUploading(true);
     setUploadError(null);
-    setUploadProgress('កំពុងរៀបចំ...');
-    const res = await uploadR2Element(file, {
-      label: uploadLabel.trim() || file.name.replace(/\.[^.]+$/, ''),
-      category: uploadCategory,
-      onProgress: (msg) => setUploadProgress(msg),
-    });
-    setUploading(false);
-    setUploadProgress('');
-    if (!res.ok || !res.item) {
-      setUploadError(res.error || 'Upload បរាជ័យ។');
-      return;
+    setBatchProgress({ current: 0, total: targets.length });
+
+    let successCount = 0;
+    let errorCount = 0;
+    const succeededIds: string[] = [];
+
+    // Sequential upload strictly prevents concurrent manifest.json overwrite race conditions in R2
+    for (let i = 0; i < targets.length; i++) {
+      const item = targets[i];
+      setBatchProgress({ current: i + 1, total: targets.length });
+      setQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id
+            ? { ...q, status: 'uploading', progressText: 'កំពុងរៀបចំ...', error: undefined }
+            : q
+        )
+      );
+
+      const res = await uploadR2Element(item.file, {
+        label: item.label.trim() || item.file.name.replace(/\.[^.]+$/, '') || 'Element',
+        category: uploadCategory,
+        onProgress: (msg) => {
+          setQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, progressText: msg } : q))
+          );
+        },
+      });
+
+      if (res.ok && res.item) {
+        successCount += 1;
+        succeededIds.push(item.id);
+        setAssets((prev) => [res.item!, ...prev]);
+        setQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id ? { ...q, status: 'done', progressText: 'រួចរាល់' } : q
+          )
+        );
+      } else {
+        errorCount += 1;
+        setQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id
+              ? { ...q, status: 'error', progressText: undefined, error: res.error || 'Upload បរាជ័យ។' }
+              : q
+          )
+        );
+      }
     }
-    setAssets((prev) => [res.item!, ...prev]);
-    setFile(null);
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setPreviewUrl(null);
-    setPreviewDims({});
-    setUploadLabel('');
+
+    setUploading(false);
+    setBatchProgress(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
-    setUploadOpen(false);
+
+    // Remove succeeded items from queue and revoke their blob URLs
+    if (succeededIds.length > 0) {
+      const doneSet = new Set(succeededIds);
+      setQueue((prev) => {
+        prev.forEach((q) => {
+          if (doneSet.has(q.id)) URL.revokeObjectURL(q.previewUrl);
+        });
+        return prev.filter((q) => !doneSet.has(q.id));
+      });
+    }
+
+    if (errorCount > 0) {
+      setUploadError(
+        `ជោគជ័យ ${successCount} • បរាជ័យ ${errorCount} — សូមពិនិត្យ ឬចុច «Upload ម្ដងទៀត»`
+      );
+    } else if (successCount > 0) {
+      setUploadOpen(false);
+    }
   };
 
   const handleSaveAssetEdit = async (id: string) => {
@@ -211,8 +327,19 @@ export const PrintElementsPanel: React.FC<PrintElementsPanelProps> = ({
     backgroundColor: '#f8fafc',
   };
 
+  const pendingCount = queue.filter((q) => q.status === 'pending' || q.status === 'error').length;
+  const errorCountInQueue = queue.filter((q) => q.status === 'error').length;
+
   return (
-    <div className="space-y-3 text-xs">
+    <FileDropZone
+      overlayMode
+      multiple
+      accept={ELEMENT_FILE_ACCEPT}
+      disabled={!canManage || !canEdit || uploading}
+      onFiles={addFilesToQueue}
+      activeOverlayLabel="ទម្លាក់រូបភាពទីនេះដើម្បី Upload (ច្រើនឯកសារបាន)"
+      className="space-y-3 text-xs"
+    >
       {/* Header + refresh */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -247,77 +374,184 @@ export const PrintElementsPanel: React.FC<PrintElementsPanelProps> = ({
           </button>
 
           {uploadOpen && (
-            <div className="p-2.5 pt-1 space-y-2 border-t border-indigo-100 bg-white">
+            <div className="p-2.5 pt-2 space-y-2 border-t border-indigo-100 bg-white">
+              {/* Clickable + Drag-and-Drop Multi-File Zone */}
               <input
                 ref={fileInputRef}
                 type="file"
+                multiple
                 accept={ELEMENT_FILE_ACCEPT}
-                onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
-                className="block w-full text-[11px] text-slate-600 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-[11px] file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  if (files.length > 0) addFilesToQueue(files);
+                  e.target.value = '';
+                }}
+                className="hidden"
               />
-              <div className="text-[9.5px] text-slate-400">
-                គាំទ្រ PNG, JPG, JPEG, JFIF, WebP, SVG, GIF, AVIF, BMP, ICO, TIFF, HEIC...
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full rounded-xl border-2 border-dashed border-indigo-300 bg-indigo-50/40 hover:bg-indigo-50 hover:border-indigo-500 transition px-3 py-3 flex flex-col items-center justify-center gap-1 text-center disabled:opacity-50"
+              >
+                <Upload className="w-5 h-5 text-indigo-600" />
+                <span className="text-[11px] font-bold text-indigo-800">
+                  ទាញរូបភាពមកដាក់ទីនេះ ឬចុចជ្រើស
+                </span>
+                <span className="text-[9.5px] text-slate-500">
+                  អាចជ្រើសច្រើនឯកសារព្រមគ្នា (អតិបរមា {MAX_UPLOAD_BATCH}) • PNG, JPG, SVG, WebP, GIF...
+                </span>
+              </button>
+
+              {/* Shared Category Pills for this batch */}
+              <div className="space-y-1">
+                <div className="text-[10px] font-semibold text-slate-500">ប្រភេទសម្រាប់ឯកសារទាំងអស់៖</div>
+                <div className="flex flex-wrap gap-1">
+                  {UPLOAD_CATEGORIES.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => setUploadCategory(c.id)}
+                      className={`px-2 py-0.5 rounded-full text-[10px] border transition-colors ${
+                        uploadCategory === c.id
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              {previewUrl && (
-                <div
-                  className="rounded-md border border-slate-200 p-2 flex items-center justify-center relative"
-                  style={checkerboardStyle}
-                >
-                  <img
-                    src={previewUrl}
-                    alt="Preview"
-                    className="max-h-24 max-w-full object-contain"
-                    onError={() =>
-                      setUploadError(
-                        'កម្មវិធីរុករកនេះមិនអាចបង្ហាញទម្រង់រូបភាពនេះបានទេ — សូមបំប្លែងជា PNG, JPG ឬ WebP ជាមុន។'
-                      )
-                    }
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleFileChange(null)}
-                    className="absolute top-1 right-1 p-0.5 rounded-full bg-slate-900/70 text-white"
-                    title="ដកចេញ"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
+
+              {/* Queue Preview List */}
+              {queue.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-semibold text-slate-600">
+                    <span>ជួរ Upload ({queue.length})</span>
+                    {!uploading && (
+                      <button
+                        type="button"
+                        onClick={clearQueue}
+                        className="text-rose-600 hover:underline"
+                      >
+                        សម្អាតទាំងអស់
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-56 overflow-y-auto space-y-1.5 pr-0.5">
+                    {queue.map((item) => (
+                      <div
+                        key={item.id}
+                        className={`rounded-lg border p-1.5 flex items-center gap-2 min-w-0 ${
+                          item.status === 'error'
+                            ? 'border-rose-300 bg-rose-50/50'
+                            : item.status === 'done'
+                            ? 'border-emerald-300 bg-emerald-50/50'
+                            : item.status === 'uploading'
+                            ? 'border-indigo-300 bg-indigo-50/40'
+                            : 'border-slate-200 bg-white'
+                        }`}
+                      >
+                        <div
+                          className="w-10 h-10 rounded border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden"
+                          style={checkerboardStyle}
+                        >
+                          <img
+                            src={item.previewUrl}
+                            alt={item.label}
+                            className="max-w-full max-h-full object-contain"
+                            onError={() =>
+                              setQueue((prev) =>
+                                prev.map((q) =>
+                                  q.id === item.id
+                                    ? {
+                                        ...q,
+                                        status: 'error',
+                                        error: 'Browser មិនអាចបើកទម្រង់នេះបានទេ',
+                                      }
+                                    : q
+                                )
+                              )
+                            }
+                          />
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <input
+                            type="text"
+                            disabled={uploading || item.status === 'done'}
+                            value={item.label}
+                            onChange={(e) =>
+                              setQueue((prev) =>
+                                prev.map((q) =>
+                                  q.id === item.id ? { ...q, label: e.target.value } : q
+                                )
+                              )
+                            }
+                            placeholder="ឈ្មោះធាតុ"
+                            className="w-full min-w-0 px-1.5 py-0.5 rounded border border-slate-200 text-[10.5px] font-medium focus:outline-none focus:border-indigo-500 disabled:bg-slate-50"
+                          />
+                          <div className="flex flex-wrap items-center gap-x-2 text-[9.5px] text-slate-500">
+                            <span>{formatElementBytes(item.file.size)}</span>
+                            {item.width && item.height && (
+                              <span>
+                                {item.width}×{item.height}px
+                              </span>
+                            )}
+                            {item.status === 'uploading' && (
+                              <span className="inline-flex items-center gap-1 text-indigo-700 font-semibold">
+                                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                {item.progressText || 'កំពុង Upload...'}
+                              </span>
+                            )}
+                            {item.status === 'done' && (
+                              <span className="text-emerald-700 font-semibold">✓ រួចរាល់</span>
+                            )}
+                            {item.status === 'error' && (
+                              <span className="text-rose-600 font-semibold truncate max-w-full" title={item.error}>
+                                {item.error || 'បរាជ័យ'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={item.status === 'uploading'}
+                          onClick={() => removeQueueItem(item.id)}
+                          className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-slate-700 shrink-0 disabled:opacity-30"
+                          title="ដកចេញ"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
-              {file && (
-                <div className="text-[10px] text-slate-500 flex flex-wrap gap-x-2">
-                  <span>{formatElementBytes(file.size)}</span>
-                  {previewDims.width && previewDims.height && (
+
+              {/* Overall Batch Progress Bar */}
+              {batchProgress && (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[10px] font-semibold text-indigo-700">
+                    <span>កំពុង Upload ជាលំដាប់...</span>
                     <span>
-                      {previewDims.width}×{previewDims.height}px
+                      {batchProgress.current} / {batchProgress.total}
                     </span>
-                  )}
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-indigo-100 overflow-hidden">
+                    <div
+                      className="h-full bg-indigo-600 transition-all duration-200"
+                      style={{
+                        width: `${Math.round((batchProgress.current / Math.max(1, batchProgress.total)) * 100)}%`,
+                      }}
+                    />
+                  </div>
                 </div>
               )}
-
-              <input
-                type="text"
-                value={uploadLabel}
-                onChange={(e) => setUploadLabel(e.target.value)}
-                placeholder="ឈ្មោះ (ឧ. ស៊ុមខ្មែរមាស)"
-                className="w-full px-2 py-1.5 rounded-md border border-slate-200 text-[11px] focus:outline-none focus:border-indigo-500"
-              />
-
-              <div className="flex flex-wrap gap-1">
-                {UPLOAD_CATEGORIES.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setUploadCategory(c.id)}
-                    className={`px-2 py-0.5 rounded-full text-[10px] border transition-colors ${
-                      uploadCategory === c.id
-                        ? 'bg-indigo-600 text-white border-indigo-600'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    {c.label}
-                  </button>
-                ))}
-              </div>
 
               {uploadError && (
                 <div className="text-[10px] text-rose-600 bg-rose-50 border border-rose-200 rounded px-2 py-1">
@@ -327,11 +561,24 @@ export const PrintElementsPanel: React.FC<PrintElementsPanelProps> = ({
 
               <button
                 type="button"
-                disabled={!file || uploading}
-                onClick={handleUpload}
-                className="w-full py-1.5 rounded-md bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700 disabled:opacity-50"
+                disabled={pendingCount === 0 || uploading}
+                onClick={() => void handleUploadQueue(false)}
+                className="w-full py-1.5 rounded-md bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
               >
-                {uploading ? uploadProgress || 'កំពុង Upload...' : 'Upload & រក្សាទុក'}
+                {uploading ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>
+                      កំពុង Upload {batchProgress ? `${batchProgress.current}/${batchProgress.total}` : '...'}
+                    </span>
+                  </>
+                ) : errorCountInQueue > 0 && pendingCount === errorCountInQueue ? (
+                  <span>Upload ម្ដងទៀត ({errorCountInQueue} ឯកសារ)</span>
+                ) : (
+                  <span>
+                    Upload {pendingCount > 0 ? `${pendingCount} ឯកសារ` : '& រក្សាទុក'}
+                  </span>
+                )}
               </button>
             </div>
           )}
@@ -638,6 +885,6 @@ export const PrintElementsPanel: React.FC<PrintElementsPanelProps> = ({
           </div>
         )}
       </div>
-    </div>
+    </FileDropZone>
   );
 };

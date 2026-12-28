@@ -188,7 +188,7 @@ export function seedStaffSyncBaseline(
   });
 }
 
-const STAFF_FETCH_TIMEOUT_MS = 15_000;
+const STAFF_FETCH_TIMEOUT_MS = 30_000;
 
 async function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const controller = new AbortController();
@@ -197,7 +197,7 @@ async function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): P
     return await fetch(input, { ...init, signal: controller.signal });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new StaffApiError('ការភ្ជាប់ Server យឺតហួសកំណត់ (Timeout 15s)។ សូមពិនិត្យអ៊ីនធឺណិត ឬសាកល្បងម្ដងទៀត។', 504);
+      throw new StaffApiError('ការភ្ជាប់ Server យឺតហួសកំណត់ (Timeout 30s)។ សូមពិនិត្យអ៊ីនធឺណិត ឬសាកល្បងម្ដងទៀត។', 504);
     }
     throw err;
   } finally {
@@ -216,7 +216,7 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | n
 }
 
 export async function fetchPublicClasses(): Promise<PublicClassOption[]> {
-  const res = await fetch('/api/staff/classes', {
+  const res = await fetchWithTimeout('/api/staff/classes', {
     method: 'GET',
     headers: { Accept: 'application/json' },
   });
@@ -237,7 +237,7 @@ export async function fetchPublicClasses(): Promise<PublicClassOption[]> {
 }
 
 export async function staffLogin(req: StaffLoginRequest): Promise<StaffAuthSession> {
-  const res = await fetch('/api/staff/login', {
+  const res = await fetchWithTimeout('/api/staff/login', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
@@ -270,7 +270,7 @@ export async function staffLogin(req: StaffLoginRequest): Promise<StaffAuthSessi
 
 export async function fetchStaffSession(): Promise<StaffAuthSession | null> {
   try {
-    const res = await fetch('/api/staff/me', {
+    const res = await fetchWithTimeout('/api/staff/me', {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },

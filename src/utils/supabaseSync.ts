@@ -250,7 +250,8 @@ function isTransientSupabaseError(error: { code?: string; message?: string; stat
     msg.includes('signal is aborted') ||
     msg.includes('aborterror') ||
     msg.includes('statement timeout') ||
-    msg.includes('timeout 15s')
+    msg.includes('timeout 15s') ||
+    msg.includes('timeout 30s')
   ) {
     return false;
   }

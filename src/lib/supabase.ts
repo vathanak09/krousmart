@@ -5,7 +5,7 @@ const supabasePublishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || 
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabasePublishableKey);
 
-const SUPABASE_FETCH_TIMEOUT_MS = 15_000;
+const SUPABASE_FETCH_TIMEOUT_MS = 30_000;
 
 /** Wraps fetch with a hard timeout so stalled requests fail cleanly and show an error instead of spinning forever. */
 function fetchWithSupabaseTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -27,7 +27,7 @@ function fetchWithSupabaseTimeout(input: RequestInfo | URL, init?: RequestInit):
   return fetch(input, { ...init, signal: controller.signal })
     .catch((err) => {
       if (timedOut) {
-        throw new Error('ការភ្ជាប់ Database យឺតហួសកំណត់ (Timeout 15s)។ សូមពិនិត្យអ៊ីនធឺណិត ឬសាកល្បងម្ដងទៀត។');
+        throw new Error('ការភ្ជាប់ Database យឺតហួសកំណត់ (Timeout 30s)។ សូមពិនិត្យអ៊ីនធឺណិត ឬសាកល្បងម្ដងទៀត។');
       }
       throw err;
     })

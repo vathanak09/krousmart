@@ -115,12 +115,12 @@ import {
   captureSplitTextboxLines,
 } from '../utils/printDomMeasure';
 import {
-  exportPaperToPdf,
   exportPaperToPng,
   loadSavedExportScale,
   PRINT_EXPORT_SCALES,
   PrintExportScale,
   saveExportScale,
+  waitForImagesReady,
 } from '../utils/printStudioExport';
 
 interface GlobalPrintModalProps {
@@ -254,8 +254,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   );
   const [presetName, setPresetName] = useState('');
   const [savingPreset, setSavingPreset] = useState(false);
-  const [exportingMode, setExportingMode] = useState<null | 'png' | 'pdf'>(null);
-  const exportingPng = exportingMode !== null;
+  const [exportingPng, setExportingPng] = useState(false);
   const [exportScale, setExportScale] = useState<PrintExportScale>(() => loadSavedExportScale());
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [notice, setNotice] = useState('');
@@ -2588,8 +2587,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     });
   };
 
-  const handlePrint = () => {
-    const startPrint = () => {
+  const handlePrint = (forVectorPdf = false) => {
+    const startPrint = async () => {
+      if (paperRef.current) {
+        await waitForImagesReady(paperRef.current);
+      }
       measureAutoFitRef.current?.();
       measurePagesRef.current?.();
 
@@ -2597,6 +2599,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       // (A4 width ~794px < 1024px breakpoint) NEVER flips PC scale → Mobile scale and expands rem spacing!
       const htmlEl = document.documentElement;
       const cs = window.getComputedStyle(htmlEl);
+      const prevTitle = document.title;
       const prevFontSize = htmlEl.style.fontSize;
       const prevActiveNormalFont = htmlEl.style.getPropertyValue('--ks-active-normal-font');
       const prevActiveH1Font = htmlEl.style.getPropertyValue('--ks-active-h1-font');
@@ -2607,6 +2610,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       const capturedH1Font = cs.getPropertyValue('--ks-active-h1-font');
       const capturedNormalSize = cs.getPropertyValue('--ks-active-normal-size');
       const capturedNormalScale = cs.getPropertyValue('--ks-normal-scale');
+
+      // Use exportFileName as the default Save-as-PDF filename in browser dialog
+      if (exportFileName) {
+        document.title = exportFileName;
+      }
 
       // Synchronously lock print overlay height & inner content width to EXACT screen geometry
       if (paperRef.current) {
@@ -2635,8 +2643,13 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       htmlEl.classList.add('ks-printing-modal-html');
       document.body.classList.add('ks-printing-modal');
 
+      if (forVectorPdf) {
+        showNotice('ជ្រើស Destination → "Save as PDF" (អក្សរពិត Vector • Selectable)');
+      }
+
       const mql = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
       const cleanup = () => {
+        document.title = prevTitle;
         htmlEl.classList.remove('ks-printing-modal-html');
         document.body.classList.remove('ks-printing-modal');
         htmlEl.style.fontSize = prevFontSize;
@@ -2667,10 +2680,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     // Wait for Khmer Google Fonts before measuring so fallback→webfront height shift never happens mid-print!
     if (typeof document !== 'undefined' && document.fonts?.ready) {
       document.fonts.ready.then(() => {
-        window.requestAnimationFrame(startPrint);
+        window.requestAnimationFrame(() => {
+          void startPrint();
+        });
       });
     } else {
-      startPrint();
+      void startPrint();
     }
   };
 
@@ -2680,13 +2695,13 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   };
 
   const handleDownloadPng = async (scaleOverride?: PrintExportScale) => {
-    if (!paperRef.current || exportingMode) return;
+    if (!paperRef.current || exportingPng) return;
     const requested = scaleOverride ?? exportScale;
     setSelection(null);
     setSelectedTextboxIds([]);
     setCellRange(null);
     setActiveEditingTbId(null);
-    setExportingMode('png');
+    setExportingPng(true);
     try {
       const res = await exportPaperToPng(paperRef.current, exportFileName, requested);
       showNotice(
@@ -2698,36 +2713,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       console.error('PNG export error:', err);
       showNotice('មិនអាចទាញ PNG បានទេ — សូមសាក Print / Save PDF');
     } finally {
-      setExportingMode(null);
+      setExportingPng(false);
     }
   };
 
-  const handleDownloadPdf = async (scaleOverride?: PrintExportScale) => {
-    if (!paperRef.current || exportingMode) return;
-    const requested = scaleOverride ?? exportScale;
-    setSelection(null);
-    setSelectedTextboxIds([]);
-    setCellRange(null);
-    setActiveEditingTbId(null);
-    setExportingMode('pdf');
-    try {
-      const res = await exportPaperToPdf(paperRef.current, exportFileName, requested, {
-        paperWidthMm,
-        paperHeightMm: paperMinHeightMm,
-        marginTopMm: cfg.marginTopMm,
-        breakYPxs: pageMetrics.breaks.map((b) => b.yPx),
-      });
-      showNotice(
-        res.clamped
-          ? `បានរក្សាទុក PDF (${res.pages} ទំព័រ • ${res.effectiveRatio}x — បន្ថយស្វ័យប្រវត្តិ)`
-          : `បានរក្សាទុក PDF ដូច Studio (${res.pages} ទំព័រ • x${requested})`
-      );
-    } catch (err) {
-      console.error('PDF export error:', err);
-      showNotice('មិនអាចរក្សាទុក PDF បានទេ — សូមសាកប៊ូតុង Print ឬបន្ថយកម្រិត x2');
-    } finally {
-      setExportingMode(null);
-    }
+  const handleDownloadPdf = () => {
+    handlePrint(true);
   };
 
   const handleApplyBorderAction = useCallback(
@@ -3834,7 +3825,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   : 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100'
               }`}
             >
-              {exportingMode === 'png' ? (
+              {exportingPng ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <ImageDown className="h-3.5 w-3.5" />
@@ -3846,26 +3837,21 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
 
-            {/* Exact Studio View PDF Button */}
+            {/* True Vector PDF Button (Browser HarfBuzz Khmer shaping — selectable real text!) */}
             <button
               type="button"
-              disabled={exportingPng}
-              onClick={() => void handleDownloadPdf()}
-              title={`រក្សាទុក PDF ដូច Print Studio 100% (x${exportScale})`}
+              onClick={handleDownloadPdf}
+              title="រក្សាទុក PDF អក្សរពិត (Vector • ជ្រើស Save as PDF)"
               aria-label="រក្សាទុក PDF"
-              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2 sm:px-2.5 h-7 text-[11px] font-extrabold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2 sm:px-2.5 h-7 text-[11px] font-extrabold text-white shadow-xs hover:bg-rose-700"
             >
-              {exportingMode === 'pdf' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <FileDown className="h-3.5 w-3.5" />
-              )}
+              <FileDown className="h-3.5 w-3.5" />
               <span>PDF</span>
             </button>
 
             <button
               type="button"
-              onClick={handlePrint}
+              onClick={() => handlePrint(false)}
               className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 h-7 text-[11px] font-extrabold text-white shadow-xs hover:bg-indigo-700"
             >
               <Printer className="h-3.5 w-3.5" />
@@ -3896,7 +3882,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               <div className="ks-modal-sheet max-w-xs w-full sm:w-64 rounded-t-3xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200 p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="text-xs font-extrabold text-slate-900">គុណភាពរូបភាព & PDF</p>
+                    <p className="text-xs font-extrabold text-slate-900">គុណភាពរូបភាព PNG</p>
                     <p className="text-[10px] text-slate-500 truncate">
                       {paperWidthMm}×{paperMinHeightMm}mm • ~
                       {Math.round(paperPxW * exportScale)}×{Math.round(paperPxH * exportScale)}px / ទំព័រ
@@ -3957,15 +3943,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={exportingPng}
                     onClick={() => {
                       setExportMenuOpen(false);
-                      void handleDownloadPdf(exportScale);
+                      handleDownloadPdf();
                     }}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50"
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-rose-700"
                   >
                     <FileDown className="h-3.5 w-3.5" />
-                    <span>រក្សាទុក PDF ដូច Studio (x{exportScale})</span>
+                    <span>PDF អក្សរពិត (Vector)</span>
                   </button>
                 </div>
               </div>
@@ -4018,15 +4003,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={exportingPng}
                   onClick={() => {
                     setTopMenuOpen(false);
-                    void handleDownloadPdf();
+                    handleDownloadPdf();
                   }}
-                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50"
                 >
                   <FileDown className="h-3.5 w-3.5" />
-                  រក្សាទុក PDF ដូច Studio
+                  PDF អក្សរពិត (Vector)
                 </button>
                 {(cfg.manualPageBreaks?.length || 0) > 0 && (
                   <button

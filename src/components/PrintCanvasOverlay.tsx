@@ -748,7 +748,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                 ? 'flex-end'
                 : 'flex-start'
               : undefined,
-          overflow: !isEditing && useExplicitHeight ? 'hidden' : undefined,
+          overflow: 'visible',
           boxSizing: 'border-box',
           outline: 'none',
         };

@@ -390,7 +390,11 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
           >
             {/* Inner image wrapper — ALWAYS <img> for SVG XSS safety; NO crossOrigin so R2 works without GET CORS */}
             <div
-              className="w-full h-full overflow-hidden pointer-events-none"
+              className={`w-full h-full pointer-events-none ${
+                el.objectFit === 'cover' || (el.borderRadiusPx ?? 0) > 0
+                  ? 'overflow-hidden'
+                  : 'overflow-visible'
+              }`}
               style={{
                 opacity: Math.max(
                   0.05,

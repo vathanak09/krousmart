@@ -483,7 +483,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             `.ks-a4-paper table[data-ks-auto-table="${mb.tableIdx}"] tr[data-ks-auto-row="${mb.beforeRowIndex}"] { break-before: page !important; page-break-before: always !important; }`
         )
         .join('\n');
-      return `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm; } body.ks-printing-modal .ks-a4-content { width: ${innerPrintW}mm !important; max-width: ${innerPrintW}mm !important; } body.ks-printing-modal .ks-print-overlay-layer { top: -${cfg.marginTopMm}mm !important; left: -${cfg.marginLeftMm}mm !important; right: auto !important; bottom: auto !important; width: ${paperWidthMm}mm !important; height: 0 !important; overflow: visible !important; --ks-overlay-h: ${overlayHeightMm.toFixed(2)}mm !important; }\n${manualBreakCss}\n}`;
+      return `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm; } body.ks-printing-modal .ks-a4-content { width: ${innerPrintW}mm !important; max-width: ${innerPrintW}mm !important; } body.ks-printing-modal .ks-print-overlay-layer { top: -${cfg.marginTopMm}mm !important; left: -${cfg.marginLeftMm}mm !important; right: auto !important; bottom: auto !important; width: ${paperWidthMm}mm !important; height: 0 !important; overflow: visible !important; clip-path: inset(0 0 -${overlayHeightMm.toFixed(2)}mm 0) !important; --ks-overlay-h: ${overlayHeightMm.toFixed(2)}mm !important; }\n${manualBreakCss}\n}`;
     },
     [
       paperWidthMm,
@@ -4156,6 +4156,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   onClick={canEdit ? handlePaperClick : undefined}
                   onContextMenu={canEdit ? handlePaperContextMenu : undefined}
                   className={`ks-a4-paper bg-white shadow-xl border border-slate-300/80 ${
+                    exportingPng ? 'overflow-clip' : ''
+                  } ${
                     canEdit && !exportingPng ? 'ks-a4-interactive' : ''
                   } ${cfg.colorMode === 'bw' ? 'ks-bw-print' : ''}`}
                   style={{

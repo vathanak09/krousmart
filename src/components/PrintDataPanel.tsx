@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   Database,
@@ -85,6 +87,10 @@ export const PrintDataPanel: React.FC<PrintDataPanelProps> = ({
   headerControls,
 }) => {
   const [search, setSearch] = useState('');
+  const [activeCategory, setActiveCategory] = useState<string>('all');
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
+    'លេខខ្មែរ (_km)': true,
+  });
   const [target, setTarget] = useState<InjectTarget>(
     selection?.kind === 'textbox' ? 'selected_box' : 'new_box'
   );
@@ -96,10 +102,43 @@ export const PrintDataPanel: React.FC<PrintDataPanelProps> = ({
   const effectiveTarget: InjectTarget =
     target === 'selected_box' && selection?.kind !== 'textbox' ? 'new_box' : target;
 
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of liveFields) {
+      counts.set(f.group, (counts.get(f.group) || 0) + 1);
+    }
+    return counts;
+  }, [liveFields]);
+
+  const categoryChips = useMemo(() => {
+    const preferredOrder = [
+      'សិស្ស & ភេទ',
+      'ជាប់/ធ្លាក់',
+      'និទ្ទេស (A–F)',
+      'មធ្យមភាគ',
+      'សាលា & ថ្នាក់',
+      'របាយការណ៍ & ថ្ងៃខែ',
+      'គ្រូ & នាយក',
+      'លេខខ្មែរ (_km)',
+      'អថេរផ្ទាល់ខ្លួន',
+    ];
+    const groups = Array.from(categoryCounts.keys());
+    groups.sort((a, b) => {
+      const ia = preferredOrder.indexOf(a);
+      const ib = preferredOrder.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b, 'km');
+    });
+    return groups;
+  }, [categoryCounts]);
+
   const groupedFields = useMemo(() => {
     const q = search.trim().toLowerCase();
     const map = new Map<string, PrintLiveDataField[]>();
     for (const f of liveFields) {
+      if (activeCategory !== 'all' && f.group !== activeCategory) continue;
       if (
         q &&
         !f.label.toLowerCase().includes(q) &&
@@ -112,8 +151,14 @@ export const PrintDataPanel: React.FC<PrintDataPanelProps> = ({
       list.push(f);
       map.set(f.group, list);
     }
-    return Array.from(map.entries());
-  }, [liveFields, search]);
+    const entries = Array.from(map.entries());
+    entries.sort((a, b) => categoryChips.indexOf(a[0]) - categoryChips.indexOf(b[0]));
+    return entries;
+  }, [liveFields, search, activeCategory, categoryChips]);
+
+  const toggleGroupCollapsed = (group: string) => {
+    setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }));
+  };
 
   // Scan ALL {{tokens}} currently present in TextBoxes + Title + Subtitle + Header
   const detectedTokens = useMemo(() => {
@@ -213,45 +258,123 @@ export const PrintDataPanel: React.FC<PrintDataPanelProps> = ({
       {headerControls && <div className="space-y-1.5">{headerControls}</div>}
 
       {/* Live Fields Browser */}
-      <div className="space-y-2">
+      <div className="space-y-2 min-w-0">
         <div className="relative">
           <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="ស្វែងរកទិន្នន័យ (ឧ. សិស្ស, និទ្ទេស, គ្រូ...)"
+            placeholder="ស្វែងរកទិន្នន័យ (ឧ. សិស្ស, និទ្ទេស, _km...)"
             className="w-full rounded-xl border border-slate-200 bg-white pl-8 pr-3 py-1.5 text-[11px] font-bold focus:border-indigo-400 focus:outline-none"
           />
         </div>
 
-        <div className="max-h-52 overflow-y-auto space-y-2 pr-0.5">
-          {groupedFields.map(([group, fields]) => (
-            <div key={group} className="space-y-1">
-              <p className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wide">
-                {group}
-              </p>
-              <div className="flex flex-wrap gap-1">
-                {fields.map((f) => (
+        {/* Horizontal scrollable category filter chips */}
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5 max-w-full">
+          <button
+            type="button"
+            onClick={() => setActiveCategory('all')}
+            className={`inline-flex items-center gap-1 shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-extrabold transition ${
+              activeCategory === 'all'
+                ? 'border-indigo-600 bg-indigo-600 text-white'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <span>ទាំងអស់</span>
+            <span className="rounded-full bg-black/10 px-1 text-[9px] tabular-nums">
+              {liveFields.length}
+            </span>
+          </button>
+          {categoryChips.map((chip) => {
+            const active = activeCategory === chip;
+            const shortLabel =
+              chip === 'របាយការណ៍ & ថ្ងៃខែ'
+                ? 'ថ្ងៃខែ'
+                : chip === 'លេខខ្មែរ (_km)'
+                ? 'លេខខ្មែរ'
+                : chip;
+            return (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => {
+                  setActiveCategory(chip);
+                  setCollapsedGroups((prev) => ({ ...prev, [chip]: false }));
+                }}
+                className={`inline-flex items-center gap-1 shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-extrabold transition ${
+                  active
+                    ? 'border-indigo-600 bg-indigo-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <span className="truncate max-w-[96px]">{shortLabel}</span>
+                <span className={`rounded-full px-1 text-[9px] tabular-nums ${active ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-500'}`}>
+                  {categoryCounts.get(chip) || 0}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="max-h-60 overflow-y-auto space-y-1.5 pr-0.5">
+          {groupedFields.length === 0 ? (
+            <p className="text-[10.5px] text-slate-400 text-center py-3">
+              រកមិនឃើញទិន្នន័យត្រូវនឹងការស្វែងរកទេ។
+            </p>
+          ) : (
+            groupedFields.map(([group, fields]) => {
+              const forceOpen = Boolean(search.trim()) || activeCategory !== 'all';
+              const isCollapsed = !forceOpen && Boolean(collapsedGroups[group]);
+              return (
+                <div
+                  key={group}
+                  className="rounded-xl border border-slate-200/80 bg-white overflow-hidden"
+                >
                   <button
-                    key={f.key}
                     type="button"
-                    onClick={() => onInjectToken(f.key, effectiveTarget)}
-                    title={`ចុចដើម្បីបញ្ចូល {{${f.key}}} = "${f.value || '—'}"`}
-                    className="inline-flex items-center gap-1 max-w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-bold text-slate-800 hover:border-indigo-400 hover:bg-indigo-50 transition"
+                    onClick={() => toggleGroupCollapsed(group)}
+                    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 bg-slate-50/80 hover:bg-slate-100/80 transition text-left"
                   >
-                    <Plus className="h-2.5 w-2.5 text-indigo-600 shrink-0" />
-                    <span className="truncate">{f.label}</span>
-                    {f.value && (
-                      <span className="rounded bg-slate-100 px-1 text-[9.5px] font-semibold text-slate-600 truncate max-w-[78px]">
-                        {f.value}
+                    <span className="flex items-center gap-1 min-w-0">
+                      {isCollapsed ? (
+                        <ChevronRight className="h-3 w-3 text-slate-400 shrink-0" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3 text-slate-500 shrink-0" />
+                      )}
+                      <span className="text-[10.5px] font-extrabold text-slate-700 truncate">
+                        {group}
                       </span>
-                    )}
+                    </span>
+                    <span className="rounded-full bg-indigo-50 border border-indigo-200/70 px-1.5 py-0 text-[9px] font-extrabold text-indigo-700 tabular-nums shrink-0">
+                      {fields.length}
+                    </span>
                   </button>
-                ))}
-              </div>
-            </div>
-          ))}
+                  {!isCollapsed && (
+                    <div className="flex flex-wrap gap-1 p-1.5 border-t border-slate-100">
+                      {fields.map((f) => (
+                        <button
+                          key={f.key}
+                          type="button"
+                          onClick={() => onInjectToken(f.key, effectiveTarget)}
+                          title={`ចុចដើម្បីបញ្ចូល {{${f.key}}} = "${f.value || '—'}"`}
+                          className="inline-flex items-center gap-1 max-w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-bold text-slate-800 hover:border-indigo-400 hover:bg-indigo-50 transition min-w-0"
+                        >
+                          <Plus className="h-2.5 w-2.5 text-indigo-600 shrink-0" />
+                          <span className="truncate">{f.label}</span>
+                          {f.value && (
+                            <span className="rounded bg-slate-100 px-1 text-[9.5px] font-semibold text-slate-600 truncate max-w-[72px] shrink-0">
+                              {f.value}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
         </div>
       </div>
 

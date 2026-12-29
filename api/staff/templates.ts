@@ -61,6 +61,7 @@ export const TEMPLATE_SNAPSHOT_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   'tableSheet',
   'textboxes',
   'elements',
+  'charts',
   'customVars',
   'manualPageBreaks',
 ]);
@@ -118,6 +119,196 @@ const LEGACY_FONT_SIZE_PT: Record<string, string> = {
   '6': '18pt',
   '7': '24pt',
 };
+
+const CHART_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'title',
+  'label',
+  'type',
+  'dataSource',
+  'genderScope',
+  'paletteId',
+  'customColors',
+  'showTitle',
+  'showLegend',
+  'legendPosition',
+  'showValues',
+  'showPercentages',
+  'showGridlines',
+  'showAxisLabels',
+  'khmerDigits',
+  'donutCenterMode',
+  'barRadiusPx',
+  'donutThicknessPct',
+  'fontFamily',
+  'fontSizePt',
+  'bgColor',
+  'bgOpacity',
+  'borderColor',
+  'borderWidthPx',
+  'borderRadiusPx',
+  'opacity',
+  'xPct',
+  'yPct',
+  'widthPct',
+  'heightPct',
+  'rotationDeg',
+  'zIndex',
+  'wrapLayer',
+  'anchor',
+  'offsetYPx',
+  'locked',
+  'hidden',
+  'autoHideInPrint',
+  'manualPoints',
+]);
+
+const CHART_TYPE_ALLOWLIST: ReadonlySet<string> = new Set([
+  'bar',
+  'grouped_bar',
+  'hbar',
+  'pie',
+  'donut',
+]);
+const CHART_SOURCE_ALLOWLIST: ReadonlySet<string> = new Set([
+  'grades',
+  'grades_percent',
+  'pass_fail',
+  'gender',
+  'subject_avg',
+  'manual',
+]);
+const CHART_GENDER_SCOPE_ALLOWLIST: ReadonlySet<string> = new Set([
+  'total_vs_female',
+  'male_vs_female',
+  'total',
+  'female',
+  'male',
+]);
+const CHART_PALETTE_ALLOWLIST: ReadonlySet<string> = new Set([
+  'official',
+  'emerald',
+  'ocean',
+  'sunset',
+  'violet',
+  'bw_pattern',
+]);
+const CHART_LEGEND_POS_ALLOWLIST: ReadonlySet<string> = new Set(['bottom', 'top', 'right']);
+const CHART_DONUT_MODE_ALLOWLIST: ReadonlySet<string> = new Set(['pass_rate', 'total', 'none']);
+const CHART_COLOR_RE = /^(transparent|#[0-9a-f]{3,8})$/i;
+
+function sanitizeChartText(raw: unknown, maxLen = 120): string {
+  return String(raw ?? '')
+    .replace(/[<>]/g, '')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function clampChartNumber(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function sanitizeChartColor(raw: unknown, fallback: string): string {
+  const s = String(raw ?? '').trim();
+  return CHART_COLOR_RE.test(s) ? s : fallback;
+}
+
+function sanitizePrintChartItem(raw: Record<string, unknown>, idx: number): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!CHART_ALLOWED_KEYS.has(k) || v === undefined) continue;
+    out[k] = v;
+  }
+
+  const safeId = sanitizeChartText(out.id, 80) || `cht_${idx + 1}`;
+  const safeTitle = sanitizeChartText(out.title, 120) || 'ក្រាបស្ថិតិលទ្ធផល';
+  const safeLabel = out.label !== undefined ? sanitizeChartText(out.label, 120) : undefined;
+  const safeFontFamily = sanitizeChartText(out.fontFamily, 120) || 'Kantumruy Pro';
+
+  const safeCustomColors = Array.isArray(out.customColors)
+    ? out.customColors
+        .slice(0, 12)
+        .filter((c): c is string => typeof c === 'string' && CHART_COLOR_RE.test(c.trim()))
+        .map((c) => c.trim())
+    : undefined;
+
+  const safeManualPoints = Array.isArray(out.manualPoints)
+    ? out.manualPoints
+        .filter((pt): pt is Record<string, unknown> => Boolean(pt && typeof pt === 'object' && !Array.isArray(pt)))
+        .slice(0, 20)
+        .map((pt, ptIdx) => {
+          const clean: Record<string, unknown> = {
+            label: sanitizeChartText(pt.label, 120) || `ធាតុ ${ptIdx + 1}`,
+            value: clampChartNumber(pt.value, -1_000_000, 1_000_000, 0),
+          };
+          if (pt.value2 !== undefined && pt.value2 !== null && Number.isFinite(Number(pt.value2))) {
+            clean.value2 = clampChartNumber(pt.value2, -1_000_000, 1_000_000, 0);
+          }
+          if (typeof pt.color === 'string' && CHART_COLOR_RE.test(pt.color.trim())) {
+            clean.color = pt.color.trim();
+          }
+          return clean;
+        })
+    : undefined;
+
+  const anchor = out.anchor === 'page' ? 'page' : 'after_table';
+  const result: Record<string, unknown> = {
+    id: safeId,
+    title: safeTitle,
+    ...(safeLabel ? { label: safeLabel } : {}),
+    type: CHART_TYPE_ALLOWLIST.has(String(out.type)) ? String(out.type) : 'bar',
+    dataSource: CHART_SOURCE_ALLOWLIST.has(String(out.dataSource)) ? String(out.dataSource) : 'grades',
+    genderScope: CHART_GENDER_SCOPE_ALLOWLIST.has(String(out.genderScope))
+      ? String(out.genderScope)
+      : 'total_vs_female',
+    paletteId: CHART_PALETTE_ALLOWLIST.has(String(out.paletteId)) ? String(out.paletteId) : 'official',
+    ...(safeCustomColors && safeCustomColors.length > 0 ? { customColors: safeCustomColors } : {}),
+    showTitle: out.showTitle !== false,
+    showLegend: out.showLegend !== false,
+    legendPosition: CHART_LEGEND_POS_ALLOWLIST.has(String(out.legendPosition))
+      ? String(out.legendPosition)
+      : 'bottom',
+    showValues: out.showValues !== false,
+    showPercentages: Boolean(out.showPercentages),
+    showGridlines: out.showGridlines !== false,
+    showAxisLabels: out.showAxisLabels !== false,
+    khmerDigits: Boolean(out.khmerDigits),
+    donutCenterMode: CHART_DONUT_MODE_ALLOWLIST.has(String(out.donutCenterMode))
+      ? String(out.donutCenterMode)
+      : 'pass_rate',
+    barRadiusPx: Math.round(clampChartNumber(out.barRadiusPx, 0, 20, 4)),
+    donutThicknessPct: Math.round(clampChartNumber(out.donutThicknessPct, 15, 75, 42)),
+    fontFamily: safeFontFamily,
+    fontSizePt: Number(clampChartNumber(out.fontSizePt, 6, 20, 8.5).toFixed(1)),
+    bgColor: sanitizeChartColor(out.bgColor, '#ffffff'),
+    bgOpacity: Math.round(clampChartNumber(out.bgOpacity, 0, 100, 96)),
+    borderColor: sanitizeChartColor(out.borderColor, '#cbd5e1'),
+    borderWidthPx: Number(clampChartNumber(out.borderWidthPx, 0, 6, 1).toFixed(1)),
+    borderRadiusPx: Math.round(clampChartNumber(out.borderRadiusPx, 0, 32, 8)),
+    opacity: Number(clampChartNumber(out.opacity, 0.1, 1, 1).toFixed(2)),
+    xPct: Number(clampChartNumber(out.xPct, -20, 98, 2).toFixed(2)),
+    yPct: Number(clampChartNumber(out.yPct, -20, 145, 70).toFixed(2)),
+    widthPct: Number(clampChartNumber(out.widthPct, 14, 100, 48).toFixed(2)),
+    heightPct: Number(clampChartNumber(out.heightPct, 12, 90, 26).toFixed(2)),
+    rotationDeg: Number(clampChartNumber(out.rotationDeg, -180, 180, 0).toFixed(1)),
+    zIndex: Math.round(clampChartNumber(out.zIndex, 1, 200, 16)),
+    wrapLayer: out.wrapLayer === 'behind' ? 'behind' : 'front',
+    anchor,
+    ...(out.offsetYPx !== undefined
+      ? { offsetYPx: Number(clampChartNumber(out.offsetYPx, 0, 2000, 12).toFixed(1)) }
+      : anchor === 'after_table'
+      ? { offsetYPx: 12 }
+      : {}),
+    locked: Boolean(out.locked),
+    hidden: Boolean(out.hidden),
+    autoHideInPrint: Boolean(out.autoHideInPrint),
+    ...(safeManualPoints && safeManualPoints.length > 0 ? { manualPoints: safeManualPoints } : {}),
+  };
+  return result;
+}
 
 interface TemplateDbRow {
   teacher_id: string;
@@ -364,6 +555,15 @@ export function sanitizeTemplateSnapshot(raw: unknown): SanitizeSnapshotResult {
         delete next.proxyUrl;
         return next;
       });
+  }
+
+  if (Array.isArray(cleaned.charts)) {
+    cleaned.charts = cleaned.charts
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+      .slice(0, 20)
+      .map((ch, idx) => sanitizePrintChartItem(ch, idx));
+  } else if (cleaned.charts !== undefined) {
+    delete cleaned.charts;
   }
 
   const finalJson = JSON.stringify(cleaned);

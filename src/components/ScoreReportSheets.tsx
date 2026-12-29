@@ -8,9 +8,15 @@ import {
 import {
   calculatePeriodResults,
   calculateSemesterSummary,
+  calculateSubjectPassAnalysis,
 } from '../utils/grading';
 import { ensureKhmerFontsLoaded } from '../utils/khmerFonts';
 import { buildPrintCssVars, loadSavedPrintConfig, PrintLiveDataField } from '../utils/printConfig';
+import {
+  buildResultLiveDataFields,
+  computeDetailedResultStats,
+  PrintLiveChartDataset,
+} from '../utils/printResultData';
 import { AppSelect } from './ui/SystemControls';
 import { OfficialSchoolHeader, OfficialSignatureFooter } from './OfficialSchoolHeader';
 import { OfficialResultSheet } from './OfficialResultSheet';
@@ -140,60 +146,131 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
   const isOfficialResultMode = mode === 'monthly_result' || mode === 'semester_exam';
   const isBreakdownMode = mode === 'monthly_breakdown' || mode === 'semester_breakdown';
 
-  const periodLiveData: PrintLiveDataField[] = useMemo(() => {
-    const s = periodCalc.stats;
-    const totalStu = rankedRows.length;
-    const femaleStu = rankedRows.filter((r) => r.student.gender === 'ស្រី').length;
-    const passPct = s.gradedStudents > 0 ? ((s.passedTotal / s.gradedStudents) * 100).toFixed(2) : '0.00';
-    const failPct = s.gradedStudents > 0 ? ((s.failedTotal / s.gradedStudents) * 100).toFixed(2) : '0.00';
-    return [
-      { key: 'class_name', label: 'ឈ្មោះថ្នាក់', group: 'សាលា & ថ្នាក់', value: activeClass.name },
-      { key: 'grade_level', label: 'កម្រិតថ្នាក់', group: 'សាលា & ថ្នាក់', value: activeClass.gradeLevel },
-      { key: 'room_number', label: 'លេខបន្ទប់', group: 'សាលា & ថ្នាក់', value: activeClass.roomNumber || '—' },
-      { key: 'period_label', label: 'ខែ / វគ្គសិក្សា', group: 'របាយការណ៍ & ថ្ងៃខែ', value: periodDef.label },
-      { key: 'total_students', label: 'សិស្សសរុប', group: 'ស្ថិតិ & លទ្ធផល', value: String(totalStu) },
-      { key: 'female_students', label: 'សិស្សស្រី', group: 'ស្ថិតិ & លទ្ធផល', value: String(femaleStu) },
-      { key: 'male_students', label: 'សិស្សប្រុស', group: 'ស្ថិតិ & លទ្ធផល', value: String(Math.max(0, totalStu - femaleStu)) },
-      { key: 'graded_students', label: 'សិស្សមានពិន្ទុ', group: 'ស្ថិតិ & លទ្ធផល', value: String(s.gradedStudents) },
-      { key: 'class_average', label: 'មធ្យមភាគថ្នាក់', group: 'ស្ថិតិ & លទ្ធផល', value: s.classAverage.toFixed(2) },
-      { key: 'passed_total', label: 'សិស្សជាប់', group: 'ស្ថិតិ & លទ្ធផល', value: String(s.passedTotal) },
-      { key: 'passed_female', label: 'ជាប់ (ស្រី)', group: 'ស្ថិតិ & លទ្ធផល', value: String(s.passedFemale) },
-      { key: 'pass_rate', label: 'អត្រាជាប់ (%)', group: 'ស្ថិតិ & លទ្ធផល', value: `${passPct}%` },
-      { key: 'failed_total', label: 'សិស្សធ្លាក់', group: 'ស្ថិតិ & លទ្ធផល', value: String(s.failedTotal) },
-      { key: 'failed_female', label: 'ធ្លាក់ (ស្រី)', group: 'ស្ថិតិ & លទ្ធផល', value: String(s.failedFemale) },
-      { key: 'fail_rate', label: 'អត្រាធ្លាក់ (%)', group: 'ស្ថិតិ & លទ្ធផល', value: `${failPct}%` },
-      { key: 'total_coef', label: 'មេគុណសរុប', group: 'ស្ថិតិ & លទ្ធផល', value: String(s.totalCoefficient) },
-      { key: 'total_subjects', label: 'ចំនួនមុខវិជ្ជា', group: 'ស្ថិតិ & លទ្ធផល', value: String(visibleSubjects.length) },
-      ...(['A', 'B', 'C', 'D', 'E', 'F'] as const).flatMap((g) => [
-        { key: `grade_${g.toLowerCase()}`, label: `និទ្ទេស ${g}`, group: 'និទ្ទេស (A–F)', value: String(s.gradeCounts[g] || 0) },
-        { key: `grade_${g.toLowerCase()}_female`, label: `និទ្ទេស ${g} (ស្រី)`, group: 'និទ្ទេស (A–F)', value: String(s.gradeCountsFemale[g] || 0) },
-      ]),
-    ];
-  }, [activeClass, periodDef.label, periodCalc.stats, rankedRows, visibleSubjects.length]);
+  const periodSubjectAnalysis = useMemo(
+    () => calculateSubjectPassAnalysis(activeClass, activeStudents, db.scoreSheets, periodDef.id),
+    [activeClass, activeStudents, db.scoreSheets, periodDef.id]
+  );
 
-  const semLiveData: PrintLiveDataField[] = useMemo(() => {
-    const s = semCalc.stats;
-    const failPct = s.gradedStudents > 0 ? ((s.failedTotal / s.gradedStudents) * 100).toFixed(2) : '0.00';
-    return [
-      { key: 'class_name', label: 'ឈ្មោះថ្នាក់', group: 'សាលា & ថ្នាក់', value: activeClass.name },
-      { key: 'grade_level', label: 'កម្រិតថ្នាក់', group: 'សាលា & ថ្នាក់', value: activeClass.gradeLevel },
-      { key: 'period_label', label: 'ឆមាស', group: 'របាយការណ៍ & ថ្ងៃខែ', value: `ឆមាសទី ${semester}` },
-      { key: 'total_students', label: 'សិស្សសរុប', group: 'ស្ថិតិ & លទ្ធផល', value: String(s.totalStudents) },
-      { key: 'female_students', label: 'សិស្សស្រី', group: 'ស្ថិតិ & លទ្ធផល', value: String(semRankedRows.filter((r) => r.student.gender === 'ស្រី').length) },
-      { key: 'graded_students', label: 'សិស្សមានពិន្ទុ', group: 'ស្ថិតិ & លទ្ធផល', value: String(s.gradedStudents) },
-      { key: 'class_average', label: 'មធ្យមភាគឆមាស', group: 'ស្ថិតិ & លទ្ធផល', value: s.classAverage.toFixed(2) },
-      { key: 'passed_total', label: 'សិស្សជាប់', group: 'ស្ថិតិ & លទ្ធផល', value: String(s.passedTotal) },
-      { key: 'passed_female', label: 'ជាប់ (ស្រី)', group: 'ស្ថិតិ & លទ្ធផល', value: String(s.passedFemale) },
-      { key: 'pass_rate', label: 'អត្រាជាប់ (%)', group: 'ស្ថិតិ & លទ្ធផល', value: `${s.passRate}%` },
-      { key: 'failed_total', label: 'សិស្សធ្លាក់', group: 'ស្ថិតិ & លទ្ធផល', value: String(s.failedTotal) },
-      { key: 'failed_female', label: 'ធ្លាក់ (ស្រី)', group: 'ស្ថិតិ & លទ្ធផល', value: String(s.failedFemale) },
-      { key: 'fail_rate', label: 'អត្រាធ្លាក់ (%)', group: 'ស្ថិតិ & លទ្ធផល', value: `${failPct}%` },
-      ...(['A', 'B', 'C', 'D', 'E', 'F'] as const).flatMap((g) => [
-        { key: `grade_${g.toLowerCase()}`, label: `និទ្ទេស ${g}`, group: 'និទ្ទេស (A–F)', value: String(s.gradeCounts[g] || 0) },
-        { key: `grade_${g.toLowerCase()}_female`, label: `និទ្ទេស ${g} (ស្រី)`, group: 'និទ្ទេស (A–F)', value: String(s.gradeCountsFemale[g] || 0) },
-      ]),
-    ];
-  }, [activeClass, semester, semCalc.stats, semRankedRows]);
+  const periodDetailedStats = useMemo(
+    () =>
+      computeDetailedResultStats(
+        rankedRows.map((r) => ({
+          gender: r.student.gender,
+          hasData: r.hasAnyScore,
+          average: r.average,
+          gradeLetter: r.grade.letter,
+          passed: r.grade.passed,
+        })),
+        {
+          scaleMax: periodCalc.stats.scaleMax,
+          totalCoefficient: periodCalc.stats.totalCoefficient,
+          totalSubjects: visibleSubjects.length,
+        }
+      ),
+    [rankedRows, periodCalc.stats.scaleMax, periodCalc.stats.totalCoefficient, visibleSubjects.length]
+  );
+
+  const periodLiveData: PrintLiveDataField[] = useMemo(
+    () =>
+      buildResultLiveDataFields(
+        {
+          className: activeClass.name,
+          gradeLevel: activeClass.gradeLevel,
+          roomNumber: activeClass.roomNumber || '—',
+          periodLabel: periodDef.label,
+          totalCoefficient: periodCalc.stats.totalCoefficient,
+          totalSubjects: visibleSubjects.length,
+        },
+        periodDetailedStats,
+        periodSubjectAnalysis
+      ),
+    [
+      activeClass.name,
+      activeClass.gradeLevel,
+      activeClass.roomNumber,
+      periodDef.label,
+      periodCalc.stats.totalCoefficient,
+      visibleSubjects.length,
+      periodDetailedStats,
+      periodSubjectAnalysis,
+    ]
+  );
+
+  const periodChartData: PrintLiveChartDataset = useMemo(
+    () => ({
+      stats: periodDetailedStats,
+      subjects: periodSubjectAnalysis,
+      periodLabel: periodDef.label,
+      className: activeClass.name,
+    }),
+    [periodDetailedStats, periodSubjectAnalysis, periodDef.label, activeClass.name]
+  );
+
+  const semSubjectAnalysis = useMemo(
+    () =>
+      calculateSubjectPassAnalysis(
+        activeClass,
+        activeStudents,
+        db.scoreSheets,
+        semester === 1 ? 'sem1' : 'sem2'
+      ),
+    [activeClass, activeStudents, db.scoreSheets, semester]
+  );
+
+  const semDetailedStats = useMemo(
+    () =>
+      computeDetailedResultStats(
+        semRankedRows.map((r) => ({
+          gender: r.student.gender,
+          hasData: r.hasData,
+          average: r.semesterAverage ?? 0,
+          gradeLetter: r.grade.letter,
+          passed: r.grade.passed,
+        })),
+        {
+          scaleMax: semCalc.stats.scaleMax,
+          totalCoefficient: semCalc.stats.totalCoefficient,
+          totalSubjects: semSubjectAnalysis.length,
+        }
+      ),
+    [semRankedRows, semCalc.stats.scaleMax, semCalc.stats.totalCoefficient, semSubjectAnalysis.length]
+  );
+
+  const semLiveData: PrintLiveDataField[] = useMemo(
+    () =>
+      buildResultLiveDataFields(
+        {
+          className: activeClass.name,
+          gradeLevel: activeClass.gradeLevel,
+          roomNumber: activeClass.roomNumber || '—',
+          periodLabel: `ឆមាសទី ${semester}`,
+          averageLabel: 'មធ្យមភាគឆមាស',
+          totalCoefficient: semCalc.stats.totalCoefficient,
+          totalSubjects: semSubjectAnalysis.length,
+        },
+        semDetailedStats,
+        semSubjectAnalysis
+      ),
+    [
+      activeClass.name,
+      activeClass.gradeLevel,
+      activeClass.roomNumber,
+      semester,
+      semCalc.stats.totalCoefficient,
+      semSubjectAnalysis,
+      semDetailedStats,
+    ]
+  );
+
+  const semChartData: PrintLiveChartDataset = useMemo(
+    () => ({
+      stats: semDetailedStats,
+      subjects: semSubjectAnalysis,
+      periodLabel: `ឆមាសទី ${semester}`,
+      className: activeClass.name,
+    }),
+    [semDetailedStats, semSubjectAnalysis, semester, activeClass.name]
+  );
 
   const resultTitlePrefix =
     mode === 'semester_exam'
@@ -451,6 +528,7 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
           defaultVerticalHeaders={false}
           hideColumnMode
           liveData={semLiveData}
+          liveChartData={semChartData}
           homeroomTeacher={resolvedTeacherName}
           teacherPhone={resolvedTeacherPhone}
           exportFileName={`${activeClass.name}-semester${semester}-summary`}
@@ -548,6 +626,7 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
           hideColumnMode
           showSchoolRankToggle
           liveData={periodLiveData}
+          liveChartData={periodChartData}
           homeroomTeacher={resolvedTeacherName}
           teacherPhone={resolvedTeacherPhone}
           exportFileName={`${activeClass.name}-${isSemesterMode ? `sem${semester}` : periodDef.id}-breakdown`}
@@ -634,6 +713,7 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
         defaultTitle={resultTitlePrefix}
         defaultSubtitle={defaultResultSubtitle}
         liveData={periodLiveData}
+        liveChartData={periodChartData}
         homeroomTeacher={resolvedTeacherName}
         teacherPhone={resolvedTeacherPhone}
         exportFileName={`${activeClass.name}-${periodDef.id}`}

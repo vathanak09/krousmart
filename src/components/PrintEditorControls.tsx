@@ -35,6 +35,7 @@ import { KHMER_GOOGLE_FONTS } from '../utils/khmerFonts';
 import {
   GlobalPrintConfig,
   PrintBorderStyle,
+  PrintChartObject,
   PrintElementObject,
   PrintElementStyle,
   PrintLiveDataField,
@@ -55,6 +56,7 @@ import {
 } from '../utils/printRichText';
 import type { RichSelectionHandle } from './PrintCanvasOverlay';
 import { R2ElementImg } from './R2ElementImg';
+import { PrintChartInspector } from './PrintChartsPanel';
 
 const TEXT_COLORS = ['#000000', '#0f172a', '#1d4ed8', '#b91c1c', '#15803d', '#a21caf', '#d97706', '#ffffff'];
 const BG_COLORS = ['transparent', '#fef08a', '#dbeafe', '#dcfce7', '#fee2e2', '#f3e8ff', '#f1f5f9', '#0f172a'];
@@ -282,6 +284,15 @@ interface SelectionInspectorPanelProps {
   onToggleHideElement?: (id: string) => void;
   onToggleLayerElement?: (id: string) => void;
   onOpenElementsTab?: () => void;
+  onUpdateChart?: (id: string, patch: Partial<PrintChartObject>, commit?: boolean) => void;
+  onDuplicateChart?: (id: string) => void;
+  onDeleteChart?: (id: string) => void;
+  onToggleHideChart?: (id: string) => void;
+  onToggleLockChart?: (id: string) => void;
+  onToggleLayerChart?: (id: string) => void;
+  onToggleAnchorChart?: (id: string, nextAnchor: 'page' | 'after_table') => void;
+  onResetChart?: (id: string) => void;
+  onOpenChartsTab?: () => void;
 }
 
 export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = ({
@@ -317,6 +328,15 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
   onToggleHideElement,
   onToggleLayerElement,
   onOpenElementsTab,
+  onUpdateChart,
+  onDuplicateChart,
+  onDeleteChart,
+  onToggleHideChart,
+  onToggleLockChart,
+  onToggleLayerChart,
+  onToggleAnchorChart,
+  onResetChart,
+  onOpenChartsTab,
 }) => {
   const [tbSubTab, setTbSubTab] = useState<'text' | 'box' | 'layout'>('text');
   const [nudgeStep, setNudgeStep] = useState<number>(1);
@@ -1749,6 +1769,36 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
           </div>
         )}
       </div>
+    );
+  }
+
+  // SVG CHART INSPECTOR
+  if (selection.kind === 'chart') {
+    const chObj = (cfg.charts || []).find((x) => x.id === selection.id);
+    if (!chObj) {
+      return (
+        <div className="p-3 text-center text-xs text-slate-400">
+          រកមិនឃើញក្រាបនេះទេ។{' '}
+          {onOpenChartsTab && (
+            <button type="button" onClick={onOpenChartsTab} className="text-emerald-600 font-bold underline">
+              បើកបណ្ណាល័យក្រាប
+            </button>
+          )}
+        </div>
+      );
+    }
+    return (
+      <PrintChartInspector
+        chart={chObj}
+        onUpdate={(id, patch, commit) => onUpdateChart?.(id, patch, commit)}
+        onDuplicate={(id) => onDuplicateChart?.(id)}
+        onDelete={(id) => onDeleteChart?.(id)}
+        onToggleHide={(id) => onToggleHideChart?.(id)}
+        onToggleLock={(id) => onToggleLockChart?.(id)}
+        onToggleLayer={(id) => onToggleLayerChart?.(id)}
+        onToggleAnchor={(id, nextAnchor) => onToggleAnchorChart?.(id, nextAnchor)}
+        onReset={(id) => onResetChart?.(id)}
+      />
     );
   }
 

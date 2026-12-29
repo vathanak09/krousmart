@@ -254,6 +254,9 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
 
   if (!selection) return null;
 
+  // Charts use their dedicated floating quick pill & Inspector panel
+  if (selection.kind === 'chart') return null;
+
   // Dedicated compact toolbar pill for R2 image/SVG Elements (no text-only controls!)
   if (selection.kind === 'element') {
     const elObj = (cfg.elements || []).find((x) => x.id === selection.id);

@@ -73,10 +73,12 @@ import {
   loadPrintTemplates,
   loadPrintTemplatesSyncMeta,
   loadSavedPrintConfig,
+  normalizePrintChart,
   PAPER_SIZE_DEFS,
   PaperSizeKey,
   PeriodDateKey,
   PrintBorderSideRule,
+  PrintChartObject,
   PrintCustomVar,
   PrintElementObject,
   PrintElementStyle,
@@ -113,6 +115,9 @@ import { AppDatePicker } from './ui/SystemControls';
 import { PrintCanvasOverlay, RichSelectionHandle } from './PrintCanvasOverlay';
 import { PrintElementsOverlay } from './PrintElementsOverlay';
 import { PrintElementsPanel } from './PrintElementsPanel';
+import { PrintChartsOverlay } from './PrintChartsOverlay';
+import { PrintChartsPanel } from './PrintChartsPanel';
+import type { PrintLiveChartDataset } from '../utils/printResultData';
 import { PrintCanvaToolbar } from './PrintCanvaToolbar';
 import {
   escapeHtml,
@@ -186,6 +191,8 @@ interface GlobalPrintModalProps {
   showSchoolRankToggle?: boolean;
   /** Live report-specific data fields available for {{token}} injection in the Data tab */
   liveData?: PrintLiveDataField[];
+  /** Live numeric dataset for inline SVG charts (grades, pass/fail, gender, subject_avg) */
+  liveChartData?: PrintLiveChartDataset;
   homeroomTeacher?: string;
   teacherPhone?: string;
   /** Download filename prefix when exporting PNG */
@@ -218,6 +225,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   hideColumnMode = false,
   showSchoolRankToggle = false,
   liveData = [],
+  liveChartData,
   homeroomTeacher,
   teacherPhone,
   exportFileName = 'krou-smart-report',
@@ -244,6 +252,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [past, setPast] = useState<GlobalPrintConfig[]>([]);
   const [future, setFuture] = useState<GlobalPrintConfig[]>([]);
   const [activeTab, setActiveTab] = useState<PrintTab>('page');
+  const [elementsSubTab, setElementsSubTab] = useState<'r2' | 'charts'>('r2');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [topMenuOpen, setTopMenuOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
@@ -592,6 +601,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     [cfg.textboxes]
   );
 
+  const afterTableCharts = useMemo(
+    () => (cfg.charts || []).filter((ch) => !ch.hidden && ch.anchor === 'after_table'),
+    [cfg.charts]
+  );
+
   const estimatedAfterTableHeightPx = useMemo(() => {
     let maxH = 0;
     afterTableTextboxes.forEach((tb) => {
@@ -601,8 +615,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       const bottom = (tb.offsetYPx ?? 0) + estH;
       if (bottom > maxH) maxH = bottom;
     });
+    const paperHpx = Math.max(200, paperMinHeightMm * 3.7795275591);
+    afterTableCharts.forEach((ch) => {
+      const estH = Math.max(96, Math.round((paperHpx * Math.max(12, ch.heightPct)) / 100));
+      const bottom = (ch.offsetYPx ?? 12) + estH + 8;
+      if (bottom > maxH) maxH = bottom;
+    });
     return maxH;
-  }, [afterTableTextboxes]);
+  }, [afterTableTextboxes, afterTableCharts, paperMinHeightMm]);
 
   const allFootersCollapsed = useMemo(() => areAllVisibleFootersAfterTable(cfg), [cfg]);
 
@@ -623,6 +643,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     );
   }, [pageMetrics.count, cfg.textboxes]);
 
+  const riskyPageAnchoredCharts = useMemo(() => {
+    if (pageMetrics.count <= 1) return [];
+    const page1RatioPct = 100 / Math.max(pageMetrics.count, 1);
+    const threshold = Math.min(page1RatioPct, 70);
+    return (cfg.charts || []).filter(
+      (ch) => !ch.hidden && ch.anchor !== 'after_table' && ch.yPct >= threshold
+    );
+  }, [pageMetrics.count, cfg.charts]);
+
   const buildDynamicPageCss = useCallback(
     (overlayHeightMm: number) => {
       const manualBreakCss = (cfg.manualPageBreaks || [])
@@ -638,7 +667,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           .map((tb) => Math.max(0, tb.yPct) + (typeof tb.heightPct === 'number' ? tb.heightPct : 12)),
         ...(cfg.elements || [])
           .filter((el) => !el.hidden && !el.autoHideInPrint)
-          .map((el) => Math.max(0, el.yPct) + Math.max(0, el.heightPct || 0))
+          .map((el) => Math.max(0, el.yPct) + Math.max(0, el.heightPct || 0)),
+        ...(cfg.charts || [])
+          .filter((ch) => !ch.hidden && !ch.autoHideInPrint && ch.anchor !== 'after_table')
+          .map((ch) => Math.max(0, ch.yPct) + Math.max(0, ch.heightPct || 0))
       );
       const clipBottomMm = overlayHeightMm * Math.min(1.6, Math.max(1, maxOverlayYPct / 100));
       // Use @page { margin: 0mm } (no !important so browsers honor descriptor cleanly) + top:0/left:0 overlay
@@ -655,6 +687,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       cfg.manualPageBreaks,
       cfg.textboxes,
       cfg.elements,
+      cfg.charts,
     ]
   );
 
@@ -710,7 +743,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       let nextPullUpPx = 0;
       if (afterEl) {
         const afterRect = afterEl.getBoundingClientRect();
-        afterEl.querySelectorAll('[data-ks-textbox]').forEach((node) => {
+        afterEl.querySelectorAll('[data-ks-textbox], [data-ks-chart]').forEach((node) => {
           const bRect = node.getBoundingClientRect();
           const relBottom = (bRect.bottom - afterRect.top) / scale;
           if (relBottom > nextAfterMinH) nextAfterMinH = relBottom;
@@ -742,7 +775,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         return { minHeightPx: nextAfterMinH, pullUpPx: nextPullUpPx };
       });
 
-      paperEl.querySelectorAll('[data-ks-textbox]').forEach((node) => {
+      paperEl.querySelectorAll('[data-ks-textbox], [data-ks-chart]').forEach((node) => {
         const bRect = node.getBoundingClientRect();
         const bBottom = (bRect.bottom - paperRect.top) / scale;
         if (bBottom > maxBottomPx) maxBottomPx = bBottom;
@@ -1494,6 +1527,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       if (isEditingText) return;
 
       const isObjMode = selection?.kind === 'textbox';
+      const isChartMode = selection?.kind === 'chart';
       const activeIds =
         selectedTextboxIds.length > 0
           ? selectedTextboxIds
@@ -1508,6 +1542,61 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         handleRedo();
+      } else if (isChartMode && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        const chartId = selection.id;
+        updateCfg((prev) => {
+          const src = (prev.charts || []).find((c) => c.id === chartId);
+          if (!src || (prev.charts || []).length >= 20) return prev;
+          const copy: PrintChartObject = normalizePrintChart({
+            ...src,
+            id: `cht_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            xPct: Math.min(80, src.xPct + 3),
+            yPct: src.anchor === 'after_table' ? src.yPct : Math.min(140, src.yPct + 3),
+            ...(src.anchor === 'after_table' ? { offsetYPx: (src.offsetYPx ?? 12) + 16 } : {}),
+            zIndex: (src.zIndex || 16) + 1,
+          });
+          setSelection({ kind: 'chart', id: copy.id, label: copy.title });
+          return { ...prev, charts: [...(prev.charts || []), copy] };
+        });
+      } else if (isChartMode && e.key === 'Escape') {
+        e.preventDefault();
+        setSelection(null);
+      } else if (isChartMode && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault();
+        const chartId = selection.id;
+        updateCfg((prev) => ({
+          ...prev,
+          charts: (prev.charts || []).filter((c) => c.id !== chartId),
+        }));
+        setSelection(null);
+      } else if (
+        isChartMode &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown')
+      ) {
+        e.preventDefault();
+        const chartId = selection.id;
+        const step = e.shiftKey ? 1.5 : 0.5;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        updateCfg((prev) => ({
+          ...prev,
+          charts: (prev.charts || []).map((c) => {
+            if (c.id !== chartId || c.locked) return c;
+            if (c.anchor === 'after_table') {
+              return {
+                ...c,
+                xPct: Number(Math.max(-10, Math.min(96, c.xPct + dx)).toFixed(2)),
+                offsetYPx: Number(Math.max(0, (c.offsetYPx ?? 12) + dy * 4).toFixed(1)),
+              };
+            }
+            return {
+              ...c,
+              xPct: Number(Math.max(-20, Math.min(98, c.xPct + dx)).toFixed(2)),
+              yPct: Number(Math.max(-20, Math.min(145, c.yPct + dy)).toFixed(2)),
+            };
+          }),
+        }));
       } else if (isObjMode && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
         e.preventDefault();
         updateCfg((prev) => {
@@ -1906,6 +1995,166 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           el.id === id
             ? { ...el, wrapLayer: el.wrapLayer === 'behind' ? 'front' : 'behind' }
             : el
+        ),
+      }));
+    },
+    [updateCfg]
+  );
+
+  // ==================== INLINE SVG CHARTS HANDLERS ====================
+  const handleAddChart = useCallback(
+    (chart: PrintChartObject) => {
+      const normalized = normalizePrintChart(chart);
+      updateCfg((prev) => ({
+        ...prev,
+        charts: [...(prev.charts || []).slice(0, 19), normalized],
+      }));
+      setSelection({ kind: 'chart', id: normalized.id, label: normalized.title });
+      setSelectedTextboxIds([]);
+      setActiveTab('select');
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setMobileSheetOpen(true);
+      }
+      showNotice('បានបន្ថែមក្រាប SVG (ភ្ជាប់ក្រោមតារាង)');
+    },
+    [showNotice, updateCfg]
+  );
+
+  const handleUpdateChart = useCallback(
+    (id: string, patch: Partial<PrintChartObject>, commitHistory = true) => {
+      updateCfg(
+        (prev) => ({
+          ...prev,
+          charts: (prev.charts || []).map((ch) => (ch.id === id ? { ...ch, ...patch } : ch)),
+        }),
+        commitHistory
+      );
+    },
+    [updateCfg]
+  );
+
+  const handleDuplicateChart = useCallback(
+    (id: string) => {
+      const list = cfg.charts || [];
+      if (list.length >= 20) {
+        showNotice('អាចបន្ថែមក្រាបបានច្រើនបំផុត 20');
+        return;
+      }
+      const src = list.find((c) => c.id === id);
+      if (!src) return;
+      const copy = normalizePrintChart({
+        ...src,
+        id: `cht_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        xPct: Math.min(80, src.xPct + 3),
+        yPct: src.anchor === 'after_table' ? src.yPct : Math.min(140, src.yPct + 3),
+        ...(src.anchor === 'after_table' ? { offsetYPx: (src.offsetYPx ?? 12) + 16 } : {}),
+        locked: false,
+        zIndex: (src.zIndex || 16) + 1,
+      });
+      updateCfg((prev) => ({ ...prev, charts: [...(prev.charts || []), copy] }));
+      setSelection({ kind: 'chart', id: copy.id, label: copy.title });
+    },
+    [cfg.charts, showNotice, updateCfg]
+  );
+
+  const handleDeleteChart = useCallback(
+    (id: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        charts: (prev.charts || []).filter((ch) => ch.id !== id),
+      }));
+      setSelection((sel) => (sel?.kind === 'chart' && sel.id === id ? null : sel));
+    },
+    [updateCfg]
+  );
+
+  const handleResetChart = useCallback(
+    (id: string) => {
+      handleUpdateChart(
+        id,
+        {
+          xPct: 2,
+          yPct: 68,
+          widthPct: 48,
+          heightPct: 24,
+          offsetYPx: 12,
+          rotationDeg: 0,
+          opacity: 1,
+        },
+        true
+      );
+      showNotice('បាន Reset ទីតាំង និងទំហំក្រាប');
+    },
+    [handleUpdateChart, showNotice]
+  );
+
+  const handleToggleLockChart = useCallback(
+    (id: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        charts: (prev.charts || []).map((ch) =>
+          ch.id === id ? { ...ch, locked: !ch.locked } : ch
+        ),
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleToggleHideChart = useCallback(
+    (id: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        charts: (prev.charts || []).map((ch) =>
+          ch.id === id ? { ...ch, hidden: !ch.hidden } : ch
+        ),
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleToggleLayerChart = useCallback(
+    (id: string) => {
+      updateCfg((prev) => ({
+        ...prev,
+        charts: (prev.charts || []).map((ch) =>
+          ch.id === id
+            ? { ...ch, wrapLayer: ch.wrapLayer === 'behind' ? 'front' : 'behind' }
+            : ch
+        ),
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleToggleChartAnchor = useCallback(
+    (id: string, nextAnchor: 'page' | 'after_table') => {
+      updateCfg((prev) => ({
+        ...prev,
+        charts: (prev.charts || []).map((ch) => {
+          if (ch.id !== id || ch.anchor === nextAnchor) return ch;
+          return nextAnchor === 'after_table'
+            ? { ...ch, anchor: 'after_table', offsetYPx: ch.offsetYPx ?? 12 }
+            : { ...ch, anchor: 'page', yPct: Math.max(0, Math.min(82, ch.yPct || 68)) };
+        }),
+      }));
+      showNotice(
+        nextAnchor === 'after_table'
+          ? 'បានភ្ជាប់ក្រាបនៅក្រោមតារាង'
+          : 'បានប្ដូរក្រាបទៅភ្ជាប់លើទំព័រ'
+      );
+    },
+    [showNotice, updateCfg]
+  );
+
+  const handleAnchorChartsToAfterTable = useCallback(
+    (ids: string[]) => {
+      const idSet = new Set(ids);
+      updateCfg((prev) => ({
+        ...prev,
+        charts: (prev.charts || []).map((ch) =>
+          idSet.has(ch.id) && ch.anchor !== 'after_table'
+            ? { ...ch, anchor: 'after_table', offsetYPx: ch.offsetYPx ?? 12 }
+            : ch
         ),
       }));
     },
@@ -3300,6 +3549,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       ...tpl.snapshot,
       textboxes: Array.isArray(tpl.snapshot.textboxes) ? tpl.snapshot.textboxes : [],
       elements: Array.isArray(tpl.snapshot.elements) ? tpl.snapshot.elements : [],
+      charts: Array.isArray(tpl.snapshot.charts)
+        ? tpl.snapshot.charts.slice(0, 20).map(normalizePrintChart)
+        : [],
       customVars: Array.isArray(tpl.snapshot.customVars) ? tpl.snapshot.customVars : [],
       tableSheet: tpl.snapshot.tableSheet ? { ...tpl.snapshot.tableSheet } : {},
       colStyles: tpl.snapshot.colStyles ? { ...tpl.snapshot.colStyles } : {},
@@ -3946,7 +4198,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               'ks-table-dragging'
             );
           });
-        baseClone.querySelectorAll('[id]').forEach((node) => node.removeAttribute('id'));
+        // Keep IDs inside <svg><defs> so pattern/gradient url(#...) references survive and get rewritten per page!
+        baseClone.querySelectorAll('[id]').forEach((node) => {
+          if (node.closest('defs') && node.closest('svg')) return;
+          node.removeAttribute('id');
+        });
         baseClone
           .querySelectorAll('[contenteditable]')
           .forEach((node) => node.removeAttribute('contenteditable'));
@@ -3961,6 +4217,27 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           const slot = mirrorSlotRefs.current.get(p);
           if (!slot) continue;
           const pageClone = baseClone.cloneNode(true) as HTMLElement;
+          // Rewrite <svg><defs> IDs and matching url(#...) references per mirror page to prevent ID collisions
+          const idRewriteMap = new Map<string, string>();
+          pageClone.querySelectorAll('svg defs [id]').forEach((defNode) => {
+            const oldId = defNode.getAttribute('id');
+            if (!oldId) return;
+            const nextId = `p${p}_${oldId}`;
+            idRewriteMap.set(oldId, nextId);
+            defNode.setAttribute('id', nextId);
+          });
+          if (idRewriteMap.size > 0) {
+            pageClone.querySelectorAll('svg *').forEach((svgEl) => {
+              ['fill', 'stroke', 'clip-path', 'mask', 'filter'].forEach((attr) => {
+                const rawVal = svgEl.getAttribute(attr);
+                if (!rawVal || !rawVal.includes('url(#')) return;
+                const rewritten = rawVal.replace(/url\(#([^)]+)\)/g, (m, refId: string) =>
+                  idRewriteMap.has(refId) ? `url(#${idRewriteMap.get(refId)})` : m
+                );
+                if (rewritten !== rawVal) svgEl.setAttribute(attr, rewritten);
+              });
+            });
+          }
           slot.replaceChildren(pageClone);
         }
       },
@@ -4282,25 +4559,72 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         />
       )}
 
-      {/* TAB: R2 ELEMENTS LIBRARY (Frames, Corners, Stamps, Logos) */}
+      {/* TAB: R2 ELEMENTS LIBRARY & INLINE SVG CHARTS */}
       {activeTab === 'elements' && (
-        <PrintElementsPanel
-          elements={cfg.elements || []}
-          selectedElementId={selection?.kind === 'element' ? selection.id : null}
-          canEdit={canEdit}
-          onAddElement={handleAddElement}
-          onSelectElement={(id) => {
-            const found = (cfg.elements || []).find((x) => x.id === id);
-            setSelection({ kind: 'element', id, label: found?.label });
-            setSelectedTextboxIds([]);
-            setActiveTab('select');
-          }}
-          onToggleHide={handleToggleHideElement}
-          onToggleLock={handleToggleLockElement}
-          onResetElement={handleResetElement}
-          onDuplicateElement={handleDuplicateElement}
-          onDeleteElement={handleDeleteElement}
-        />
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setElementsSubTab('r2')}
+              className={`rounded-lg py-1.5 text-[11px] font-extrabold transition ${
+                elementsSubTab === 'r2'
+                  ? 'bg-white text-indigo-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              R2 Elements
+            </button>
+            <button
+              type="button"
+              onClick={() => setElementsSubTab('charts')}
+              className={`rounded-lg py-1.5 text-[11px] font-extrabold transition ${
+                elementsSubTab === 'charts'
+                  ? 'bg-white text-emerald-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              ក្រាប SVG{(cfg.charts || []).length > 0 ? ` (${(cfg.charts || []).length})` : ''}
+            </button>
+          </div>
+
+          {elementsSubTab === 'r2' ? (
+            <PrintElementsPanel
+              elements={cfg.elements || []}
+              selectedElementId={selection?.kind === 'element' ? selection.id : null}
+              canEdit={canEdit}
+              onAddElement={handleAddElement}
+              onSelectElement={(id) => {
+                const found = (cfg.elements || []).find((x) => x.id === id);
+                setSelection({ kind: 'element', id, label: found?.label });
+                setSelectedTextboxIds([]);
+                setActiveTab('select');
+              }}
+              onToggleHide={handleToggleHideElement}
+              onToggleLock={handleToggleLockElement}
+              onResetElement={handleResetElement}
+              onDuplicateElement={handleDuplicateElement}
+              onDeleteElement={handleDeleteElement}
+            />
+          ) : (
+            <PrintChartsPanel
+              charts={cfg.charts || []}
+              selectedChartId={selection?.kind === 'chart' ? selection.id : null}
+              liveChartData={liveChartData}
+              canEdit={canEdit}
+              onAddChart={handleAddChart}
+              onSelectChart={(id) => {
+                const found = (cfg.charts || []).find((x) => x.id === id);
+                setSelection({ kind: 'chart', id, label: found?.title });
+                setSelectedTextboxIds([]);
+                setActiveTab('select');
+              }}
+              onToggleHide={handleToggleHideChart}
+              onToggleLock={handleToggleLockChart}
+              onDuplicateChart={handleDuplicateChart}
+              onDeleteChart={handleDeleteChart}
+            />
+          )}
+        </div>
       )}
 
       {/* TAB 0: SELECTION / TEXTBOX INSPECTOR */}
@@ -4337,7 +4661,22 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onToggleLockElement={handleToggleLockElement}
           onToggleHideElement={handleToggleHideElement}
           onToggleLayerElement={handleToggleLayerElement}
-          onOpenElementsTab={() => setActiveTab('elements')}
+          onOpenElementsTab={() => {
+            setElementsSubTab('r2');
+            setActiveTab('elements');
+          }}
+          onUpdateChart={handleUpdateChart}
+          onDuplicateChart={handleDuplicateChart}
+          onDeleteChart={handleDeleteChart}
+          onToggleHideChart={handleToggleHideChart}
+          onToggleLockChart={handleToggleLockChart}
+          onToggleLayerChart={handleToggleLayerChart}
+          onToggleAnchorChart={handleToggleChartAnchor}
+          onResetChart={handleResetChart}
+          onOpenChartsTab={() => {
+            setElementsSubTab('charts');
+            setActiveTab('elements');
+          }}
         />
       )}
 
@@ -5729,37 +6068,48 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               />
             )}
 
-            {/* Guard Banner: warns when a multi-page report has page-anchored footer textboxes that can overlap rows */}
-            {canEdit && !exportingPng && pageMetrics.count > 1 && riskyPageAnchoredTextboxes.length > 0 && (
-              <div className="print:hidden no-print shrink-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-2.5 py-1.5 bg-amber-50 border-b border-amber-200 text-amber-950 text-[11px]">
-                <span className="min-w-0 flex items-start sm:items-center gap-1.5 font-bold break-words leading-snug">
-                  <span className="shrink-0" aria-hidden="true">⚠️</span>
-                  <span className="min-w-0">
-                    ឯកសារមាន {pageMetrics.count} ទំព័រ — មាន {riskyPageAnchoredTextboxes.length} ប្រអប់អត្ថបទភ្ជាប់លើទំព័រ (អាចជាន់តារាងពេល Print)
+            {/* Guard Banner: warns when a multi-page report has page-anchored footer textboxes or charts that can overlap rows */}
+            {canEdit &&
+              !exportingPng &&
+              pageMetrics.count > 1 &&
+              (riskyPageAnchoredTextboxes.length > 0 || riskyPageAnchoredCharts.length > 0) && (
+                <div className="print:hidden no-print shrink-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-2.5 py-1.5 bg-amber-50 border-b border-amber-200 text-amber-950 text-[11px]">
+                  <span className="min-w-0 flex items-start sm:items-center gap-1.5 font-bold break-words leading-snug">
+                    <span className="shrink-0" aria-hidden="true">⚠️</span>
+                    <span className="min-w-0">
+                      ឯកសារមាន {pageMetrics.count} ទំព័រ — មាន{' '}
+                      {riskyPageAnchoredTextboxes.length + riskyPageAnchoredCharts.length} ធាតុភ្ជាប់លើទំព័រ (អាចជាន់តារាងពេល Print)
+                    </span>
                   </span>
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleApplyAutoFit}
-                    className="min-w-0 truncate rounded-md border border-amber-400 bg-white px-2 py-1 text-[10.5px] font-extrabold text-amber-950 hover:bg-amber-100"
-                  >
-                    Fit 1 ទំព័រ
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleAnchorTextboxesToAfterTable(
-                        riskyPageAnchoredTextboxes.map((tb) => tb.id)
-                      )
-                    }
-                    className="min-w-0 truncate rounded-md bg-emerald-600 px-2 py-1 text-[10.5px] font-extrabold text-white hover:bg-emerald-700"
-                  >
-                    ភ្ជាប់ក្រោមតារាង
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleApplyAutoFit}
+                      className="min-w-0 truncate rounded-md border border-amber-400 bg-white px-2 py-1 text-[10.5px] font-extrabold text-amber-950 hover:bg-amber-100"
+                    >
+                      Fit 1 ទំព័រ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (riskyPageAnchoredTextboxes.length > 0) {
+                          handleAnchorTextboxesToAfterTable(
+                            riskyPageAnchoredTextboxes.map((tb) => tb.id)
+                          );
+                        }
+                        if (riskyPageAnchoredCharts.length > 0) {
+                          handleAnchorChartsToAfterTable(
+                            riskyPageAnchoredCharts.map((ch) => ch.id)
+                          );
+                        }
+                      }}
+                      className="min-w-0 truncate rounded-md bg-emerald-600 px-2 py-1 text-[10.5px] font-extrabold text-white hover:bg-emerald-700"
+                    >
+                      ភ្ជាប់ក្រោមតារាង
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
             {/* Slim Page View & Jump Bar */}
             <div className="shrink-0 flex items-center gap-1.5 px-2 py-1 bg-slate-100/95 border-b border-slate-200 overflow-x-auto no-scrollbar no-print ks-editor-chrome">
@@ -6066,6 +6416,30 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       onToggleLayer={handleToggleLayerElement}
                       onCommitDrag={commitPendingDrag}
                     />
+                    <PrintChartsOverlay
+                      layerFilter="behind"
+                      anchorMode="page"
+                      charts={cfg.charts || []}
+                      dataset={liveChartData}
+                      selectedId={selection?.kind === 'chart' ? selection.id : null}
+                      paperRef={paperRef}
+                      paperHeightMm={paperMinHeightMm}
+                      bw={cfg.colorMode === 'bw'}
+                      hideChrome={exportingPng || !canEdit}
+                      onSelect={(id) => {
+                        const found = (cfg.charts || []).find((x) => x.id === id);
+                        setSelection({ kind: 'chart', id, label: found?.title });
+                        setSelectedTextboxIds([]);
+                        setActiveTab('select');
+                      }}
+                      onUpdate={handleUpdateChart}
+                      onDuplicate={handleDuplicateChart}
+                      onDelete={handleDeleteChart}
+                      onToggleLock={handleToggleLockChart}
+                      onToggleLayer={handleToggleLayerChart}
+                      onToggleAnchor={handleToggleChartAnchor}
+                      onCommitDrag={commitPendingDrag}
+                    />
                   </div>
 
                   {/* Outer shell carries margins in @media print (at zoom:1) so CSS zoom NEVER shrinks print margins! */}
@@ -6085,8 +6459,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       {renderContent(resolvedCfg)}
                     </div>
 
-                    {/* Flow-anchored footer/textbox slot: stays pinned directly below the report table across multi-page breaks! */}
-                    {afterTableTextboxes.length > 0 && (
+                    {/* Flow-anchored footer/textbox/chart slot: stays pinned directly below the report table across multi-page breaks! */}
+                    {(afterTableTextboxes.length > 0 || afterTableCharts.length > 0) && (
                       <div
                         ref={afterTableRef}
                         className="ks-after-table-anchor pointer-events-none"
@@ -6141,6 +6515,33 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                           }}
                           onRichSelectionChange={handleRichSelectionChange}
                           onEditingChange={setActiveEditingTbId}
+                          onCommitDrag={commitPendingDrag}
+                        />
+                        <PrintChartsOverlay
+                          anchorMode="after_table"
+                          anchorRef={afterTableRef}
+                          charts={cfg.charts || []}
+                          dataset={liveChartData}
+                          selectedId={selection?.kind === 'chart' ? selection.id : null}
+                          paperRef={paperRef}
+                          paperHeightMm={paperMinHeightMm}
+                          bw={cfg.colorMode === 'bw'}
+                          hideChrome={exportingPng || !canEdit}
+                          onSelect={(id) => {
+                            const found = (cfg.charts || []).find((x) => x.id === id);
+                            setSelection({ kind: 'chart', id, label: found?.title });
+                            setSelectedTextboxIds([]);
+                            setActiveTab('select');
+                            if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                              setMobileSheetOpen(true);
+                            }
+                          }}
+                          onUpdate={handleUpdateChart}
+                          onDuplicate={handleDuplicateChart}
+                          onDelete={handleDeleteChart}
+                          onToggleLock={handleToggleLockChart}
+                          onToggleLayer={handleToggleLayerChart}
+                          onToggleAnchor={handleToggleChartAnchor}
                           onCommitDrag={commitPendingDrag}
                         />
                       </div>
@@ -6417,6 +6818,33 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       onDelete={handleDeleteElement}
                       onToggleLock={handleToggleLockElement}
                       onToggleLayer={handleToggleLayerElement}
+                      onCommitDrag={commitPendingDrag}
+                    />
+                    <PrintChartsOverlay
+                      layerFilter="front"
+                      anchorMode="page"
+                      charts={cfg.charts || []}
+                      dataset={liveChartData}
+                      selectedId={selection?.kind === 'chart' ? selection.id : null}
+                      paperRef={paperRef}
+                      paperHeightMm={paperMinHeightMm}
+                      bw={cfg.colorMode === 'bw'}
+                      hideChrome={exportingPng || !canEdit}
+                      onSelect={(id) => {
+                        const found = (cfg.charts || []).find((x) => x.id === id);
+                        setSelection({ kind: 'chart', id, label: found?.title });
+                        setSelectedTextboxIds([]);
+                        setActiveTab('select');
+                        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                          setMobileSheetOpen(true);
+                        }
+                      }}
+                      onUpdate={handleUpdateChart}
+                      onDuplicate={handleDuplicateChart}
+                      onDelete={handleDeleteChart}
+                      onToggleLock={handleToggleLockChart}
+                      onToggleLayer={handleToggleLayerChart}
+                      onToggleAnchor={handleToggleChartAnchor}
                       onCommitDrag={commitPendingDrag}
                     />
                   </div>

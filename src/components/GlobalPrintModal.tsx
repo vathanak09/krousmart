@@ -37,6 +37,7 @@ import {
   formatKhmerSolarDate,
 } from '../utils/khmerDate';
 import {
+  areAllVisibleFootersAfterTable,
   BUILT_IN_PRINT_PRESETS,
   buildBaseLiveDataFields,
   buildDetachedRegionTextboxes,
@@ -56,6 +57,8 @@ import {
   getPrintDocTypeLabel,
   GlobalPrintConfig,
   importPrintTemplatesJson,
+  inferFooterSourceRegion,
+  isFooterRegionId,
   loadCustomPrintPresets,
   loadPrintTemplates,
   loadSavedPrintConfig,
@@ -290,7 +293,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const paperRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const afterTableRef = useRef<HTMLDivElement>(null);
   const canvasScrollRef = useRef<HTMLDivElement>(null);
+  const [afterTableMetrics, setAfterTableMetrics] = useState<{
+    minHeightPx: number;
+    pullUpPx: number;
+  }>({ minHeightPx: 0, pullUpPx: 0 });
   const dragSnapshotRef = useRef<GlobalPrintConfig | null>(null);
   const measureAutoFitRef = useRef<(() => void) | null>(null);
   const measurePagesRef = useRef<(() => void) | null>(null);
@@ -498,6 +506,42 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     cfg.fitMode,
   ]);
 
+  const afterTableTextboxes = useMemo(
+    () => (cfg.textboxes || []).filter((tb) => !tb.hidden && tb.anchor === 'after_table'),
+    [cfg.textboxes]
+  );
+
+  const estimatedAfterTableHeightPx = useMemo(() => {
+    let maxH = 0;
+    afterTableTextboxes.forEach((tb) => {
+      const lines = Math.max(1, (tb.text || '').split(/\r?\n/).length);
+      const pad = (tb.paddingTopPx ?? tb.paddingPx ?? 4) + (tb.paddingBottomPx ?? tb.paddingPx ?? 4);
+      const estH = Math.ceil(lines * tb.fontSizePt * (tb.lineHeight ?? 1.45) * 1.333 + pad + 6);
+      const bottom = (tb.offsetYPx ?? 0) + estH;
+      if (bottom > maxH) maxH = bottom;
+    });
+    return maxH;
+  }, [afterTableTextboxes]);
+
+  const allFootersCollapsed = useMemo(() => areAllVisibleFootersAfterTable(cfg), [cfg]);
+
+  const hasAfterTableFooterRegion = useMemo(
+    () =>
+      afterTableTextboxes.some(
+        (tb) => Boolean(tb.sourceRegion && isFooterRegionId(tb.sourceRegion))
+      ),
+    [afterTableTextboxes]
+  );
+
+  const riskyPageAnchoredTextboxes = useMemo(() => {
+    if (pageMetrics.count <= 1) return [];
+    const page1RatioPct = 100 / Math.max(pageMetrics.count, 1);
+    const threshold = Math.min(page1RatioPct, 70);
+    return (cfg.textboxes || []).filter(
+      (tb) => !tb.hidden && tb.anchor !== 'after_table' && tb.yPct >= threshold
+    );
+  }, [pageMetrics.count, cfg.textboxes]);
+
   const buildDynamicPageCss = useCallback(
     (overlayHeightMm: number) => {
       const manualBreakCss = (cfg.manualPageBreaks || [])
@@ -506,9 +550,19 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             `.ks-a4-paper table[data-ks-auto-table="${mb.tableIdx}"] tr[data-ks-auto-row="${mb.beforeRowIndex}"] { break-before: page !important; page-break-before: always !important; }`
         )
         .join('\n');
-      // Use @page { margin: 0mm } + top:0/left:0 overlay so Chrome Print Preview & Save-as-PDF
-      // NEVER drift -marginMm left/up when Margins=None or custom browser defaults apply.
-      return `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: 0mm !important; } body.ks-printing-modal .ks-a4-paper { width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; padding: 0 !important; margin: 0 !important; } body.ks-printing-modal .ks-a4-content-shell { width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; padding: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm !important; box-sizing: border-box !important; box-decoration-break: clone !important; -webkit-box-decoration-break: clone !important; } body.ks-printing-modal .ks-print-overlay-layer { top: 0 !important; left: 0 !important; right: auto !important; bottom: auto !important; width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; height: 0 !important; overflow-x: clip !important; overflow-y: visible !important; clip-path: inset(0 0 -${overlayHeightMm.toFixed(2)}mm 0) !important; --ks-overlay-h: ${overlayHeightMm.toFixed(2)}mm !important; }\n${manualBreakCss}\n}`;
+      const maxOverlayYPct = Math.max(
+        100,
+        ...(cfg.textboxes || [])
+          .filter((tb) => !tb.hidden && !tb.autoHideInPrint && tb.anchor !== 'after_table')
+          .map((tb) => Math.max(0, tb.yPct) + (typeof tb.heightPct === 'number' ? tb.heightPct : 12)),
+        ...(cfg.elements || [])
+          .filter((el) => !el.hidden && !el.autoHideInPrint)
+          .map((el) => Math.max(0, el.yPct) + Math.max(0, el.heightPct || 0))
+      );
+      const clipBottomMm = overlayHeightMm * Math.min(1.6, Math.max(1, maxOverlayYPct / 100));
+      // Use @page { margin: 0mm } (no !important so browsers honor descriptor cleanly) + top:0/left:0 overlay
+      // so Chrome Print Preview & Save-as-PDF stay 1:1 with the preview box model.
+      return `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: 0mm; } body.ks-printing-modal .ks-a4-paper { width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; padding: 0 !important; margin: 0 !important; } body.ks-printing-modal .ks-a4-content-shell { width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; padding: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm !important; box-sizing: border-box !important; box-decoration-break: clone !important; -webkit-box-decoration-break: clone !important; } body.ks-printing-modal .ks-after-table-anchor { position: relative !important; width: 100% !important; break-inside: avoid !important; page-break-inside: avoid !important; } body.ks-printing-modal .ks-print-overlay-layer { top: 0 !important; left: 0 !important; right: auto !important; bottom: auto !important; width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; height: 0 !important; overflow-x: clip !important; overflow-y: visible !important; clip-path: inset(0 0 -${clipBottomMm.toFixed(2)}mm 0) !important; --ks-overlay-h: ${overlayHeightMm.toFixed(2)}mm !important; }\n${manualBreakCss}\n}`;
     },
     [
       paperWidthMm,
@@ -518,6 +572,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       cfg.marginBottomMm,
       cfg.marginLeftMm,
       cfg.manualPageBreaks,
+      cfg.textboxes,
+      cfg.elements,
     ]
   );
 
@@ -567,7 +623,44 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       const contentTopPx = Math.max(0, (contentRect.top - paperRect.top) / scale);
       let maxBottomPx = contentTopPx + contentRect.height / scale;
 
-      // Also include visible free-floating TextBoxes in total height calculation
+      // Also include after-table anchor container and visible free-floating TextBoxes in total height calculation
+      const afterEl = afterTableRef.current;
+      let nextAfterMinH = 0;
+      let nextPullUpPx = 0;
+      if (afterEl) {
+        const afterRect = afterEl.getBoundingClientRect();
+        afterEl.querySelectorAll('[data-ks-textbox]').forEach((node) => {
+          const bRect = node.getBoundingClientRect();
+          const relBottom = (bRect.bottom - afterRect.top) / scale;
+          if (relBottom > nextAfterMinH) nextAfterMinH = relBottom;
+        });
+        nextAfterMinH = Math.ceil(nextAfterMinH);
+        const afterBottom = (afterRect.bottom - paperRect.top) / scale;
+        if (afterBottom > maxBottomPx) maxBottomPx = afterBottom;
+
+        if (!allFootersCollapsed && hasAfterTableFooterRegion) {
+          const footerGridEl =
+            contentEl.querySelector('[data-ks-region="footer_principal"]')?.parentElement ||
+            contentEl.querySelector('[data-ks-region="footer_teacher"]')?.parentElement ||
+            contentEl.querySelector('[data-ks-region="footer_summary"]')?.parentElement;
+          if (footerGridEl) {
+            nextPullUpPx = Math.max(
+              0,
+              Number((footerGridEl.getBoundingClientRect().height / scale).toFixed(1))
+            );
+          }
+        }
+      }
+      setAfterTableMetrics((prev) => {
+        if (
+          Math.abs(prev.minHeightPx - nextAfterMinH) < 2 &&
+          Math.abs(prev.pullUpPx - nextPullUpPx) < 1
+        ) {
+          return prev;
+        }
+        return { minHeightPx: nextAfterMinH, pullUpPx: nextPullUpPx };
+      });
+
       paperEl.querySelectorAll('[data-ks-textbox]').forEach((node) => {
         const bRect = node.getBoundingClientRect();
         const bBottom = (bRect.bottom - paperRect.top) / scale;
@@ -696,6 +789,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     const t = window.setTimeout(measurePages, 240);
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measurePages) : null;
     if (ro && contentRef.current) ro.observe(contentRef.current);
+    if (ro && afterTableRef.current) ro.observe(afterTableRef.current);
     let cancelled = false;
     if (typeof document !== 'undefined' && document.fonts?.ready) {
       document.fonts.ready.then(() => {
@@ -717,6 +811,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     cfg.marginTopMm,
     cfg.marginBottomMm,
     exportingPng,
+    allFootersCollapsed,
+    hasAfterTableFooterRegion,
   ]);
 
   // Dynamic per-column / per-row / per-region override CSS (works on ALL reports!)
@@ -1311,7 +1407,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               ...src,
               id: `tb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               xPct: Math.min(84, src.xPct + 3),
-              yPct: Math.min(88, src.yPct + 3),
+              yPct: src.anchor === 'after_table' ? src.yPct : Math.min(145, src.yPct + 3),
+              ...(src.anchor === 'after_table' ? { offsetYPx: (src.offsetYPx ?? 0) + 12 } : {}),
               zIndex: (src.zIndex || 10) + 1,
             });
           });
@@ -1533,7 +1630,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         ...src,
         id: `tb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         xPct: Math.min(82, src.xPct + 4),
-        yPct: Math.min(85, src.yPct + 4),
+        yPct: src.anchor === 'after_table' ? src.yPct : Math.min(145, src.yPct + 4),
+        ...(src.anchor === 'after_table' ? { offsetYPx: (src.offsetYPx ?? 0) + 12 } : {}),
         zIndex: (src.zIndex || 10) + 1,
       };
       updateCfg((prev) => ({ ...prev, textboxes: [...prev.textboxes, copy] }));
@@ -2045,6 +2143,114 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       );
     },
     [liveMap, cfg, effectiveContentZoom, updateCfg, showNotice]
+  );
+
+  const handleAnchorTextboxesToAfterTable = useCallback(
+    (ids: string[]) => {
+      const idSet = new Set(ids);
+      const paperEl = paperRef.current;
+      const paperRect = paperEl?.getBoundingClientRect();
+      const shellEl = paperEl?.querySelector('.ks-a4-content-shell') as HTMLElement | null;
+      const shellRect = shellEl ? shellEl.getBoundingClientRect() : paperRect;
+      const previewScale =
+        paperEl && paperRect ? paperRect.width / Math.max(paperEl.offsetWidth || 1, 1) || 1 : 1;
+      const footerGridEl =
+        paperEl?.querySelector('[data-ks-region="footer_principal"]')?.parentElement ||
+        paperEl?.querySelector('[data-ks-region="footer_teacher"]')?.parentElement ||
+        paperEl?.querySelector('[data-ks-region="footer_summary"]')?.parentElement;
+      const footerTopPx = footerGridEl ? footerGridEl.getBoundingClientRect().top : undefined;
+
+      // Also track top of the earliest converted textbox so standalone boxes keep relative spacing
+      let fallbackMinTopPx = Infinity;
+      if (footerTopPx === undefined && paperEl) {
+        ids.forEach((id) => {
+          const el = paperEl.querySelector(`[data-ks-textbox="${id}"]`) as HTMLElement | null;
+          if (!el) return;
+          const t = el.getBoundingClientRect().top;
+          if (t < fallbackMinTopPx) fallbackMinTopPx = t;
+        });
+      }
+
+      updateCfg((prev) => ({
+        ...prev,
+        textboxes: prev.textboxes.map((tb) => {
+          if (!idSet.has(tb.id) || tb.anchor === 'after_table') return tb;
+          const inferredSource = inferFooterSourceRegion(tb);
+          let nextX = tb.xPct;
+          let nextW = tb.widthPct;
+          let nextOffsetY = 8;
+
+          const tbEl = paperEl?.querySelector(`[data-ks-textbox="${tb.id}"]`) as HTMLElement | null;
+          if (tbEl && shellRect && shellRect.width > 0) {
+            const tbRect = tbEl.getBoundingClientRect();
+            nextX = Math.max(0, Math.min(96, Number((((tbRect.left - shellRect.left) / shellRect.width) * 100).toFixed(2))));
+            nextW = Math.max(6, Math.min(100 - nextX, Number(((tbRect.width / shellRect.width) * 100).toFixed(2))));
+            if (typeof footerTopPx === 'number') {
+              nextOffsetY = Math.max(0, Number(((tbRect.top - footerTopPx) / previewScale).toFixed(1)));
+            } else if (Number.isFinite(fallbackMinTopPx)) {
+              nextOffsetY = Math.max(0, Number(((tbRect.top - fallbackMinTopPx) / previewScale + 8).toFixed(1)));
+            }
+          }
+
+          return {
+            ...tb,
+            anchor: 'after_table' as const,
+            offsetYPx: nextOffsetY,
+            xPct: nextX,
+            widthPct: nextW,
+            ...(inferredSource ? { sourceRegion: inferredSource } : {}),
+          };
+        }),
+      }));
+      showNotice(
+        ids.length > 1
+          ? `បានភ្ជាប់ ${ids.length} ប្រអប់អត្ថបទនៅក្រោមតារាង`
+          : 'បានភ្ជាប់ប្រអប់អត្ថបទនៅក្រោមតារាង'
+      );
+    },
+    [updateCfg, showNotice]
+  );
+
+  const handleToggleTextboxAnchor = useCallback(
+    (id: string, nextAnchor: 'page' | 'after_table') => {
+      const tb = cfg.textboxes.find((x) => x.id === id);
+      if (!tb) return;
+      if (nextAnchor === 'after_table') {
+        if (tb.anchor === 'after_table') return;
+        handleAnchorTextboxesToAfterTable([id]);
+        return;
+      }
+      if (tb.anchor !== 'after_table') return;
+      const paperEl = paperRef.current;
+      const paperRect = paperEl?.getBoundingClientRect();
+      const tbEl = paperEl?.querySelector(`[data-ks-textbox="${id}"]`) as HTMLElement | null;
+      let nextX = tb.xPct;
+      let nextY = tb.yPct;
+      let nextW = tb.widthPct;
+      if (tbEl && paperRect && paperRect.width > 0 && paperRect.height > 0) {
+        const tbRect = tbEl.getBoundingClientRect();
+        nextX = Math.max(0, Math.min(120, Number((((tbRect.left - paperRect.left) / paperRect.width) * 100).toFixed(2))));
+        nextY = Math.max(0, Math.min(148, Number((((tbRect.top - paperRect.top) / paperRect.height) * 100).toFixed(2))));
+        nextW = Math.max(6, Math.min(100, Number(((tbRect.width / paperRect.width) * 100).toFixed(2))));
+      }
+      updateCfg((prev) => ({
+        ...prev,
+        textboxes: prev.textboxes.map((x) =>
+          x.id === id
+            ? {
+                ...x,
+                anchor: 'page' as const,
+                offsetYPx: undefined,
+                xPct: nextX,
+                yPct: nextY,
+                widthPct: nextW,
+              }
+            : x
+        ),
+      }));
+      showNotice('បានប្ដូរទៅភ្ជាប់លើទំព័រ');
+    },
+    [cfg.textboxes, handleAnchorTextboxesToAfterTable, updateCfg, showNotice]
   );
 
   const handleRestoreRegion = useCallback(
@@ -2697,11 +2903,22 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const handlePrint = (forVectorPdf = false) => {
     const startPrint = async () => {
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await document.fonts.ready;
+      }
       if (paperRef.current) {
         await waitForImagesReady(paperRef.current);
       }
       measureAutoFitRef.current?.();
       measurePagesRef.current?.();
+      // Allow 2 animation frames for React to commit autoWidthScale, pageMetrics & after-table height
+      await new Promise<void>((resolve) =>
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+      );
+      measurePagesRef.current?.();
+      await new Promise<void>((resolve) =>
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+      );
 
       // Snapshot exact desktop root font-size & CSS vars so Chrome Print Preview
       // (A4 width ~794px < 1024px breakpoint) NEVER flips PC scale → Mobile scale and expands rem spacing!
@@ -2834,7 +3051,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     setShowRawTokens(false);
     setExportingPdf(true);
     try {
-      await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+      measureAutoFitRef.current?.();
+      measurePagesRef.current?.();
+      await new Promise<void>((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => r())));
+      measurePagesRef.current?.();
+      await new Promise<void>((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => r())));
       const pxPerMm = 96 / 25.4;
       const livePaperHeightMm = Math.max(
         paperMinHeightMm - 0.5,
@@ -3359,6 +3583,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onDeleteTextbox={handleDeleteTextbox}
           onToggleLockTextbox={handleToggleLockTextbox}
           onToggleHideTextbox={handleToggleHideTextbox}
+          onToggleTextboxAnchor={handleToggleTextboxAnchor}
           onReorderTextbox={handleReorderTextbox}
           selectedTextboxIds={selectedTextboxIds}
           onAlignSelectedTextboxes={handleAlignSelectedTextboxes}
@@ -4573,6 +4798,38 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               />
             )}
 
+            {/* Guard Banner: warns when a multi-page report has page-anchored footer textboxes that can overlap rows */}
+            {canEdit && !exportingPng && pageMetrics.count > 1 && riskyPageAnchoredTextboxes.length > 0 && (
+              <div className="print:hidden no-print shrink-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-2.5 py-1.5 bg-amber-50 border-b border-amber-200 text-amber-950 text-[11px]">
+                <span className="min-w-0 flex items-start sm:items-center gap-1.5 font-bold break-words leading-snug">
+                  <span className="shrink-0" aria-hidden="true">⚠️</span>
+                  <span className="min-w-0">
+                    ឯកសារមាន {pageMetrics.count} ទំព័រ — មាន {riskyPageAnchoredTextboxes.length} ប្រអប់អត្ថបទភ្ជាប់លើទំព័រ (អាចជាន់តារាងពេល Print)
+                  </span>
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleApplyAutoFit}
+                    className="min-w-0 truncate rounded-md border border-amber-400 bg-white px-2 py-1 text-[10.5px] font-extrabold text-amber-950 hover:bg-amber-100"
+                  >
+                    Fit 1 ទំព័រ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleAnchorTextboxesToAfterTable(
+                        riskyPageAnchoredTextboxes.map((tb) => tb.id)
+                      )
+                    }
+                    className="min-w-0 truncate rounded-md bg-emerald-600 px-2 py-1 text-[10.5px] font-extrabold text-white hover:bg-emerald-700"
+                  >
+                    ភ្ជាប់ក្រោមតារាង
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Scrollable Paper Viewport */}
             <div
               ref={canvasScrollRef}
@@ -4596,7 +4853,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   onPointerMove={canEdit ? handlePaperPointerMove : undefined}
                   onClick={canEdit ? handlePaperClick : undefined}
                   onContextMenu={canEdit ? handlePaperContextMenu : undefined}
-                  className={`ks-a4-paper bg-white shadow-xl border border-slate-300/80 ${
+                  className={`ks-a4-paper bg-white shadow-xl ring-1 ring-slate-300/80 ${
                     exportingPng ? 'ks-exporting-png' : ''
                   } ${
                     canEdit && !exportingPng ? 'ks-a4-interactive' : ''
@@ -4687,6 +4944,67 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     >
                       {renderContent(resolvedCfg)}
                     </div>
+
+                    {/* Flow-anchored footer/textbox slot: stays pinned directly below the report table across multi-page breaks! */}
+                    {afterTableTextboxes.length > 0 && (
+                      <div
+                        ref={afterTableRef}
+                        className="ks-after-table-anchor pointer-events-none"
+                        style={{
+                          position: 'relative',
+                          width: '100%',
+                          minHeight: `${Math.max(
+                            estimatedAfterTableHeightPx,
+                            afterTableMetrics.minHeightPx,
+                            afterTableMetrics.pullUpPx
+                          )}px`,
+                          ...(afterTableMetrics.pullUpPx > 0
+                            ? { marginTop: `-${afterTableMetrics.pullUpPx}px` }
+                            : {}),
+                          zIndex: 12,
+                        }}
+                      >
+                        <PrintCanvasOverlay
+                          anchorMode="after_table"
+                          anchorRef={afterTableRef}
+                          textboxes={cfg.textboxes || []}
+                          selectedId={selection?.kind === 'textbox' ? selection.id : null}
+                          selectedIds={selectedTextboxIds}
+                          enterEditSignal={enterEditSignal}
+                          paperRef={paperRef}
+                          bw={cfg.colorMode === 'bw'}
+                          hideChrome={exportingPng || !canEdit}
+                          liveMap={liveMap}
+                          showRawTokens={showRawTokens && !exportingPng && canEdit}
+                          onSelect={(id, opts) => {
+                            setSelection({ kind: 'textbox', id });
+                            if (opts?.shiftKey) {
+                              setSelectedTextboxIds((prev) =>
+                                prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                              );
+                            } else {
+                              setSelectedTextboxIds([id]);
+                            }
+                            setActiveTab('select');
+                            if (typeof window !== 'undefined' && window.innerWidth < 1024 && !opts?.shiftKey) {
+                              setMobileSheetOpen(true);
+                            }
+                          }}
+                          onUpdate={handleUpdateTextbox}
+                          onBatchUpdate={handleBatchUpdateTextboxes}
+                          onDuplicate={handleDuplicateTextbox}
+                          onDelete={handleDeleteTextbox}
+                          onToggleLock={handleToggleLockTextbox}
+                          onQuickSplit={(id) => {
+                            const tb = cfg.textboxes.find((x) => x.id === id);
+                            if (tb) handleSplitTextbox(id, /\r?\n/.test(tb.text) ? 'lines' : 'words');
+                          }}
+                          onRichSelectionChange={handleRichSelectionChange}
+                          onEditingChange={setActiveEditingTbId}
+                          onCommitDrag={commitPendingDrag}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* Floating Whole-Table Select Handle (like MS Word table handle!) */}

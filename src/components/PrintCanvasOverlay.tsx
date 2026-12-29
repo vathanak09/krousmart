@@ -40,6 +40,10 @@ interface PrintCanvasOverlayProps {
   enterEditSignal?: number;
   /** Optional filter to split rendering behind vs in front of main document content */
   layerFilter?: 'behind' | 'front';
+  /** Anchor scope: 'page' (default, legacy absolute page %) or 'after_table' (flows below table in `.ks-after-table-anchor`). */
+  anchorMode?: 'page' | 'after_table';
+  /** Optional container ref for `after_table` drag/resize measurements (defaults to `paperRef`). */
+  anchorRef?: React.RefObject<HTMLDivElement | null>;
   paperRef: React.RefObject<HTMLDivElement | null>;
   bw: boolean;
   hideChrome?: boolean;
@@ -170,6 +174,8 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
   selectedIds = [],
   enterEditSignal = 0,
   layerFilter,
+  anchorMode = 'page',
+  anchorRef,
   paperRef,
   bw,
   hideChrome = false,
@@ -218,12 +224,21 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
       prevEditSignalRef.current = enterEditSignal;
       if (selectedId && !hideChrome) {
         const tb = textboxes.find((x) => x.id === selectedId);
-        if (tb && !tb.locked && (!layerFilter || (tb.wrapLayer || 'front') === layerFilter)) {
+        const matchesAnchor =
+          anchorMode === 'after_table'
+            ? tb?.anchor === 'after_table'
+            : tb?.anchor !== 'after_table';
+        if (
+          tb &&
+          !tb.locked &&
+          matchesAnchor &&
+          (!layerFilter || (tb.wrapLayer || 'front') === layerFilter)
+        ) {
           setEditing(tb.id);
         }
       }
     }
-  }, [enterEditSignal, selectedId, hideChrome, textboxes, layerFilter, setEditing]);
+  }, [enterEditSignal, selectedId, hideChrome, textboxes, layerFilter, anchorMode, setEditing]);
 
   // Esc while in Editing Mode exits back to Object Mode (NOT Idle!)
   const exitToObjectMode = useCallback(() => {
@@ -391,10 +406,12 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
     id: string;
     mode: 'move' | 'resize' | 'rotate';
     dir?: ResizeDir;
+    isAfterTable: boolean;
     startClientX: number;
     startClientY: number;
     origX: number;
     origY: number;
+    origOffsetYPx: number;
     origW: number;
     origH: number;
     origRot: number;
@@ -402,15 +419,18 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
     centerY: number;
     paperW: number;
     paperH: number;
+    containerScale: number;
     boxW: number;
     boxH: number;
-    multiOrigins: Array<{ id: string; xPct: number; yPct: number }>;
+    multiOrigins: Array<{ id: string; xPct: number; yPct: number; offsetYPx: number }>;
     moved: boolean;
   } | null>(null);
 
   const visibleBoxes = (textboxes || []).filter((tb) => {
     if (tb.hidden) return false;
     if (hideChrome && tb.autoHideInPrint) return false;
+    const isAfterTable = tb.anchor === 'after_table';
+    if (anchorMode === 'after_table' ? !isAfterTable : isAfterTable) return false;
     if (layerFilter && (tb.wrapLayer || 'front') !== layerFilter) return false;
     return true;
   });
@@ -432,24 +452,31 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
 
     e.stopPropagation();
     e.preventDefault();
-    const paperEl = paperRef.current;
-    if (!paperEl) return;
-    const pRect = paperEl.getBoundingClientRect();
+    const isAfterTable = anchorMode === 'after_table';
+    const hostEl = (isAfterTable ? anchorRef?.current : null) || paperRef.current;
+    if (!hostEl) return;
+    const pRect = hostEl.getBoundingClientRect();
     const targetBox = (e.currentTarget as HTMLElement).closest('[data-ks-textbox]') as HTMLElement | null;
     const bRect = targetBox?.getBoundingClientRect();
     const pW = Math.max(pRect.width, 1);
     const pH = Math.max(pRect.height, 1);
+    const containerScale = pRect.width / Math.max(hostEl.offsetWidth || 1, 1) || 1;
     const measuredHPct = bRect ? (bRect.height / pH) * 100 : 8;
 
-    // Multi-select drag moves ALL selected boxes (or same groupId!) together
+    // Multi-select drag moves ALL selected boxes (or same groupId!) together within same anchor scope
     let moveGroupIds = selectedSet.has(tb.id) ? Array.from(selectedSet) : [tb.id];
     if (tb.groupId) {
       const grouped = textboxes.filter((x) => x.groupId === tb.groupId && !x.locked).map((x) => x.id);
       moveGroupIds = Array.from(new Set([...moveGroupIds, ...grouped]));
     }
     const multiOrigins = textboxes
-      .filter((x) => moveGroupIds.includes(x.id) && !x.locked)
-      .map((x) => ({ id: x.id, xPct: x.xPct, yPct: x.yPct }));
+      .filter(
+        (x) =>
+          moveGroupIds.includes(x.id) &&
+          !x.locked &&
+          (isAfterTable ? x.anchor === 'after_table' : x.anchor !== 'after_table')
+      )
+      .map((x) => ({ id: x.id, xPct: x.xPct, yPct: x.yPct, offsetYPx: x.offsetYPx ?? 0 }));
 
     if (!e.shiftKey || !selectedSet.has(tb.id)) {
       onSelect(tb.id, { shiftKey: e.shiftKey });
@@ -461,10 +488,12 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
       id: tb.id,
       mode,
       dir,
+      isAfterTable,
       startClientX: e.clientX,
       startClientY: e.clientY,
       origX: tb.xPct,
       origY: tb.yPct,
+      origOffsetYPx: tb.offsetYPx ?? 0,
       origW: tb.widthPct,
       origH: typeof tb.heightPct === 'number' && tb.heightPct > 0 ? tb.heightPct : measuredHPct,
       origRot: tb.rotationDeg || 0,
@@ -472,6 +501,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
       centerY: bRect ? bRect.top + bRect.height / 2 : e.clientY,
       paperW: pW,
       paperH: pH,
+      containerScale,
       boxW: bRect?.width || 100,
       boxH: bRect?.height || 40,
       multiOrigins,
@@ -501,17 +531,82 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
 
     let dxPct = ((e.clientX - d.startClientX) / d.paperW) * 100;
     let dyPct = ((e.clientY - d.startClientY) / d.paperH) * 100;
-    if (Math.abs(dxPct) > 0.1 || Math.abs(dyPct) > 0.1) d.moved = true;
+    let dyPx = (e.clientY - d.startClientY) / Math.max(d.containerScale, 0.01);
+    if (Math.abs(dxPct) > 0.1 || Math.abs(dyPct) > 0.1 || Math.abs(dyPx) > 0.5) d.moved = true;
 
     if (d.mode === 'move') {
       // Shift key = Axis Lock (strictly horizontal or vertical!)
       if (e.shiftKey) {
-        if (Math.abs(dxPct) >= Math.abs(dyPct)) dyPct = 0;
-        else dxPct = 0;
+        if (Math.abs(dxPct) >= Math.abs(dyPct)) {
+          dyPct = 0;
+          dyPx = 0;
+        } else {
+          dxPct = 0;
+        }
       }
 
-      let nextX = Math.max(0, Math.min(96, d.origX + dxPct));
-      let nextY = Math.max(0, Math.min(96, d.origY + dyPct));
+      if (d.isAfterTable) {
+        let nextX = Math.max(-10, Math.min(98, d.origX + dxPct));
+        const nextOffsetY = Math.max(0, d.origOffsetYPx + dyPx);
+        const snapTolX = Math.max(0.7, (5 / d.paperW) * 100);
+        const xTargets: number[] = [0, 50, 100];
+        visibleBoxes.forEach((other) => {
+          if (other.id === d.id || other.hidden) return;
+          xTargets.push(other.xPct, other.xPct + other.widthPct / 2, other.xPct + other.widthPct);
+        });
+        let snappedXLine: number | null = null;
+        const myLeft = nextX;
+        const myCenterX = nextX + d.origW / 2;
+        const myRight = nextX + d.origW;
+        for (const tx of xTargets) {
+          if (Math.abs(myCenterX - tx) <= snapTolX) {
+            nextX = tx - d.origW / 2;
+            snappedXLine = tx;
+            break;
+          }
+          if (Math.abs(myLeft - tx) <= snapTolX) {
+            nextX = tx;
+            snappedXLine = tx;
+            break;
+          }
+          if (Math.abs(myRight - tx) <= snapTolX) {
+            nextX = tx - d.origW;
+            snappedXLine = tx;
+            break;
+          }
+        }
+        setSnapX(snappedXLine);
+        setSnapY(null);
+
+        const finalDx = nextX - d.origX;
+        const finalDyPx = nextOffsetY - d.origOffsetYPx;
+        if (d.multiOrigins.length > 1 && onBatchUpdate) {
+          onBatchUpdate(
+            d.multiOrigins.map((m) => ({
+              id: m.id,
+              patch: {
+                xPct: Number(Math.max(-10, Math.min(98, m.xPct + finalDx)).toFixed(2)),
+                offsetYPx: Number(Math.max(0, m.offsetYPx + finalDyPx).toFixed(1)),
+              },
+            })),
+            false
+          );
+        } else {
+          onUpdate(
+            d.id,
+            {
+              xPct: Number(nextX.toFixed(2)),
+              offsetYPx: Number(nextOffsetY.toFixed(1)),
+            },
+            false
+          );
+        }
+        return;
+      }
+
+      // Page-anchored bounds match PrintElementsOverlay (-50..120 X, -50..150 Y) so multi-page textboxes never snap back
+      let nextX = Math.max(-50, Math.min(120, d.origX + dxPct));
+      let nextY = Math.max(-50, Math.min(150, d.origY + dyPct));
 
       // Smart snapping to page center/margins + OTHER visible TextBoxes' edges/centers (~5px threshold)
       const snapTolX = Math.max(0.7, (5 / d.paperW) * 100);
@@ -520,7 +615,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
 
       const xTargets: number[] = [4, 50, 96];
       const yTargets: number[] = [4, 50, 96];
-      textboxes.forEach((other) => {
+      visibleBoxes.forEach((other) => {
         if (other.id === d.id || other.hidden) return;
         xTargets.push(other.xPct, other.xPct + other.widthPct / 2, other.xPct + other.widthPct);
         yTargets.push(other.yPct);
@@ -532,17 +627,17 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
       const myRight = nextX + d.origW;
       for (const tx of xTargets) {
         if (Math.abs(myCenterX - tx) <= snapTolX) {
-          nextX = Math.max(0, tx - d.origW / 2);
+          nextX = tx - d.origW / 2;
           snappedXLine = tx;
           break;
         }
         if (Math.abs(myLeft - tx) <= snapTolX) {
-          nextX = Math.max(0, tx);
+          nextX = tx;
           snappedXLine = tx;
           break;
         }
         if (Math.abs(myRight - tx) <= snapTolX) {
-          nextX = Math.max(0, tx - d.origW);
+          nextX = tx - d.origW;
           snappedXLine = tx;
           break;
         }
@@ -554,12 +649,12 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
       const myCenterY = nextY + boxHPct / 2;
       for (const ty of yTargets) {
         if (Math.abs(myCenterY - ty) <= snapTolY) {
-          nextY = Math.max(0, ty - boxHPct / 2);
+          nextY = ty - boxHPct / 2;
           snappedYLine = ty;
           break;
         }
         if (Math.abs(myTop - ty) <= snapTolY) {
-          nextY = Math.max(0, ty);
+          nextY = ty;
           snappedYLine = ty;
           break;
         }
@@ -574,8 +669,8 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
           d.multiOrigins.map((m) => ({
             id: m.id,
             patch: {
-              xPct: Number(Math.max(0, Math.min(96, m.xPct + finalDx)).toFixed(2)),
-              yPct: Number(Math.max(0, Math.min(96, m.yPct + finalDy)).toFixed(2)),
+              xPct: Number(Math.max(-50, Math.min(120, m.xPct + finalDx)).toFixed(2)),
+              yPct: Number(Math.max(-50, Math.min(150, m.yPct + finalDy)).toFixed(2)),
             },
           })),
           false
@@ -610,22 +705,28 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
 
       const patch: Partial<PrintTextboxObject> = {};
       if (dir.includes('e')) {
-        patch.widthPct = Number(Math.max(minW, Math.min(99 - d.origX, d.origW + effDx)).toFixed(2));
+        patch.widthPct = Number(Math.max(minW, Math.min(120 - d.origX, d.origW + effDx)).toFixed(2));
       }
       if (dir.includes('w')) {
-        const clampedDx = Math.max(-d.origX, Math.min(d.origW - minW, effDx));
+        const clampedDx = Math.max(-50 - d.origX, Math.min(d.origW - minW, effDx));
         patch.xPct = Number((d.origX + clampedDx).toFixed(2));
         patch.widthPct = Number((d.origW - clampedDx).toFixed(2));
       }
-      if (dir.includes('s')) {
-        patch.heightPct = Number(Math.max(minH, Math.min(99 - d.origY, d.origH + effDy)).toFixed(2));
-        patch.autoFitHeight = false;
-      }
-      if (dir.includes('n')) {
-        const clampedDy = Math.max(-d.origY, Math.min(d.origH - minH, effDy));
-        patch.yPct = Number((d.origY + clampedDy).toFixed(2));
-        patch.heightPct = Number((d.origH - clampedDy).toFixed(2));
-        patch.autoFitHeight = false;
+      if (d.isAfterTable) {
+        if (dir.includes('n')) {
+          patch.offsetYPx = Number(Math.max(0, d.origOffsetYPx + dyPx).toFixed(1));
+        }
+      } else {
+        if (dir.includes('s')) {
+          patch.heightPct = Number(Math.max(minH, Math.min(150 - d.origY, d.origH + effDy)).toFixed(2));
+          patch.autoFitHeight = false;
+        }
+        if (dir.includes('n')) {
+          const clampedDy = Math.max(-50 - d.origY, Math.min(d.origH - minH, effDy));
+          patch.yPct = Number((d.origY + clampedDy).toFixed(2));
+          patch.heightPct = Number((d.origH - clampedDy).toFixed(2));
+          patch.autoFitHeight = false;
+        }
       }
 
       onUpdate(d.id, patch, false);
@@ -655,7 +756,7 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
           className="ks-editor-chrome no-print pointer-events-none absolute top-0 bottom-0 -translate-x-1/2 w-[1px] border-l border-dashed border-fuchsia-500 z-[45]"
         />
       )}
-      {!hideChrome && snapY !== null && (
+      {!hideChrome && anchorMode !== 'after_table' && snapY !== null && (
         <div
           style={{ top: `${snapY}%` }}
           className="ks-editor-chrome no-print pointer-events-none absolute left-0 right-0 -translate-y-1/2 h-[1px] border-t border-dashed border-fuchsia-500 z-[45]"
@@ -666,7 +767,12 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
         const isPrimarySelected = !hideChrome && selectedId === tb.id;
         const isInSelection = !hideChrome && selectedSet.has(tb.id);
         const isEditing = !hideChrome && editingId === tb.id;
-        const useExplicitHeight = !tb.autoFitHeight && typeof tb.heightPct === 'number' && tb.heightPct > 0;
+        const isAfterTableBox = anchorMode === 'after_table';
+        const useExplicitHeight =
+          !isAfterTableBox &&
+          !tb.autoFitHeight &&
+          typeof tb.heightPct === 'number' &&
+          tb.heightPct > 0;
         const shapeClip = getShapeClipPath(tb.shape);
         const shapeRadius = getShapeRadius(tb);
 
@@ -765,7 +871,9 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
             style={{
               position: 'absolute',
               left: `${tb.xPct}%`,
-              top: `calc(var(--ks-overlay-h, 100%) * ${Number((tb.yPct / 100).toFixed(6))})`,
+              top: isAfterTableBox
+                ? `${Number((tb.offsetYPx ?? 0).toFixed(1))}px`
+                : `calc(var(--ks-overlay-h, 100%) * ${Number((tb.yPct / 100).toFixed(6))})`,
               width: `${tb.widthPct}%`,
               height: useExplicitHeight
                 ? `calc(var(--ks-overlay-h, 100%) * ${Number((tb.heightPct! / 100).toFixed(6))})`
@@ -1010,6 +1118,8 @@ export const PrintCanvasOverlay: React.FC<PrintCanvasOverlayProps> = ({
                   <div className="ks-editor-chrome no-print pointer-events-none absolute -bottom-6 left-0 rounded bg-blue-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white shadow tabular-nums whitespace-nowrap z-[50]">
                     {dragModeLabel === 'rotate'
                       ? `↻ ${tb.rotationDeg || 0}°`
+                      : isAfterTableBox
+                      ? `X:${tb.xPct.toFixed(1)}% Y:${(tb.offsetYPx ?? 0).toFixed(0)}px W:${tb.widthPct.toFixed(0)}%`
                       : `X:${tb.xPct.toFixed(1)}% Y:${tb.yPct.toFixed(1)}% W:${tb.widthPct.toFixed(0)}%${
                           useExplicitHeight ? ` H:${tb.heightPct!.toFixed(0)}%` : ''
                         }`}

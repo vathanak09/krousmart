@@ -333,6 +333,12 @@ export interface PrintTextboxObject {
   wrapLayer?: 'front' | 'behind';
   /** Optional group ID so multiple boxes move & align together. */
   groupId?: string;
+  /** Flow anchoring: undefined/'page' (legacy absolute page %), or 'after_table' (flows directly below report table). */
+  anchor?: 'page' | 'after_table';
+  /** Optional vertical offset in unscaled CSS px relative to `.ks-after-table-anchor` when `anchor === 'after_table'`. */
+  offsetYPx?: number;
+  /** Original detached region ID (enables safe collapse of footer slots when backed by `after_table` textboxes). */
+  sourceRegion?: PrintRegionId;
   borderRadiusPx: number;
   locked?: boolean;
   hidden?: boolean;
@@ -1128,7 +1134,7 @@ export function loadSavedPrintConfig(
       cellStyles: eff.cellStyles && typeof eff.cellStyles === 'object' ? eff.cellStyles : {},
       tableStyles: eff.tableStyles && typeof eff.tableStyles === 'object' ? eff.tableStyles : {},
       regionStyles: eff.regionStyles && typeof eff.regionStyles === 'object' ? eff.regionStyles : {},
-      textboxes: Array.isArray(eff.textboxes) ? eff.textboxes : [],
+      textboxes: Array.isArray(eff.textboxes) ? eff.textboxes.map(normalizePrintTextbox) : [],
       elements: Array.isArray(eff.elements) ? eff.elements : [],
       customVars: Array.isArray(eff.customVars) ? eff.customVars : [],
     };
@@ -1236,7 +1242,7 @@ export function extractTemplateSnapshot(cfg: GlobalPrintConfig): Partial<GlobalP
     tableStyles: cfg.tableStyles,
     regionStyles: cfg.regionStyles,
     tableSheet: cfg.tableSheet,
-    textboxes: Array.isArray(cfg.textboxes) ? cfg.textboxes : [],
+    textboxes: Array.isArray(cfg.textboxes) ? cfg.textboxes.map(normalizePrintTextbox) : [],
     elements: Array.isArray(cfg.elements) ? cfg.elements : [],
     customVars: Array.isArray(cfg.customVars) ? cfg.customVars : [],
     manualPageBreaks: Array.isArray(cfg.manualPageBreaks) ? cfg.manualPageBreaks : [],
@@ -1405,6 +1411,72 @@ export function colorWithOpacity(color: string, opacityPct = 100): string {
   return c;
 }
 
+const FOOTER_REGION_IDS: PrintRegionId[] = ['footer_summary', 'footer_principal', 'footer_teacher'];
+const VALID_REGION_IDS: ReadonlySet<string> = new Set<string>([
+  'dept',
+  'motto',
+  'title',
+  'subtitle',
+  'footer_summary',
+  'footer_principal',
+  'footer_teacher',
+]);
+
+export function isFooterRegionId(regionId: PrintRegionId): boolean {
+  return FOOTER_REGION_IDS.includes(regionId);
+}
+
+export function inferFooterSourceRegion(tb: PrintTextboxObject): PrintRegionId | undefined {
+  if (tb.sourceRegion && isFooterRegionId(tb.sourceRegion)) return tb.sourceRegion;
+  const label = (tb.label || '').trim();
+  if (!label) return undefined;
+  if (/សង្ខេប|summary/i.test(label)) return 'footer_summary';
+  if (/នាយក|principal/i.test(label)) return 'footer_principal';
+  if (/គ្រូ|teacher/i.test(label)) return 'footer_teacher';
+  return undefined;
+}
+
+export function getVisibleFooterRegionIds(cfg: GlobalPrintConfig): PrintRegionId[] {
+  return cfg.showSummaryFooter === false
+    ? ['footer_principal', 'footer_teacher']
+    : ['footer_summary', 'footer_principal', 'footer_teacher'];
+}
+
+export function hasAfterTableTextboxForRegion(
+  cfg: GlobalPrintConfig,
+  regionId: PrintRegionId
+): boolean {
+  return (cfg.textboxes || []).some(
+    (tb) => !tb.hidden && tb.anchor === 'after_table' && tb.sourceRegion === regionId
+  );
+}
+
+export function areAllVisibleFootersAfterTable(cfg: GlobalPrintConfig): boolean {
+  const visible = getVisibleFooterRegionIds(cfg);
+  return visible.every(
+    (regId) => Boolean(cfg.regionStyles?.[regId]?.detached) && hasAfterTableTextboxForRegion(cfg, regId)
+  );
+}
+
+export function normalizePrintTextbox(tb: PrintTextboxObject): PrintTextboxObject {
+  const anchor =
+    tb.anchor === 'after_table' || tb.anchor === 'page' ? tb.anchor : undefined;
+  const offsetYPx =
+    typeof tb.offsetYPx === 'number' && Number.isFinite(tb.offsetYPx)
+      ? Math.max(0, Number(tb.offsetYPx.toFixed(1)))
+      : undefined;
+  const sourceRegion =
+    typeof tb.sourceRegion === 'string' && VALID_REGION_IDS.has(tb.sourceRegion)
+      ? (tb.sourceRegion as PrintRegionId)
+      : undefined;
+  return {
+    ...tb,
+    ...(anchor !== undefined ? { anchor } : {}),
+    ...(offsetYPx !== undefined ? { offsetYPx } : {}),
+    ...(sourceRegion !== undefined ? { sourceRegion } : {}),
+  };
+}
+
 export function createDefaultTextbox(
   existingCount: number,
   overrides?: Partial<PrintTextboxObject>
@@ -1545,11 +1617,13 @@ export function splitTextboxObjects(
     const pieceW = Math.max(8, Math.min(source.widthPct, (Math.max(20, source.widthPct) - gapPct * (totalCols - 1)) / totalCols));
     let curX = source.xPct;
     let curY = source.yPct;
+    let curOffsetY = source.offsetYPx ?? 0;
 
     return parts.map((text, idx) => {
       if (curX + pieceW > 96 && idx > 0) {
         curX = source.xPct;
-        curY = Math.min(92, curY + estLineStepYPct + 1.2);
+        curY = source.anchor === 'after_table' ? curY : Math.min(145, curY + estLineStepYPct + 1.2);
+        curOffsetY += Math.max(18, Math.round(source.fontSizePt * (source.lineHeight || 1.45) * 1.333 + 4));
       }
       const box: PrintTextboxObject = {
         ...source,
@@ -1560,6 +1634,7 @@ export function splitTextboxObjects(
         heightPct: undefined,
         xPct: Number(curX.toFixed(2)),
         yPct: Number(curY.toFixed(2)),
+        ...(source.anchor === 'after_table' ? { offsetYPx: Number(curOffsetY.toFixed(1)) } : {}),
         widthPct: Number(pieceW.toFixed(2)),
         zIndex: baseZ + idx + 1,
       };
@@ -1568,6 +1643,7 @@ export function splitTextboxObjects(
     });
   }
 
+  const estLineStepPx = Math.max(14, source.fontSizePt * (source.lineHeight || 1.45) * 1.333);
   return parts.map((text, idx) => ({
     ...source,
     id: `tb_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
@@ -1576,7 +1652,13 @@ export function splitTextboxObjects(
     richHtml: undefined,
     heightPct: undefined,
     xPct: source.xPct,
-    yPct: Number(Math.min(94, source.yPct + idx * estLineStepYPct).toFixed(2)),
+    yPct:
+      source.anchor === 'after_table'
+        ? source.yPct
+        : Number(Math.min(145, source.yPct + idx * estLineStepYPct).toFixed(2)),
+    ...(source.anchor === 'after_table'
+      ? { offsetYPx: Number(((source.offsetYPx ?? 0) + idx * estLineStepPx).toFixed(1)) }
+      : {}),
     zIndex: baseZ + idx + 1,
   }));
 }
@@ -1686,7 +1768,10 @@ export function buildDetachedRegionTextboxes(
         mk(0, {
           label: 'សង្ខេបនិទ្ទេស & ជាប់/ធ្លាក់',
           text: lines.join('\n') || '~ សង្ខេបលទ្ធផល៖ {{class_name}}',
-          xPct: 4,
+          anchor: 'after_table',
+          offsetYPx: 8,
+          sourceRegion: 'footer_summary',
+          xPct: 0,
           yPct: 76,
           widthPct: 40,
           fontFamily: cfg.bodyFont,
@@ -1710,6 +1795,9 @@ export function buildDetachedRegionTextboxes(
           ]
             .filter(Boolean)
             .join('\n'),
+          anchor: 'after_table',
+          offsetYPx: 34,
+          sourceRegion: 'footer_principal',
           xPct: 38,
           yPct: 79,
           widthPct: 28,
@@ -1734,9 +1822,12 @@ export function buildDetachedRegionTextboxes(
           ]
             .filter((x, i) => x !== '' || i === 3)
             .join('\n'),
-          xPct: 67,
+          anchor: 'after_table',
+          offsetYPx: 8,
+          sourceRegion: 'footer_teacher',
+          xPct: 68,
           yPct: 76,
-          widthPct: 29,
+          widthPct: 31,
           fontFamily: cfg.bodyFont,
           fontSizePt: Math.max(8, cfg.bodySizePt),
           color: '#1d4ed8',
@@ -1750,11 +1841,16 @@ export function buildDetachedRegionTextboxes(
 function cssRulesFromElementStyle(
   st: PrintElementStyle,
   bw: boolean,
-  isCol = false
+  isCol = false,
+  collapseDetached = false
 ): string[] {
   const rules: string[] = [];
   if (st.detached) {
-    rules.push('visibility: hidden !important; pointer-events: none !important;');
+    rules.push(
+      collapseDetached
+        ? 'display: none !important; pointer-events: none !important;'
+        : 'visibility: hidden !important; pointer-events: none !important;'
+    );
     return rules;
   }
   if (st.hidden) {
@@ -1875,12 +1971,19 @@ export function buildDynamicTableOverrideCss(cfg: GlobalPrintConfig): string {
     }
   }
 
+  const collapseAllFooters = areAllVisibleFootersAfterTable(cfg);
   for (const [regId, st] of Object.entries(cfg.regionStyles || {})) {
     if (!st) continue;
-    const rules = cssRulesFromElementStyle(st, bw, false);
+    const collapseThis = collapseAllFooters && isFooterRegionId(regId as PrintRegionId);
+    const rules = cssRulesFromElementStyle(st, bw, false, collapseThis);
     if (rules.length === 0) continue;
     chunks.push(
       `.ks-a4-paper [data-ks-region="${escapeCssAttr(regId)}"], .ks-a4-paper [data-ks-region="${escapeCssAttr(regId)}"] p { ${rules.join(' ')} }`
+    );
+  }
+  if (collapseAllFooters) {
+    chunks.push(
+      '.ks-a4-paper div.pt-2.break-inside-avoid:has(> div > [data-ks-region="footer_principal"]) { display: none !important; }'
     );
   }
 

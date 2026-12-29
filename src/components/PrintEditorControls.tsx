@@ -258,6 +258,7 @@ interface SelectionInspectorPanelProps {
   onDeleteTextbox: (id: string) => void;
   onToggleLockTextbox: (id: string) => void;
   onToggleHideTextbox: (id: string) => void;
+  onToggleTextboxAnchor?: (id: string, nextAnchor: 'page' | 'after_table') => void;
   onReorderTextbox: (id: string, dir: 'front' | 'forward' | 'backward' | 'back') => void;
   selectedTextboxIds?: string[];
   onAlignSelectedTextboxes?: (mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'dist_h' | 'dist_v') => void;
@@ -297,6 +298,7 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
   onDeleteTextbox,
   onToggleLockTextbox,
   onToggleHideTextbox,
+  onToggleTextboxAnchor,
   onReorderTextbox,
   selectedTextboxIds = [],
   onAlignSelectedTextboxes,
@@ -1546,7 +1548,7 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
                 <button
                   type="button"
                   onClick={() => onUpdateTextbox(tb.id, { wrapLayer: 'front' })}
-                  className={`rounded-lg border py-1 text-[10px] font-extrabold ${
+                  className={`min-w-0 truncate rounded-lg border px-1 py-1 text-[10px] font-extrabold ${
                     (tb.wrapLayer || 'front') === 'front'
                       ? 'border-indigo-500 bg-indigo-600 text-white'
                       : 'border-slate-200 bg-white text-slate-600'
@@ -1557,7 +1559,7 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
                 <button
                   type="button"
                   onClick={() => onUpdateTextbox(tb.id, { wrapLayer: 'behind' })}
-                  className={`rounded-lg border py-1 text-[10px] font-extrabold ${
+                  className={`min-w-0 truncate rounded-lg border px-1 py-1 text-[10px] font-extrabold ${
                     tb.wrapLayer === 'behind'
                       ? 'border-indigo-500 bg-indigo-600 text-white'
                       : 'border-slate-200 bg-white text-slate-600'
@@ -1566,6 +1568,36 @@ export const SelectionInspectorPanel: React.FC<SelectionInspectorPanelProps> = (
                   ក្រោយអត្ថបទ (Behind)
                 </button>
               </div>
+
+              {/* Flow Anchor Toggle: Page vs After Table (1-click conversion for legacy saved footers) */}
+              {onToggleTextboxAnchor && (
+                <div className="pt-1 border-t border-slate-200 space-y-1">
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onToggleTextboxAnchor(tb.id, 'page')}
+                      className={`min-w-0 truncate rounded-lg border px-1.5 py-1 text-[10px] font-extrabold ${
+                        tb.anchor !== 'after_table'
+                          ? 'border-slate-700 bg-slate-800 text-white'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      ភ្ជាប់លើទំព័រ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onToggleTextboxAnchor(tb.id, 'after_table')}
+                      className={`min-w-0 truncate rounded-lg border px-1.5 py-1 text-[10px] font-extrabold ${
+                        tb.anchor === 'after_table'
+                          ? 'border-emerald-600 bg-emerald-600 text-white'
+                          : 'border-emerald-200 bg-emerald-50/70 text-emerald-900 hover:bg-emerald-100'
+                      }`}
+                    >
+                      ភ្ជាប់ក្រោមតារាង
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Multi-Select Align, Distribute & Grouping (Shift+Click 2+ TextBoxes!) */}

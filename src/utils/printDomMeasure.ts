@@ -1,6 +1,7 @@
 import {
   createDefaultTextbox,
   GlobalPrintConfig,
+  isFooterRegionId,
   PrintRegionId,
   PrintTextboxObject,
   splitTextboxObjects,
@@ -365,7 +366,14 @@ function buildBoxFromElement(
   label?: string,
   textOverride?: string,
   richHtmlOverride?: string,
-  padPctSymmetrical = 0.6
+  padPctSymmetrical = 0.6,
+  anchorOptions?: {
+    anchor: 'page' | 'after_table';
+    sourceRegion?: PrintRegionId;
+    anchorRect?: DOMRect;
+    footerTopPx?: number;
+    paperCssScale?: number;
+  }
 ): PrintTextboxObject | null {
   const text = (textOverride ?? el.innerText ?? el.textContent ?? '').trim();
   if (!text) return null;
@@ -377,22 +385,43 @@ function buildBoxFromElement(
 
   const zoomFactor = effectiveZoom > 0 ? effectiveZoom : cfg.scalePct / 100 || 1;
   const typo = extractTypographyStyle(el, zoomFactor, cfg.bodyFont);
+  const isAfterTable = anchorOptions?.anchor === 'after_table';
+  const refRect = isAfterTable && anchorOptions.anchorRect && anchorOptions.anchorRect.width > 0
+    ? anchorOptions.anchorRect
+    : paperRect;
+  const cssScale = anchorOptions?.paperCssScale && anchorOptions.paperCssScale > 0
+    ? anchorOptions.paperCssScale
+    : 1;
 
   // Measure slightly generously symmetrically so centered/wrapped Khmer text breaks the exact same way
-  const rawXPct = ((r.left - paperRect.left) / paperRect.width) * 100;
-  const rawWPct = (r.width / paperRect.width) * 100;
+  const rawXPct = ((r.left - refRect.left) / refRect.width) * 100;
+  const rawWPct = (r.width / refRect.width) * 100;
   const shiftLeft = typo.align === 'center' ? padPctSymmetrical / 2 : 0;
   const xPct = Math.max(0, Math.min(94, Number((rawXPct - shiftLeft).toFixed(2))));
-  const yPct = Math.max(0, Math.min(95, Number((((r.top - paperRect.top) / paperRect.height) * 100).toFixed(2))));
+  const yPct = Math.max(0, Math.min(148, Number((((r.top - paperRect.top) / paperRect.height) * 100).toFixed(2))));
   const widthPct = Math.max(
     6,
     Math.min(100 - xPct, Number((rawWPct + padPctSymmetrical).toFixed(2)))
   );
+  const offsetYPx =
+    isAfterTable && typeof anchorOptions.footerTopPx === 'number'
+      ? Math.max(0, Number(((r.top - anchorOptions.footerTopPx) / cssScale).toFixed(1)))
+      : undefined;
 
   return createDefaultTextbox(zIndex, {
     label,
     text,
     richHtml: richHtmlOverride ? sanitizePrintRichHtml(richHtmlOverride) : undefined,
+    ...(isAfterTable
+      ? {
+          anchor: 'after_table' as const,
+          offsetYPx: offsetYPx ?? 0,
+          sourceRegion: anchorOptions.sourceRegion,
+        }
+      : {
+          anchor: 'page' as const,
+          ...(anchorOptions?.sourceRegion ? { sourceRegion: anchorOptions.sourceRegion } : {}),
+        }),
     xPct,
     yPct,
     widthPct,
@@ -449,6 +478,21 @@ export function captureRegionAsTextboxes(
   const paperCssScale = paperRect.width / Math.max(paperEl.offsetWidth || 1, 1) || 1;
   const regLabel = regEl.getAttribute('data-ks-region-label') || regionId;
   const zoomFactor = effectiveZoom && effectiveZoom > 0 ? effectiveZoom : cfg.scalePct / 100 || 1;
+  const useAfterTableAnchor = isFooterRegionId(regionId);
+  const shellEl = paperEl.querySelector('.ks-a4-content-shell') as HTMLElement | null;
+  const footerGridEl = useAfterTableAnchor ? regEl.parentElement : null;
+  const anchorOptions = useAfterTableAnchor
+    ? {
+        anchor: 'after_table' as const,
+        sourceRegion: regionId,
+        anchorRect: shellEl ? shellEl.getBoundingClientRect() : paperRect,
+        footerTopPx: footerGridEl ? footerGridEl.getBoundingClientRect().top : regEl.getBoundingClientRect().top,
+        paperCssScale,
+      }
+    : {
+        anchor: 'page' as const,
+        sourceRegion: regionId,
+      };
 
   const blocks = collectVisualBlocks(regEl);
   const lineBoxes: PrintTextboxObject[] = [];
@@ -494,7 +538,8 @@ export function captureRegionAsTextboxes(
       regLabel,
       tokenizedLineText.text,
       lineRichHtml,
-      0.6
+      0.6,
+      anchorOptions
     );
     if (box) lineBoxes.push(box);
   });
@@ -516,7 +561,8 @@ export function captureRegionAsTextboxes(
     regLabel,
     wholeTextParts.length > 0 ? wholeTextParts.join('\n') : undefined,
     wholeRichHtml,
-    0.8
+    0.8,
+    anchorOptions
   );
 
   return {
@@ -549,15 +595,24 @@ export function captureSplitTextboxLines(
     const rtEl = boxEl?.querySelector('.ks-rt-content') as HTMLElement | null;
     const domChildren = rtEl ? Array.from(rtEl.children) : [];
     const paperRect = paperEl?.getBoundingClientRect();
+    const boxRect = boxEl?.getBoundingClientRect();
+    const paperCssScale =
+      paperEl && paperRect ? paperRect.width / Math.max(paperEl.offsetWidth || 1, 1) || 1 : 1;
+    const isAfterTable = source.anchor === 'after_table';
     const stamp = Date.now();
 
     return nonSpacerEntries.map(({ entry, domIdx }, idx) => {
       let yPct = source.yPct + idx * Math.max(3.2, source.fontSizePt * (source.lineHeight || 1.45) * 0.25);
+      let offsetYPx =
+        (source.offsetYPx ?? 0) + idx * Math.max(14, source.fontSizePt * (source.lineHeight || 1.45) * 1.333);
       const matchedDom = domChildren[domIdx] as HTMLElement | undefined;
       if (paperRect && paperRect.height > 0 && matchedDom) {
         const lineRect = matchedDom.getBoundingClientRect();
         if (lineRect.height > 0) {
           yPct = ((lineRect.top - paperRect.top) / paperRect.height) * 100;
+          if (isAfterTable && boxRect) {
+            offsetYPx = (source.offsetYPx ?? 0) + (lineRect.top - boxRect.top) / paperCssScale;
+          }
         }
       }
 
@@ -575,7 +630,8 @@ export function captureSplitTextboxLines(
         italic: typeof promoted.italic === 'boolean' ? promoted.italic : source.italic,
         underline: typeof promoted.underline === 'boolean' ? promoted.underline : source.underline,
         xPct: source.xPct,
-        yPct: Number(Math.max(0, Math.min(96, yPct)).toFixed(2)),
+        yPct: isAfterTable ? source.yPct : Number(Math.max(0, Math.min(148, yPct)).toFixed(2)),
+        ...(isAfterTable ? { offsetYPx: Number(Math.max(0, offsetYPx).toFixed(1)) } : {}),
         heightPct: undefined,
         paddingPx: source.borderWidthPx > 0 || source.bgColor !== 'transparent' ? Math.min(source.paddingPx, 2) : 0,
         zIndex: existingMaxZ + idx + 1,
@@ -595,11 +651,15 @@ export function captureSplitTextboxLines(
   if (paperEl && boxEl) {
     const paperRect = paperEl.getBoundingClientRect();
     const boxRect = boxEl.getBoundingClientRect();
+    const paperCssScale = paperRect.width / Math.max(paperEl.offsetWidth || 1, 1) || 1;
+    const isAfterTable = source.anchor === 'after_table';
     if (paperRect.height > 0 && boxRect.height > 0 && rawLines.length > 0) {
+      const topPaddingPx = source.paddingPx || 0;
       const topPaddingPct =
-        ((source.paddingPx || 0) /
-          Math.max(paperRect.height / (paperRect.width / (paperEl.offsetWidth || 1) || 1), 1)) *
-        100;
+        (topPaddingPx / Math.max(paperRect.height / paperCssScale, 1)) * 100;
+      const totalBoxHeightPx = boxRect.height / paperCssScale;
+      const innerHeightPx = Math.max(6, totalBoxHeightPx - topPaddingPx * 2);
+      const stepYPx = innerHeightPx / rawLines.length;
       const totalBoxHeightPct = (boxRect.height / paperRect.height) * 100;
       const innerHeightPct = Math.max(0.5, totalBoxHeightPct - topPaddingPct * 2);
       const stepYPct = innerHeightPct / rawLines.length;
@@ -612,7 +672,16 @@ export function captureSplitTextboxLines(
         text: entry.text,
         richHtml: undefined,
         xPct: source.xPct,
-        yPct: Number(Math.min(96, source.yPct + topPaddingPct + entry.lineIdx * stepYPct).toFixed(2)),
+        yPct: isAfterTable
+          ? source.yPct
+          : Number(Math.min(148, source.yPct + topPaddingPct + entry.lineIdx * stepYPct).toFixed(2)),
+        ...(isAfterTable
+          ? {
+              offsetYPx: Number(
+                Math.max(0, (source.offsetYPx ?? 0) + topPaddingPx + entry.lineIdx * stepYPx).toFixed(1)
+              ),
+            }
+          : {}),
         heightPct: undefined,
         paddingPx: source.borderWidthPx > 0 || source.bgColor !== 'transparent' ? Math.min(source.paddingPx, 2) : 0,
         zIndex: existingMaxZ + idx + 1,

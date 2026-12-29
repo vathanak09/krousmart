@@ -335,6 +335,12 @@ function buildStandaloneVectorHtml(
       box-decoration-break: clone !important;
       -webkit-box-decoration-break: clone !important;
     }
+    .ks-after-table-anchor {
+      position: relative !important;
+      width: 100% !important;
+      break-inside: avoid !important;
+      page-break-inside: avoid !important;
+    }
     [data-ks-textbox], [data-ks-element], .ks-sel-active, .ks-cell-single-selected, .ks-table-selected {
       outline: none !important; box-shadow: none !important;
     }

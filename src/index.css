@@ -632,6 +632,13 @@ input[type="number"].no-spinner {
   position: relative;
 }
 
+.ks-after-table-anchor {
+  position: relative;
+  width: 100%;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
 /* Never show horizontal/vertical scrollbars inside paper sheets (Print Studio, PNG, PDF, Print) */
 .ks-a4-paper .overflow-x-auto {
   overflow: visible !important;

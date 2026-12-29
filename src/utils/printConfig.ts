@@ -740,6 +740,8 @@ const PRINT_IDENTITY_KEY = 'krou_smart_print_identity_v2';
 const PRINT_PRESETS_KEY = 'krou_smart_print_presets_v1';
 const PRINT_TEMPLATES_KEY = 'krou_smart_print_templates_v1';
 const PRINT_DEFAULT_TEMPLATES_KEY = 'krou_smart_print_default_templates_v1';
+const PRINT_ACTIVE_TEMPLATES_KEY = 'krou_smart_print_active_templates_v1';
+const PRINT_PAGE_VIEW_MODE_KEY = 'ks_print_page_view_mode';
 const PERIOD_REPORT_DATES_KEY = 'krou_smart_period_report_dates_v1';
 
 /** Human-readable Khmer labels for per-report Print Templates. */
@@ -1174,6 +1176,125 @@ export function clearScopedPrintConfig(scope?: string): void {
   if (!scope) return;
   try {
     localStorage.removeItem(getScopedKey(PRINT_CONFIG_KEY, scope));
+  } catch {
+    // ignore
+  }
+}
+
+export function hasScopedPrintConfig(scope?: string): boolean {
+  if (!scope) return false;
+  try {
+    return Boolean(localStorage.getItem(getScopedKey(PRINT_CONFIG_KEY, scope)));
+  } catch {
+    return false;
+  }
+}
+
+function getActiveTemplateMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(PRINT_ACTIVE_TEMPLATES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getActiveTemplateIdForScope(scopeKey: string): string | null {
+  if (!scopeKey) return null;
+  const map = getActiveTemplateMap();
+  const id = map[scopeKey];
+  return typeof id === 'string' && id.trim() ? id : null;
+}
+
+export function setActiveTemplateIdForScope(
+  scopeKey: string,
+  templateId: string | null
+): void {
+  if (!scopeKey) return;
+  try {
+    const map = getActiveTemplateMap();
+    if (!templateId) delete map[scopeKey];
+    else map[scopeKey] = templateId;
+    localStorage.setItem(PRINT_ACTIVE_TEMPLATES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearActiveTemplateForTemplateId(templateId: string): void {
+  if (!templateId) return;
+  try {
+    const map = getActiveTemplateMap();
+    let changed = false;
+    Object.keys(map).forEach((k) => {
+      if (map[k] === templateId) {
+        delete map[k];
+        changed = true;
+      }
+    });
+    if (changed) {
+      localStorage.setItem(PRINT_ACTIVE_TEMPLATES_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function canonicalizeSnapshotValue(val: unknown): unknown {
+  if (Array.isArray(val)) {
+    return val.map((item) => canonicalizeSnapshotValue(item));
+  }
+  if (val && typeof val === 'object') {
+    const src = val as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    Object.keys(src)
+      .sort()
+      .forEach((k) => {
+        if (src[k] !== undefined) {
+          out[k] = canonicalizeSnapshotValue(src[k]);
+        }
+      });
+    return out;
+  }
+  return val;
+}
+
+export function serializeTemplateSnapshot(snapshot: Partial<GlobalPrintConfig>): string {
+  const normalized: Record<string, unknown> = {
+    ...snapshot,
+    autoFitWidth: snapshot.autoFitWidth ?? true,
+    fitMode: snapshot.fitMode ?? (snapshot.autoFitWidth === false ? 'continue' : 'fit_width'),
+    transparentReportBg: snapshot.transparentReportBg ?? true,
+    showSchoolRank: snapshot.showSchoolRank ?? true,
+    showTeacherPhone: snapshot.showTeacherPhone ?? true,
+    showPrincipalDate: snapshot.showPrincipalDate ?? true,
+    colStyles: snapshot.colStyles && typeof snapshot.colStyles === 'object' ? snapshot.colStyles : {},
+    rowStyles: snapshot.rowStyles && typeof snapshot.rowStyles === 'object' ? snapshot.rowStyles : {},
+    cellStyles: snapshot.cellStyles && typeof snapshot.cellStyles === 'object' ? snapshot.cellStyles : {},
+    tableStyles: snapshot.tableStyles && typeof snapshot.tableStyles === 'object' ? snapshot.tableStyles : {},
+    regionStyles: snapshot.regionStyles && typeof snapshot.regionStyles === 'object' ? snapshot.regionStyles : {},
+    tableSheet: snapshot.tableSheet && typeof snapshot.tableSheet === 'object' ? snapshot.tableSheet : {},
+    textboxes: Array.isArray(snapshot.textboxes) ? snapshot.textboxes.map(normalizePrintTextbox) : [],
+    elements: Array.isArray(snapshot.elements) ? snapshot.elements : [],
+    customVars: Array.isArray(snapshot.customVars) ? snapshot.customVars : [],
+    manualPageBreaks: Array.isArray(snapshot.manualPageBreaks) ? snapshot.manualPageBreaks : [],
+  };
+  return JSON.stringify(canonicalizeSnapshotValue(normalized));
+}
+
+export function loadPrintPageViewMode(): 'lines' | 'pages' {
+  try {
+    return localStorage.getItem(PRINT_PAGE_VIEW_MODE_KEY) === 'pages' ? 'pages' : 'lines';
+  } catch {
+    return 'lines';
+  }
+}
+
+export function savePrintPageViewMode(mode: 'lines' | 'pages'): void {
+  try {
+    localStorage.setItem(PRINT_PAGE_VIEW_MODE_KEY, mode);
   } catch {
     // ignore
   }

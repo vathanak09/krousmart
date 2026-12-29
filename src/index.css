@@ -392,6 +392,35 @@ input[type="number"].no-spinner {
     overflow: visible !important;
   }
 
+  body.ks-printing-modal .ks-page-stack {
+    display: block !important;
+    gap: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.ks-printing-modal .ks-page-slice-viewport {
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    width: auto !important;
+    border: none !important;
+  }
+
+  body.ks-printing-modal .ks-page-slice-stage {
+    transform: none !important;
+    margin-top: 0 !important;
+  }
+
+  .ks-page-slice-mirror,
+  .ks-page-slice-mask {
+    display: none !important;
+  }
+
   /* Native @page handles top/bottom/left/right margins across EVERY page cleanly (eliminates Chromium box-decoration-break bottom clipping!) */
   body.ks-printing-modal .ks-a4-paper {
     width: 100% !important;
@@ -628,7 +657,8 @@ input[type="number"].no-spinner {
   -webkit-user-select: none !important;
 }
 
-.ks-a4-paper {
+.ks-a4-paper,
+.ks-a4-mirror-sheet {
   position: relative;
 }
 
@@ -640,12 +670,14 @@ input[type="number"].no-spinner {
 }
 
 /* Never show horizontal/vertical scrollbars inside paper sheets (Print Studio, PNG, PDF, Print) */
-.ks-a4-paper .overflow-x-auto {
+.ks-a4-paper .overflow-x-auto,
+.ks-a4-mirror-sheet .overflow-x-auto {
   overflow: visible !important;
   scrollbar-width: none !important;
   -ms-overflow-style: none !important;
 }
-.ks-a4-paper .overflow-x-auto::-webkit-scrollbar {
+.ks-a4-paper .overflow-x-auto::-webkit-scrollbar,
+.ks-a4-mirror-sheet .overflow-x-auto::-webkit-scrollbar {
   display: none !important;
   width: 0 !important;
   height: 0 !important;
@@ -665,6 +697,11 @@ input[type="number"].no-spinner {
  *  - Inline style={{ backgroundColor }} (1,0,0) and user-intentional !important overrides ALWAYS win! */
 .ks-a4-paper .ks-a4-content.ks-transparent-bg,
 .ks-a4-paper .ks-a4-content.ks-transparent-bg :where(
+  div, section, article, header, footer, aside,
+  table, thead, tbody, tfoot, tr, th, td, span, p, ul, li
+):not([data-ks-keep-bg="true"]):not(.ks-keep-bg):not(.ks-editor-chrome),
+.ks-a4-mirror-sheet .ks-a4-content.ks-transparent-bg,
+.ks-a4-mirror-sheet .ks-a4-content.ks-transparent-bg :where(
   div, section, article, header, footer, aside,
   table, thead, tbody, tfoot, tr, th, td, span, p, ul, li
 ):not([data-ks-keep-bg="true"]):not(.ks-keep-bg):not(.ks-editor-chrome) {

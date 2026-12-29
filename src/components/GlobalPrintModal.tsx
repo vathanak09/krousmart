@@ -7,7 +7,10 @@ import {
   BookmarkPlus,
   Bold,
   Calendar,
+  Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Database,
   Download,
   FileDown,
@@ -20,6 +23,7 @@ import {
   Plus,
   Printer,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Star,
@@ -43,6 +47,7 @@ import {
   buildDetachedRegionTextboxes,
   buildDynamicTableOverrideCss,
   buildPrintCssVars,
+  clearActiveTemplateForTemplateId,
   clearScopedPrintConfig,
   computeAutoFitPrintPatch,
   createDefaultPrintConfig,
@@ -52,14 +57,17 @@ import {
   extractTemplateSnapshot,
   extractTextboxStyleSnapshot,
   exportPrintTemplatesJson,
+  getActiveTemplateIdForScope,
   getDefaultTemplateMap,
   getPaperDimensionsMm,
   getPrintDocTypeLabel,
   GlobalPrintConfig,
+  hasScopedPrintConfig,
   importPrintTemplatesJson,
   inferFooterSourceRegion,
   isFooterRegionId,
   loadCustomPrintPresets,
+  loadPrintPageViewMode,
   loadPrintTemplates,
   loadSavedPrintConfig,
   PAPER_SIZE_DEFS,
@@ -86,7 +94,10 @@ import {
   saveCustomPrintPresets,
   savePeriodReportDate,
   savePrintConfig,
+  savePrintPageViewMode,
   savePrintTemplates,
+  serializeTemplateSnapshot,
+  setActiveTemplateIdForScope,
   setDefaultTemplateForDoc,
   snapshotToElementStylePatch,
   splitTextboxObjects,
@@ -196,9 +207,13 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   exportFileName = 'krou-smart-report',
   renderContent,
 }) => {
+  const resolvedDocTypeKey = docType || scope || 'report';
+  const resolvedDocLabel = getPrintDocTypeLabel(resolvedDocTypeKey);
+  const activeTplScopeKey = scope || resolvedDocTypeKey;
+
   const [cfg, setCfg] = useState<GlobalPrintConfig>(() =>
     loadSavedPrintConfig(settings, scope, {
-      docType: docType || scope || 'report',
+      docType: resolvedDocTypeKey,
       periodDateKey,
       customTitle: defaultTitle,
       customSubtitle: defaultSubtitle,
@@ -220,6 +235,19 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [defaultTemplateMap, setDefaultTemplateMap] = useState<Record<string, string>>(() =>
     getDefaultTemplateMap()
   );
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
+  const lastUpdatedTemplateBackupRef = useRef<{
+    id: string;
+    name: string;
+    snapshot: Partial<GlobalPrintConfig>;
+    updatedAt: string;
+  } | null>(null);
+  const [pageViewMode, setPageViewMode] = useState<'lines' | 'pages'>(() =>
+    loadPrintPageViewMode()
+  );
+  const [fullPageScope, setFullPageScope] = useState<'all' | number>('all');
+  const mirrorSlotRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const mirrorDebounceRef = useRef<number | null>(null);
   const [newTplName, setNewTplName] = useState('');
   const [showOtherTemplates, setShowOtherTemplates] = useState(false);
   const tplFileInputRef = useRef<HTMLInputElement>(null);
@@ -270,6 +298,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [exportScale, setExportScale] = useState<PrintExportScale>(() => loadSavedExportScale());
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [notice, setNotice] = useState('');
+  const [noticeAction, setNoticeAction] = useState<{ label: string; onClick: () => void } | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
   const [colResizeHandle, setColResizeHandle] = useState<{
     colId: string;
     leftPx: number;
@@ -369,8 +399,30 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         teacherPhone,
       })
     );
-    setTemplates(loadPrintTemplates());
+    const freshTemplates = loadPrintTemplates();
+    setTemplates(freshTemplates);
     setDefaultTemplateMap(getDefaultTemplateMap());
+    const hasScoped = hasScopedPrintConfig(scope);
+    let nextActiveId = getActiveTemplateIdForScope(activeTplScopeKey);
+    if (!hasScoped) {
+      const defTpl = resolveDefaultTemplateForDoc(resolvedDocType);
+      nextActiveId = defTpl ? defTpl.id : null;
+      setActiveTemplateIdForScope(activeTplScopeKey, nextActiveId);
+    } else if (nextActiveId) {
+      const valid = freshTemplates.find(
+        (t) => t.id === nextActiveId && t.docType === resolvedDocType
+      );
+      if (!valid) {
+        nextActiveId = null;
+        setActiveTemplateIdForScope(activeTplScopeKey, null);
+      }
+    }
+    setActiveTemplateId(nextActiveId);
+    lastUpdatedTemplateBackupRef.current = null;
+    setNotice('');
+    setNoticeAction(null);
+    setPageViewMode(loadPrintPageViewMode());
+    setFullPageScope('all');
     setPast([]);
     setFuture([]);
     setSelection(null);
@@ -383,6 +435,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     scope,
     scopeKey,
     docType,
+    activeTplScopeKey,
     periodDateKey?.academicYearId,
     periodDateKey?.periodId,
     defaultTitle,
@@ -1036,9 +1089,39 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     };
   }, [open]);
 
-  const showNotice = useCallback((msg: string) => {
-    setNotice(msg);
-    window.setTimeout(() => setNotice(''), 2200);
+  const showNotice = useCallback(
+    (
+      msg: string,
+      action?: { label: string; onClick: () => void },
+      durationMs?: number
+    ) => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+      setNotice(msg);
+      setNoticeAction(action || null);
+      const ttl = durationMs ?? (action ? 7000 : 3800);
+      noticeTimerRef.current = window.setTimeout(() => {
+        setNotice('');
+        setNoticeAction(null);
+        noticeTimerRef.current = null;
+      }, ttl);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+      if (mirrorDebounceRef.current !== null) {
+        window.clearTimeout(mirrorDebounceRef.current);
+        mirrorDebounceRef.current = null;
+      }
+    };
   }, []);
 
   const updateCfg = useCallback(
@@ -2686,6 +2769,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const handleResetDefault = () => {
     clearScopedPrintConfig(scope);
+    setActiveTemplateId(null);
+    setActiveTemplateIdForScope(activeTplScopeKey, null);
+    lastUpdatedTemplateBackupRef.current = null;
     const freshBase = createDefaultPrintConfig(settings, {
       customTitle: defaultTitle,
       customSubtitle: defaultSubtitle,
@@ -2763,8 +2849,6 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   };
 
   // ==================== PER-REPORT REUSABLE TEMPLATES (NOT GLOBAL!) ====================
-  const resolvedDocTypeKey = docType || scope || 'report';
-  const resolvedDocLabel = getPrintDocTypeLabel(resolvedDocTypeKey);
   const activeDefaultTplId = defaultTemplateMap[resolvedDocTypeKey] || null;
   const docTemplates = useMemo(
     () => templates.filter((t) => t.docType === resolvedDocTypeKey),
@@ -2774,6 +2858,20 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     () => templates.filter((t) => t.docType !== resolvedDocTypeKey),
     [templates, resolvedDocTypeKey]
   );
+
+  // Strictly match ONLY docTemplates so otherTemplates can never become active or overwritten!
+  const activeTemplate = useMemo(
+    () => docTemplates.find((t) => t.id === activeTemplateId) || null,
+    [docTemplates, activeTemplateId]
+  );
+
+  const isTemplateDirty = useMemo(() => {
+    if (!activeTemplate) return false;
+    return (
+      serializeTemplateSnapshot(extractTemplateSnapshot(cfg)) !==
+      serializeTemplateSnapshot(activeTemplate.snapshot)
+    );
+  }, [activeTemplate, cfg]);
 
   const handleSaveTemplate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -2789,9 +2887,72 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     const next = [newTpl, ...templates];
     setTemplates(next);
     savePrintTemplates(next);
+    setActiveTemplateId(newTpl.id);
+    setActiveTemplateIdForScope(activeTplScopeKey, newTpl.id);
     setNewTplName('');
     showNotice(`បានរក្សាទុកគំរូ «${cleanName}» សម្រាប់ ${resolvedDocLabel}`);
   };
+
+  const handleUndoTemplateUpdate = useCallback(() => {
+    const backup = lastUpdatedTemplateBackupRef.current;
+    if (!backup) return;
+    lastUpdatedTemplateBackupRef.current = null;
+    const currentTemplates = loadPrintTemplates();
+    const next = currentTemplates.map((t) =>
+      t.id === backup.id
+        ? { ...t, snapshot: backup.snapshot, updatedAt: backup.updatedAt }
+        : t
+    );
+    setTemplates(next);
+    savePrintTemplates(next);
+    showNotice(`បានស្ដារគំរូ «${backup.name}» ត្រឡប់ដូចដើម`);
+  }, [showNotice]);
+
+  const handleUpdateActiveTemplate = useCallback(
+    (targetId?: string) => {
+      const idToUpdate = targetId || activeTemplateId;
+      if (!idToUpdate) return;
+      const currentTemplates = loadPrintTemplates();
+      const tpl = currentTemplates.find(
+        (t) => t.id === idToUpdate && t.docType === resolvedDocTypeKey
+      );
+      if (!tpl) {
+        showNotice('រកមិនឃើញគំរូសម្រាប់របាយការណ៍នេះទេ');
+        return;
+      }
+      lastUpdatedTemplateBackupRef.current = {
+        id: tpl.id,
+        name: tpl.name,
+        snapshot: tpl.snapshot,
+        updatedAt: tpl.updatedAt,
+      };
+      const nextSnapshot = extractTemplateSnapshot(cfg);
+      const nextUpdatedAt = new Date().toISOString();
+      // Overwrite ONLY snapshot & updatedAt — preserve id, name, docType, and defaultTemplateMap 100%!
+      const next = currentTemplates.map((t) =>
+        t.id === tpl.id
+          ? { ...t, snapshot: nextSnapshot, updatedAt: nextUpdatedAt }
+          : t
+      );
+      setTemplates(next);
+      savePrintTemplates(next);
+      setActiveTemplateId(tpl.id);
+      setActiveTemplateIdForScope(activeTplScopeKey, tpl.id);
+      showNotice(
+        `បាន Update គំរូ «${tpl.name}»`,
+        { label: 'Undo', onClick: handleUndoTemplateUpdate },
+        7000
+      );
+    },
+    [
+      activeTemplateId,
+      resolvedDocTypeKey,
+      cfg,
+      activeTplScopeKey,
+      showNotice,
+      handleUndoTemplateUpdate,
+    ]
+  );
 
   const handleCloneTemplateToThisDoc = (tpl: PrintTemplate) => {
     const cloned: PrintTemplate = {
@@ -2811,7 +2972,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     updateCfg((prev) => ({
       ...prev,
       ...tpl.snapshot,
-      textboxes: Array.isArray(tpl.snapshot.textboxes) ? tpl.snapshot.textboxes : prev.textboxes,
+      textboxes: Array.isArray(tpl.snapshot.textboxes) ? tpl.snapshot.textboxes : [],
+      elements: Array.isArray(tpl.snapshot.elements) ? tpl.snapshot.elements : [],
+      customVars: Array.isArray(tpl.snapshot.customVars) ? tpl.snapshot.customVars : [],
+      tableSheet: tpl.snapshot.tableSheet ? { ...tpl.snapshot.tableSheet } : {},
       colStyles: tpl.snapshot.colStyles ? { ...tpl.snapshot.colStyles } : {},
       rowStyles: tpl.snapshot.rowStyles ? { ...tpl.snapshot.rowStyles } : {},
       cellStyles: tpl.snapshot.cellStyles ? { ...tpl.snapshot.cellStyles } : {},
@@ -2821,6 +2985,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         ? tpl.snapshot.manualPageBreaks
         : [],
     }));
+    if (tpl.docType === resolvedDocTypeKey) {
+      setActiveTemplateId(tpl.id);
+      setActiveTemplateIdForScope(activeTplScopeKey, tpl.id);
+    }
     setTemplatesOpen(false);
     showNotice(`បានអនុវត្តគំរូ «${tpl.name}»`);
   };
@@ -2842,6 +3010,13 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     const next = templates.filter((t) => t.id !== id);
     setTemplates(next);
     savePrintTemplates(next);
+    clearActiveTemplateForTemplateId(id);
+    if (activeTemplateId === id) {
+      setActiveTemplateId(null);
+    }
+    if (lastUpdatedTemplateBackupRef.current?.id === id) {
+      lastUpdatedTemplateBackupRef.current = null;
+    }
     const curMap = getDefaultTemplateMap();
     Object.entries(curMap).forEach(([k, v]) => {
       if (v === id) setDefaultTemplateForDoc(k, null);
@@ -2872,6 +3047,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         const res = importPrintTemplatesJson(String(reader.result || ''));
         setTemplates(res.templates);
         setDefaultTemplateMap(getDefaultTemplateMap());
+        if (
+          activeTemplateId &&
+          !res.templates.some(
+            (t) => t.id === activeTemplateId && t.docType === resolvedDocTypeKey
+          )
+        ) {
+          setActiveTemplateId(null);
+          setActiveTemplateIdForScope(activeTplScopeKey, null);
+        }
         showNotice(`បាន Import ${res.imported} គំរូជោគជ័យ`);
       } catch (err) {
         showNotice(err instanceof Error ? err.message : 'ឯកសារ JSON មិនត្រឹមត្រូវ');
@@ -3028,6 +3212,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     setActiveEditingTbId(null);
     setExportingPng(true);
     try {
+      await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
       const res = await exportPaperToPng(paperRef.current, exportFileName, requested);
       showNotice(
         res.clamped
@@ -3277,6 +3462,153 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     [updateCfg]
   );
 
+  // Clamp focused page when document shrinks (e.g., 3 pages -> 1 page after Auto-Fit)
+  useEffect(() => {
+    if (typeof fullPageScope === 'number' && fullPageScope > pageMetrics.count) {
+      setFullPageScope(pageMetrics.count <= 1 ? 'all' : pageMetrics.count);
+    }
+  }, [fullPageScope, pageMetrics.count]);
+
+  const handleChangePageViewMode = useCallback((mode: 'lines' | 'pages') => {
+    setPageViewMode(mode);
+    savePrintPageViewMode(mode);
+    if (mode === 'pages') {
+      setFullPageScope((prev) =>
+        typeof prev === 'number' && prev <= pageMetrics.count ? prev : 'all'
+      );
+    }
+  }, [pageMetrics.count]);
+
+  // Apply dynamic table overrides onto mirror clone sheets (without ever using .ks-a4-paper class on mirrors!)
+  const isShowingAllMirrors =
+    open &&
+    pageViewMode === 'pages' &&
+    fullPageScope === 'all' &&
+    pageMetrics.count > 1 &&
+    !exportingPng &&
+    !exportingPdf;
+
+  useEffect(() => {
+    if (!isShowingAllMirrors) return;
+    const styleId = 'ks-mirror-table-overrides';
+    let el = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!el) {
+      el = document.createElement('style');
+      el.id = styleId;
+      document.head.appendChild(el);
+    }
+    el.textContent = dynamicOverrideCss.replace(/\.ks-a4-paper\b/g, '.ks-a4-mirror-sheet');
+    return () => {
+      el?.remove();
+    };
+  }, [isShowingAllMirrors, dynamicOverrideCss]);
+
+  const mirrorPreviewScale =
+    viewZoom === 'fit' ? Math.max(0.32, Math.min(1.15, fitScale)) : viewZoom / 100;
+
+  // Debounced read-only visual mirror cloning for Pages 2, 3, ... in Full Page 'all' view
+  useEffect(() => {
+    if (!isShowingAllMirrors) return;
+    if (activeEditingTbId || dragBreakPreview) return;
+
+    let hasEmptySlot = false;
+    for (let p = 2; p <= pageMetrics.count; p++) {
+      const slot = mirrorSlotRefs.current.get(p);
+      if (slot && slot.childElementCount === 0) {
+        hasEmptySlot = true;
+        break;
+      }
+    }
+
+    if (mirrorDebounceRef.current !== null) {
+      window.clearTimeout(mirrorDebounceRef.current);
+    }
+
+    mirrorDebounceRef.current = window.setTimeout(
+      () => {
+        mirrorDebounceRef.current = null;
+        if (colDragRef.current || cellDragRef.current?.active) return;
+        const src = paperRef.current;
+        if (!src) return;
+
+        const baseClone = src.cloneNode(true) as HTMLElement;
+        baseClone.classList.remove(
+          'ks-a4-paper',
+          'ks-a4-interactive',
+          'ks-exporting-png',
+          'shadow-xl',
+          'ring-1',
+          'ring-slate-300/80'
+        );
+        baseClone.classList.add('ks-a4-mirror-sheet');
+        baseClone.style.transform =
+          mirrorPreviewScale !== 1 ? `scale(${mirrorPreviewScale})` : '';
+        baseClone.style.transformOrigin = 'top left';
+        baseClone.style.pointerEvents = 'none';
+        baseClone.style.userSelect = 'none';
+        baseClone.removeAttribute('id');
+        baseClone
+          .querySelectorAll('.ks-editor-chrome, .no-print, .ks-page-slice-mirror, .ks-page-slice-mask')
+          .forEach((node) => node.remove());
+        baseClone
+          .querySelectorAll(
+            '.ks-sel-active, .ks-col-selected, .ks-row-selected, .ks-cell-single-selected, .ks-table-selected, .ks-cell-range, .ks-cell-range-edge-top, .ks-cell-range-edge-bottom, .ks-cell-range-edge-left, .ks-cell-range-edge-right, .ks-table-dragging'
+          )
+          .forEach((node) => {
+            node.classList.remove(
+              'ks-sel-active',
+              'ks-col-selected',
+              'ks-row-selected',
+              'ks-cell-single-selected',
+              'ks-table-selected',
+              'ks-cell-range',
+              'ks-cell-range-edge-top',
+              'ks-cell-range-edge-bottom',
+              'ks-cell-range-edge-left',
+              'ks-cell-range-edge-right',
+              'ks-table-dragging'
+            );
+          });
+        baseClone.querySelectorAll('[id]').forEach((node) => node.removeAttribute('id'));
+        baseClone
+          .querySelectorAll('[contenteditable]')
+          .forEach((node) => node.removeAttribute('contenteditable'));
+        baseClone
+          .querySelectorAll('[tabindex]')
+          .forEach((node) => node.removeAttribute('tabindex'));
+        baseClone
+          .querySelectorAll('[draggable]')
+          .forEach((node) => node.removeAttribute('draggable'));
+
+        for (let p = 2; p <= pageMetrics.count; p++) {
+          const slot = mirrorSlotRefs.current.get(p);
+          if (!slot) continue;
+          const pageClone = baseClone.cloneNode(true) as HTMLElement;
+          slot.replaceChildren(pageClone);
+        }
+      },
+      hasEmptySlot ? 60 : 200
+    );
+
+    return () => {
+      if (mirrorDebounceRef.current !== null) {
+        window.clearTimeout(mirrorDebounceRef.current);
+        mirrorDebounceRef.current = null;
+      }
+    };
+  }, [
+    isShowingAllMirrors,
+    activeEditingTbId,
+    dragBreakPreview,
+    pageMetrics.count,
+    pageMetrics.breaks,
+    pageMetrics.totalHeightPx,
+    cfg,
+    resolvedCfg,
+    mirrorPreviewScale,
+    effectiveContentZoom,
+  ]);
+
   if (!open) return null;
 
   const cssVars = buildPrintCssVars(cfg);
@@ -3287,6 +3619,33 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     viewZoom === 'fit' ? Math.max(0.32, Math.min(1.15, fitScale)) : viewZoom / 100;
   const paperPxW = paperWidthMm * 3.7795275591;
   const paperPxH = paperMinHeightMm * 3.7795275591;
+  const marginTopPx = cfg.marginTopMm * 3.7795275591;
+  const isPageViewActive = pageViewMode === 'pages' && !exportingPng && !exportingPdf;
+  const activeLivePage =
+    fullPageScope === 'all'
+      ? 1
+      : Math.max(1, Math.min(pageMetrics.count, fullPageScope));
+
+  const getSliceBounds = (p: number) => {
+    const safeP = Math.max(1, Math.min(pageMetrics.count, p));
+    const yStart = safeP === 1 ? 0 : (pageMetrics.breaks[safeP - 2]?.yPx ?? 0);
+    const yEnd =
+      safeP < pageMetrics.count
+        ? (pageMetrics.breaks[safeP - 1]?.yPx ?? pageMetrics.totalHeightPx)
+        : pageMetrics.totalHeightPx;
+    const shiftY = safeP === 1 ? 0 : marginTopPx - yStart;
+    const topMaskPx = safeP === 1 ? 0 : marginTopPx;
+    const visibleEndOnSheet = safeP === 1 ? yEnd : marginTopPx + (yEnd - yStart);
+    const hasBottomMask = safeP < pageMetrics.count;
+    const bottomMaskTopPx = Math.max(topMaskPx, Math.min(paperPxH, visibleEndOnSheet));
+    return { safeP, yStart, yEnd, shiftY, topMaskPx, hasBottomMask, bottomMaskTopPx };
+  };
+
+  const liveSlice = getSliceBounds(activeLivePage);
+  const mirrorPages =
+    isPageViewActive && fullPageScope === 'all' && pageMetrics.count > 1
+      ? Array.from({ length: pageMetrics.count - 1 }, (_, i) => i + 2)
+      : [];
 
   const TABS: Array<{ id: PrintTab; label: string; icon: React.ReactNode }> = [
     { id: 'data', label: 'ទិន្នន័យ', icon: <Database className="h-3.5 w-3.5" /> },
@@ -4116,11 +4475,6 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 </span>
               )}
               {headerExtra && <div className="hidden md:flex items-center gap-1 min-w-0">{headerExtra}</div>}
-              {notice && (
-                <span className="hidden xl:inline-block rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-800 truncate max-w-[180px]">
-                  {notice}
-                </span>
-              )}
             </div>
           </div>
 
@@ -4143,7 +4497,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
             {canEdit && (
               <>
-                {/* Templates Save & Default Button */}
+                {/* Templates Save & Default Button (dirty dot indicates unsaved changes vs active template) */}
                 <button
                   type="button"
                   onClick={() => {
@@ -4151,8 +4505,12 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     setDefaultTemplateMap(getDefaultTemplateMap());
                     setTemplatesOpen((v) => !v);
                   }}
-                  title="គំរូ (Save & Set Default Template)"
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 h-7 text-[10.5px] font-extrabold transition ${
+                  title={
+                    activeTemplate && isTemplateDirty
+                      ? `គំរូ «${activeTemplate.name}» មានការកែមិនទាន់ Update`
+                      : 'គំរូ (Save & Set Default Template)'
+                  }
+                  className={`relative inline-flex items-center gap-1 rounded-lg border px-2 h-7 text-[10.5px] font-extrabold transition ${
                     activeDefaultTplId
                       ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
                       : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -4160,7 +4518,26 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 >
                   <Star className={`h-3 w-3 ${activeDefaultTplId ? 'fill-amber-400 text-amber-600' : ''}`} />
                   <span className="hidden sm:inline">គំរូ</span>
+                  {activeTemplate && isTemplateDirty && (
+                    <span
+                      aria-label="មានការកែមិនទាន់ Update"
+                      className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-white"
+                    />
+                  )}
                 </button>
+
+                {/* 1-Click Update Template Button (desktop/tablet only so 360px mobile top bar never overflows!) */}
+                {activeTemplate && isTemplateDirty && (
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateActiveTemplate(activeTemplate.id)}
+                    title={`Update គំរូ «${activeTemplate.name}»`}
+                    className="hidden sm:inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2 h-7 text-[10.5px] font-extrabold text-white shadow-xs hover:bg-amber-600 transition shrink-0"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>Update</span>
+                  </button>
+                )}
 
                 {/* Undo / Redo */}
                 <button
@@ -4382,6 +4759,19 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    handleChangePageViewMode(
+                      pageViewMode === 'lines' ? 'pages' : 'lines'
+                    );
+                    setTopMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-50"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  {pageViewMode === 'lines' ? 'ប្ដូរទៅ Full Page View' : 'ប្ដូរទៅ ខ្សែផ្តាច់ទំព័រ'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     handleApplyAutoFit();
                     setTopMenuOpen(false);
                   }}
@@ -4506,6 +4896,49 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   </div>
                 </form>
 
+                {/* Active Template Bar (1-click Update current template when dirty) */}
+                {activeTemplate && (
+                  <div className="shrink-0 px-3 py-2 border-b border-slate-100 bg-indigo-50/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 min-w-0">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        <span className="text-[11px] font-extrabold text-indigo-950 truncate max-w-full">
+                          {activeTemplate.name}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-indigo-100 border border-indigo-200 px-1.5 py-0.5 text-[9px] font-extrabold text-indigo-800">
+                          កំពុងប្រើ
+                        </span>
+                        {isTemplateDirty && (
+                          <span className="shrink-0 rounded-full bg-amber-100 border border-amber-300 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-900">
+                            មានការកែ
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!isTemplateDirty}
+                      onClick={() => handleUpdateActiveTemplate(activeTemplate.id)}
+                      className={`shrink-0 inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-[10.5px] font-extrabold transition ${
+                        isTemplateDirty
+                          ? 'bg-amber-500 text-white hover:bg-amber-600 shadow-xs'
+                          : 'bg-white border border-slate-200 text-slate-400 cursor-not-allowed'
+                      }`}
+                    >
+                      {isTemplateDirty ? (
+                        <>
+                          <RefreshCw className="h-3 w-3" />
+                          <span>Update គំរូនេះ</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="h-3 w-3" />
+                          <span>ដូចគំរូ</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+
                 {/* Saved Templates List (ONLY templates for this exact report!) */}
                 <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
                   {docTemplates.length === 0 ? (
@@ -4516,12 +4949,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     <div className="space-y-1.5">
                       {docTemplates.map((tpl) => {
                         const isDef = defaultTemplateMap[resolvedDocTypeKey] === tpl.id;
+                        const isActive = activeTemplateId === tpl.id;
                         return (
                           <div
                             key={tpl.id}
-                            className={`flex items-center justify-between gap-2 rounded-xl border p-2 transition ${
+                            className={`flex items-center justify-between gap-2 rounded-xl border p-2 transition min-w-0 ${
                               isDef
                                 ? 'border-amber-300 bg-amber-50/70'
+                                : isActive
+                                ? 'border-indigo-300 bg-indigo-50/50'
                                 : 'border-slate-200 bg-white hover:bg-slate-50'
                             }`}
                           >
@@ -4530,10 +4966,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                               onClick={() => handleApplyTemplate(tpl)}
                               className="flex-1 min-w-0 text-left"
                             >
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-xs font-extrabold text-slate-900 truncate">
+                              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                                <span className="text-xs font-extrabold text-slate-900 truncate max-w-full">
                                   {tpl.name}
                                 </span>
+                                {isActive && (
+                                  <span className="shrink-0 rounded-full bg-indigo-100 border border-indigo-200 px-1.5 py-0.5 text-[9px] font-extrabold text-indigo-800">
+                                    កំពុងប្រើ
+                                  </span>
+                                )}
                                 {isDef && (
                                   <span className="shrink-0 rounded-full bg-amber-200 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-950">
                                     Default
@@ -4545,6 +4986,29 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                               </p>
                             </button>
                             <div className="flex items-center gap-1 shrink-0">
+                              {isActive && (
+                                <button
+                                  type="button"
+                                  disabled={!isTemplateDirty}
+                                  onClick={() => handleUpdateActiveTemplate(tpl.id)}
+                                  title={
+                                    isTemplateDirty
+                                      ? 'Update គំរូនេះដោយការកែថ្មី'
+                                      : 'ដូចគំរូ'
+                                  }
+                                  className={`h-7 px-1.5 rounded-lg border inline-flex items-center justify-center gap-0.5 text-[9.5px] font-extrabold transition ${
+                                    isTemplateDirty
+                                      ? 'border-amber-400 bg-amber-500 text-white hover:bg-amber-600'
+                                      : 'border-slate-200 bg-white text-slate-300 cursor-not-allowed'
+                                  }`}
+                                >
+                                  {isTemplateDirty ? (
+                                    <RefreshCw className="h-3 w-3" />
+                                  ) : (
+                                    <Check className="h-3 w-3" />
+                                  )}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => handleToggleDefaultTemplate(tpl)}
@@ -4830,6 +5294,157 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               </div>
             )}
 
+            {/* Slim Page View & Jump Bar */}
+            <div className="shrink-0 flex items-center gap-1.5 px-2 py-1 bg-slate-100/95 border-b border-slate-200 overflow-x-auto no-scrollbar no-print ks-editor-chrome">
+              <div className="inline-flex shrink-0 rounded-lg bg-slate-200/80 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleChangePageViewMode('lines')}
+                  className={`rounded-md px-2 py-0.5 text-[10.5px] font-extrabold whitespace-nowrap transition ${
+                    pageViewMode === 'lines'
+                      ? 'bg-white text-indigo-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  ខ្សែផ្តាច់
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleChangePageViewMode('pages')}
+                  className={`rounded-md px-2 py-0.5 text-[10.5px] font-extrabold whitespace-nowrap transition ${
+                    pageViewMode === 'pages'
+                      ? 'bg-white text-indigo-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  ទំព័រពេញ
+                </button>
+              </div>
+
+              <span className="h-4 w-px bg-slate-300 shrink-0" aria-hidden="true" />
+
+              {pageViewMode === 'lines' ? (
+                pageMetrics.count > 1 ? (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">
+                      លោត៖
+                    </span>
+                    {Array.from({ length: pageMetrics.count }, (_, idx) => {
+                      const p = idx + 1;
+                      return (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => {
+                            const targetY =
+                              p === 1 ? 0 : (pageMetrics.breaks[p - 2]?.yPx ?? 0);
+                            canvasScrollRef.current?.scrollTo({
+                              top: Math.max(0, targetY * effectivePreviewScale - 12),
+                              behavior: 'smooth',
+                            });
+                          }}
+                          className="h-6 min-w-[24px] rounded-md border border-slate-300 bg-white px-1.5 text-[10.5px] font-extrabold text-slate-700 hover:border-indigo-400 hover:text-indigo-700 tabular-nums shrink-0"
+                        >
+                          {p}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <span className="text-[10.5px] font-bold text-slate-500 whitespace-nowrap tabular-nums">
+                    ទំព័រ 1 / 1
+                  </span>
+                )
+              ) : (
+                <div className="flex items-center gap-1 shrink-0">
+                  {pageMetrics.count > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFullPageScope('all');
+                          canvasScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className={`h-6 rounded-md border px-2 text-[10px] font-extrabold whitespace-nowrap transition shrink-0 ${
+                          fullPageScope === 'all'
+                            ? 'border-indigo-600 bg-indigo-600 text-white'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        ទាំងអស់
+                      </button>
+                      {Array.from({ length: pageMetrics.count }, (_, idx) => {
+                        const p = idx + 1;
+                        const active = fullPageScope === p;
+                        return (
+                          <button
+                            key={p}
+                            type="button"
+                            onClick={() => {
+                              setFullPageScope(p);
+                              canvasScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className={`h-6 min-w-[24px] rounded-md border px-1.5 text-[10.5px] font-extrabold tabular-nums transition shrink-0 ${
+                              active
+                                ? 'border-indigo-600 bg-indigo-600 text-white'
+                                : 'border-slate-300 bg-white text-slate-700 hover:border-indigo-400'
+                            }`}
+                          >
+                            {p}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        disabled={fullPageScope === 'all' || activeLivePage <= 1}
+                        onClick={() => {
+                          const prevP = Math.max(1, activeLivePage - 1);
+                          setFullPageScope(prevP);
+                          canvasScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        aria-label="ទំព័រមុន"
+                        className="h-6 w-6 rounded-md border border-slate-300 bg-white inline-flex items-center justify-center text-slate-700 hover:bg-slate-50 disabled:opacity-35 shrink-0"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={fullPageScope !== 'all' && activeLivePage >= pageMetrics.count}
+                        onClick={() => {
+                          const nextP =
+                            fullPageScope === 'all'
+                              ? Math.min(pageMetrics.count, 2)
+                              : Math.min(pageMetrics.count, activeLivePage + 1);
+                          setFullPageScope(nextP);
+                          canvasScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        aria-label="ទំព័របន្ទាប់"
+                        className="h-6 w-6 rounded-md border border-slate-300 bg-white inline-flex items-center justify-center text-slate-700 hover:bg-slate-50 disabled:opacity-35 shrink-0"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
+                  <span
+                    title="ការមើលទំព័រពេញមិនស្ទួនក្បាលតារាង <thead> លើទំព័រ 2/3 ទេ តែ Chrome Print & PDF ស្ទួនធម្មតា"
+                    className="ml-0.5 text-[10.5px] font-bold text-slate-600 whitespace-nowrap tabular-nums"
+                  >
+                    {fullPageScope === 'all' && pageMetrics.count > 1
+                      ? `ទំព័រ 1–${pageMetrics.count} / ${pageMetrics.count}`
+                      : `ទំព័រ ${activeLivePage} / ${pageMetrics.count}`}
+                  </span>
+                  {pageMetrics.count > 1 && (
+                    <span
+                      title="ការមើលទំព័រពេញមិនស្ទួនក្បាលតារាង <thead> លើទំព័រ 2/3 ទេ តែ Chrome Print & PDF ស្ទួនធម្មតា"
+                      className="hidden md:inline-block ml-1 rounded bg-slate-200/80 px-1.5 py-0.5 text-[9.5px] font-bold text-slate-600 whitespace-nowrap"
+                    >
+                      Preview មិនស្ទួន &lt;thead&gt; (Print/PDF ស្ទួនធម្មតា)
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Scrollable Paper Viewport */}
             <div
               ref={canvasScrollRef}
@@ -4839,38 +5454,96 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             >
               {/* Scaled wrapper keeps exact scrollbars on screen across ALL pages; reset to block/auto during Chrome Print */}
               <div
-                className="ks-print-paper-wrap"
+                className={`ks-print-paper-wrap ks-page-stack flex flex-col items-center shrink-0 ${
+                  isPageViewActive && fullPageScope === 'all' && pageMetrics.count > 1
+                    ? 'gap-4 sm:gap-5'
+                    : 'gap-0'
+                }`}
                 style={{
                   width: `${paperPxW * effectivePreviewScale}px`,
-                  minHeight: `${Math.max(paperPxH, pageMetrics.totalHeightPx) * effectivePreviewScale}px`,
+                  minHeight: isPageViewActive
+                    ? undefined
+                    : `${Math.max(paperPxH, pageMetrics.totalHeightPx) * effectivePreviewScale}px`,
                   position: 'relative',
                   flexShrink: 0,
                 }}
               >
+                {/* Live Page Header Badge (only in Full Page 'all' view with multiple pages) */}
+                {isPageViewActive && fullPageScope === 'all' && pageMetrics.count > 1 && (
+                  <div className="ks-editor-chrome no-print flex items-center justify-between gap-2 w-full">
+                    <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-900/85 px-2 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                      <span>ទំព័រ 1 / {pageMetrics.count}</span>
+                      <span className="rounded bg-emerald-500/30 px-1 text-[9px] text-emerald-200">
+                        កែផ្ទាល់
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFullPageScope(1);
+                        canvasScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-extrabold text-indigo-700 hover:bg-indigo-50"
+                    >
+                      ផ្ដោតទំព័រនេះ
+                    </button>
+                  </div>
+                )}
+
+                {/* External slice viewport wraps paperRef — NEVER clip or translate paperRef itself! */}
                 <div
-                  ref={paperRef}
-                  onPointerDown={canEdit ? handlePaperPointerDown : undefined}
-                  onPointerMove={canEdit ? handlePaperPointerMove : undefined}
-                  onClick={canEdit ? handlePaperClick : undefined}
-                  onContextMenu={canEdit ? handlePaperContextMenu : undefined}
-                  className={`ks-a4-paper bg-white shadow-xl ring-1 ring-slate-300/80 ${
-                    exportingPng ? 'ks-exporting-png' : ''
-                  } ${
-                    canEdit && !exportingPng ? 'ks-a4-interactive' : ''
-                  } ${cfg.colorMode === 'bw' ? 'ks-bw-print' : ''}`}
-                  style={{
-                    width: `${paperWidthMm}mm`,
-                    minHeight: `${paperMinHeightMm - 0.5}mm`,
-                    padding: `${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm`,
-                    boxSizing: 'border-box',
-                    transform:
-                      effectivePreviewScale !== 1
-                        ? `scale(${effectivePreviewScale})`
-                        : undefined,
-                    transformOrigin: 'top left',
-                    ...cssVars,
-                  }}
+                  className={`ks-page-slice-viewport relative ${
+                    isPageViewActive
+                      ? 'bg-white shadow-xl ring-1 ring-slate-300/80 overflow-hidden'
+                      : 'overflow-visible'
+                  }`}
+                  style={
+                    isPageViewActive
+                      ? {
+                          width: `${paperPxW * effectivePreviewScale}px`,
+                          height: `${paperPxH * effectivePreviewScale}px`,
+                          flexShrink: 0,
+                        }
+                      : {
+                          width: `${paperPxW * effectivePreviewScale}px`,
+                          minHeight: `${Math.max(paperPxH, pageMetrics.totalHeightPx) * effectivePreviewScale}px`,
+                          position: 'relative',
+                          flexShrink: 0,
+                        }
+                  }
                 >
+                  <div
+                    className="ks-page-slice-stage relative"
+                    style={
+                      isPageViewActive && liveSlice.shiftY !== 0
+                        ? { transform: `translateY(${liveSlice.shiftY * effectivePreviewScale}px)` }
+                        : undefined
+                    }
+                  >
+                    <div
+                      ref={paperRef}
+                      onPointerDown={canEdit ? handlePaperPointerDown : undefined}
+                      onPointerMove={canEdit ? handlePaperPointerMove : undefined}
+                      onClick={canEdit ? handlePaperClick : undefined}
+                      onContextMenu={canEdit ? handlePaperContextMenu : undefined}
+                      className={`ks-a4-paper bg-white ${
+                        isPageViewActive ? '' : 'shadow-xl ring-1 ring-slate-300/80'
+                      } ${exportingPng ? 'ks-exporting-png' : ''} ${
+                        canEdit && !exportingPng ? 'ks-a4-interactive' : ''
+                      } ${cfg.colorMode === 'bw' ? 'ks-bw-print' : ''}`}
+                      style={{
+                        width: `${paperWidthMm}mm`,
+                        minHeight: `${paperMinHeightMm - 0.5}mm`,
+                        padding: `${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm`,
+                        boxSizing: 'border-box',
+                        transform:
+                          effectivePreviewScale !== 1
+                            ? `scale(${effectivePreviewScale})`
+                            : undefined,
+                        transformOrigin: 'top left',
+                        ...cssVars,
+                      }}
+                    >
                   {/* Behind-Text TextBox Layer (watermarks & background shapes behind document!) */}
                   <div className="ks-print-overlay-layer pointer-events-none absolute inset-0 overflow-visible" style={{ zIndex: 0 }}>
                     <PrintCanvasOverlay
@@ -5035,7 +5708,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   )}
 
                   {/* DRAGGABLE Page-Break Guides (drag UP/DOWN to snap between rows & apply REAL CSS break-before: page!) */}
-                  {canEdit && !exportingPng && (pageMetrics.count > 1 || dragBreakPreview) && (
+                  {canEdit &&
+                    !exportingPng &&
+                    pageViewMode === 'lines' &&
+                    (pageMetrics.count > 1 || dragBreakPreview) && (
                     <div className="ks-editor-chrome no-print pointer-events-none absolute inset-0 z-[44]">
                       <span
                         style={{ top: '4px', right: '6px' }}
@@ -5306,7 +5982,90 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       <span className="block w-[3px] h-full rounded-full bg-blue-600 shadow-xs" />
                     </button>
                   )}
+                    </div>
+                  </div>
+
+                  {/* White top/bottom margin masks for clean A4 slice edges in Full Page View */}
+                  {isPageViewActive && liveSlice.topMaskPx > 0 && (
+                    <div
+                      aria-hidden="true"
+                      className="ks-page-slice-mask pointer-events-none no-print ks-editor-chrome bg-white absolute inset-x-0 top-0 z-[45]"
+                      style={{ height: `${liveSlice.topMaskPx * effectivePreviewScale}px` }}
+                    />
+                  )}
+                  {isPageViewActive && liveSlice.hasBottomMask && (
+                    <div
+                      aria-hidden="true"
+                      className="ks-page-slice-mask pointer-events-none no-print ks-editor-chrome bg-white absolute inset-x-0 bottom-0 z-[45]"
+                      style={{ top: `${liveSlice.bottomMaskTopPx * effectivePreviewScale}px` }}
+                    />
+                  )}
                 </div>
+
+                {/* Read-only visual mirror sheets for Pages 2, 3, ... in Full Page 'all' view */}
+                {mirrorPages.map((p) => {
+                  const sl = getSliceBounds(p);
+                  return (
+                    <div
+                      key={`mirror_${p}`}
+                      aria-hidden="true"
+                      className="ks-page-slice-mirror no-print ks-editor-chrome flex flex-col items-stretch w-full shrink-0"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1.5 w-full">
+                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-800/80 px-2 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                          ទំព័រ {p} / {pageMetrics.count}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFullPageScope(p);
+                            canvasScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className="rounded-md border border-indigo-300 bg-white px-2.5 py-0.5 text-[10px] font-extrabold text-indigo-700 hover:bg-indigo-50 shadow-xs"
+                        >
+                          កែទំព័រនេះ
+                        </button>
+                      </div>
+                      <div
+                        title="ចុច «កែទំព័រនេះ» ដើម្បីកែផ្ទាល់លើទំព័រនេះ"
+                        onClick={() => {
+                          setFullPageScope(p);
+                          canvasScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="relative bg-white shadow-xl ring-1 ring-slate-300/80 overflow-hidden cursor-pointer shrink-0"
+                        style={{
+                          width: `${paperPxW * effectivePreviewScale}px`,
+                          height: `${paperPxH * effectivePreviewScale}px`,
+                        }}
+                      >
+                        <div
+                          ref={(el) => {
+                            if (el) mirrorSlotRefs.current.set(p, el);
+                            else mirrorSlotRefs.current.delete(p);
+                          }}
+                          className="pointer-events-none select-none relative"
+                          style={{
+                            transform: `translateY(${sl.shiftY * effectivePreviewScale}px)`,
+                          }}
+                        />
+                        {sl.topMaskPx > 0 && (
+                          <div
+                            aria-hidden="true"
+                            className="ks-page-slice-mask pointer-events-none no-print ks-editor-chrome bg-white absolute inset-x-0 top-0 z-[45]"
+                            style={{ height: `${sl.topMaskPx * effectivePreviewScale}px` }}
+                          />
+                        )}
+                        {sl.hasBottomMask && (
+                          <div
+                            aria-hidden="true"
+                            className="ks-page-slice-mask pointer-events-none no-print ks-editor-chrome bg-white absolute inset-x-0 bottom-0 z-[45]"
+                            style={{ top: `${sl.bottomMaskTopPx * effectivePreviewScale}px` }}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -5383,6 +6142,55 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* Mobile-Safe Toast Notification (z-[70], visible across all viewports with optional Undo action) */}
+      {notice &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="status"
+            aria-live="polite"
+            className="ks-toast no-print ks-editor-chrome pointer-events-auto flex items-center justify-between gap-2 rounded-xl bg-slate-900/95 text-white px-3 py-2 text-xs font-bold shadow-2xl border border-slate-700/80"
+          >
+            <span className="min-w-0 flex-1 break-words leading-snug">{notice}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {noticeAction && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fn = noticeAction.onClick;
+                    if (noticeTimerRef.current !== null) {
+                      window.clearTimeout(noticeTimerRef.current);
+                      noticeTimerRef.current = null;
+                    }
+                    setNotice('');
+                    setNoticeAction(null);
+                    fn();
+                  }}
+                  className="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-amber-600 transition"
+                >
+                  {noticeAction.label}
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="បិទ"
+                onClick={() => {
+                  if (noticeTimerRef.current !== null) {
+                    window.clearTimeout(noticeTimerRef.current);
+                    noticeTimerRef.current = null;
+                  }
+                  setNotice('');
+                  setNoticeAction(null);
+                }}
+                className="rounded-md p-0.5 text-slate-400 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Right-click Google Sheets table context menu (desktop clamped popup / mobile z-[65] bottom sheet) */}
       <PrintTableContextMenu

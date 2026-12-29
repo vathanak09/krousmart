@@ -739,6 +739,7 @@ const PRINT_CONFIG_KEY = 'krou_smart_print_config_v1';
 const PRINT_IDENTITY_KEY = 'krou_smart_print_identity_v2';
 const PRINT_PRESETS_KEY = 'krou_smart_print_presets_v1';
 const PRINT_TEMPLATES_KEY = 'krou_smart_print_templates_v1';
+const PRINT_TEMPLATES_SYNC_META_KEY = 'krou_smart_print_templates_sync_v1';
 const PRINT_DEFAULT_TEMPLATES_KEY = 'krou_smart_print_default_templates_v1';
 const PRINT_ACTIVE_TEMPLATES_KEY = 'krou_smart_print_active_templates_v1';
 const PRINT_PAGE_VIEW_MODE_KEY = 'ks_print_page_view_mode';
@@ -1370,6 +1371,64 @@ export function extractTemplateSnapshot(cfg: GlobalPrintConfig): Partial<GlobalP
   };
 }
 
+export type PrintTemplatePendingOp =
+  | { type: 'upsert'; id: string; at: string }
+  | { type: 'update'; id: string; at: string }
+  | { type: 'set_default'; docType: string; templateId: string | null; at: string }
+  | { type: 'delete'; id: string; at: string };
+
+export interface PrintTemplateSyncMeta {
+  lastSyncAt: string | null;
+  syncedIds: string[];
+  pendingOps: PrintTemplatePendingOp[];
+}
+
+export function loadPrintTemplatesSyncMeta(): PrintTemplateSyncMeta {
+  try {
+    const raw = localStorage.getItem(PRINT_TEMPLATES_SYNC_META_KEY);
+    if (!raw) return { lastSyncAt: null, syncedIds: [], pendingOps: [] };
+    const parsed = JSON.parse(raw) as Partial<PrintTemplateSyncMeta>;
+    return {
+      lastSyncAt: typeof parsed?.lastSyncAt === 'string' && parsed.lastSyncAt ? parsed.lastSyncAt : null,
+      syncedIds: Array.isArray(parsed?.syncedIds)
+        ? parsed.syncedIds.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+        : [],
+      pendingOps: Array.isArray(parsed?.pendingOps) ? parsed.pendingOps : [],
+    };
+  } catch {
+    return { lastSyncAt: null, syncedIds: [], pendingOps: [] };
+  }
+}
+
+export function savePrintTemplatesSyncMeta(meta: PrintTemplateSyncMeta): void {
+  try {
+    const clean: PrintTemplateSyncMeta = {
+      lastSyncAt: meta.lastSyncAt || null,
+      syncedIds: Array.from(new Set(meta.syncedIds.filter(Boolean))),
+      pendingOps: Array.isArray(meta.pendingOps) ? meta.pendingOps : [],
+    };
+    localStorage.setItem(PRINT_TEMPLATES_SYNC_META_KEY, JSON.stringify(clean));
+  } catch {
+    // ignore quota/private mode errors
+  }
+}
+
+/** Pure helper that strips ephemeral HMAC-signed `proxyUrl` values from snapshot elements without mutating input. */
+export function stripProxyUrlsFromSnapshot(
+  snapshot: Partial<GlobalPrintConfig>
+): Partial<GlobalPrintConfig> {
+  if (!snapshot || typeof snapshot !== 'object') return {};
+  if (!Array.isArray(snapshot.elements)) return { ...snapshot };
+  return {
+    ...snapshot,
+    elements: snapshot.elements.map((el) => {
+      if (!el || typeof el !== 'object') return el;
+      const { proxyUrl: _omit, ...rest } = el;
+      return rest as PrintElementObject;
+    }),
+  };
+}
+
 export function loadPrintTemplates(): PrintTemplate[] {
   try {
     const raw = localStorage.getItem(PRINT_TEMPLATES_KEY);
@@ -1397,6 +1456,20 @@ export function getDefaultTemplateMap(): Record<string, string> {
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
   } catch {
     return {};
+  }
+}
+
+export function saveDefaultTemplateMap(map: Record<string, string>): void {
+  try {
+    const clean: Record<string, string> = {};
+    Object.entries(map || {}).forEach(([k, v]) => {
+      if (k && k !== 'global' && typeof v === 'string' && v.trim()) {
+        clean[k] = v;
+      }
+    });
+    localStorage.setItem(PRINT_DEFAULT_TEMPLATES_KEY, JSON.stringify(clean));
+  } catch {
+    // ignore
   }
 }
 

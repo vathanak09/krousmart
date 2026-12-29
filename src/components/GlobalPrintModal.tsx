@@ -11,6 +11,8 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Cloud,
+  CloudOff,
   Database,
   Download,
   FileDown,
@@ -69,6 +71,7 @@ import {
   loadCustomPrintPresets,
   loadPrintPageViewMode,
   loadPrintTemplates,
+  loadPrintTemplatesSyncMeta,
   loadSavedPrintConfig,
   PAPER_SIZE_DEFS,
   PaperSizeKey,
@@ -88,14 +91,17 @@ import {
   PrintTableBorderRules,
   PrintTableSheetConfig,
   PrintTemplate,
+  PrintTemplateSyncMeta,
   PrintTextboxObject,
   resolveDefaultTemplateForDoc,
   resolveLiveTokens,
   saveCustomPrintPresets,
+  saveDefaultTemplateMap,
   savePeriodReportDate,
   savePrintConfig,
   savePrintPageViewMode,
   savePrintTemplates,
+  savePrintTemplatesSyncMeta,
   serializeTemplateSnapshot,
   setActiveTemplateIdForScope,
   setDefaultTemplateForDoc,
@@ -140,6 +146,16 @@ import {
   saveExportScale,
   waitForImagesReady,
 } from '../utils/printStudioExport';
+import {
+  bulkUploadCloudPrintTemplates,
+  CloudPrintTemplate,
+  deleteCloudPrintTemplate,
+  fetchCloudPrintTemplates,
+  mergeCloudTemplatesState,
+  setCloudDefaultTemplate,
+  updateCloudPrintTemplate,
+  upsertCloudPrintTemplate,
+} from '../utils/printTemplatesApi';
 
 interface GlobalPrintModalProps {
   open: boolean;
@@ -235,7 +251,18 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [defaultTemplateMap, setDefaultTemplateMap] = useState<Record<string, string>>(() =>
     getDefaultTemplateMap()
   );
+  const [templateSyncMeta, setTemplateSyncMeta] = useState<PrintTemplateSyncMeta>(() =>
+    loadPrintTemplatesSyncMeta()
+  );
+  const [cloudSyncState, setCloudSyncState] = useState<
+    'idle' | 'syncing' | 'synced' | 'offline' | 'missing_table' | 'error'
+  >('idle');
+  const [cloudError, setCloudError] = useState('');
+  const [uploadingLocal, setUploadingLocal] = useState(false);
+  const syncAbortRef = useRef<AbortController | null>(null);
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
+  const activeTemplateIdRef = useRef<string | null>(null);
+  activeTemplateIdRef.current = activeTemplateId;
   const lastUpdatedTemplateBackupRef = useRef<{
     id: string;
     name: string;
@@ -402,6 +429,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     const freshTemplates = loadPrintTemplates();
     setTemplates(freshTemplates);
     setDefaultTemplateMap(getDefaultTemplateMap());
+    setTemplateSyncMeta(loadPrintTemplatesSyncMeta());
     const hasScoped = hasScopedPrintConfig(scope);
     let nextActiveId = getActiveTemplateIdForScope(activeTplScopeKey);
     if (!hasScoped) {
@@ -2873,6 +2901,236 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     );
   }, [activeTemplate, cfg]);
 
+  const syncedIdSet = useMemo(
+    () => new Set(templateSyncMeta.syncedIds),
+    [templateSyncMeta.syncedIds]
+  );
+
+  const localOnlyTemplates = useMemo(
+    () => templates.filter((t) => !syncedIdSet.has(t.id)),
+    [templates, syncedIdSet]
+  );
+
+  const pendingUploadCount =
+    cloudSyncState === 'missing_table' ? 0 : localOnlyTemplates.length;
+
+  const recordSyncedTemplate = useCallback((cloudTpl: CloudPrintTemplate | null | undefined) => {
+    if (!cloudTpl?.id) return;
+    const mapped: PrintTemplate = {
+      id: cloudTpl.id,
+      name: cloudTpl.name,
+      docType: cloudTpl.docType,
+      updatedAt: cloudTpl.updatedAt,
+      snapshot:
+        cloudTpl.snapshot && typeof cloudTpl.snapshot === 'object' ? cloudTpl.snapshot : {},
+    };
+    const curTemplates = loadPrintTemplates();
+    const exists = curTemplates.some((t) => t.id === mapped.id);
+    const nextTemplates = exists
+      ? curTemplates.map((t) => (t.id === mapped.id ? mapped : t))
+      : [mapped, ...curTemplates];
+    savePrintTemplates(nextTemplates);
+    setTemplates(nextTemplates);
+
+    const curMeta = loadPrintTemplatesSyncMeta();
+    const nextSyncedIds = Array.from(new Set([...curMeta.syncedIds, mapped.id]));
+    const nextMeta: PrintTemplateSyncMeta = {
+      ...curMeta,
+      syncedIds: nextSyncedIds,
+      pendingOps: curMeta.pendingOps.filter((op) =>
+        op.type === 'set_default' ? true : op.id !== mapped.id
+      ),
+    };
+    savePrintTemplatesSyncMeta(nextMeta);
+    setTemplateSyncMeta(nextMeta);
+    setCloudSyncState('synced');
+    setCloudError('');
+  }, []);
+
+  const syncTemplatesFromCloud = useCallback(
+    async (opts?: { forceFull?: boolean; silent?: boolean }) => {
+      if (!canEdit) return;
+      syncAbortRef.current?.abort();
+      const controller = new AbortController();
+      syncAbortRef.current = controller;
+
+      setCloudSyncState('syncing');
+      setCloudError('');
+
+      try {
+        const metaBefore = loadPrintTemplatesSyncMeta();
+        const isFullFetch = Boolean(opts?.forceFull || !metaBefore.lastSyncAt);
+        const res = await fetchCloudPrintTemplates(
+          isFullFetch ? null : metaBefore.lastSyncAt,
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
+
+        if (res.unauthorized || res.forbidden) {
+          setCloudSyncState('idle');
+          return;
+        }
+        if (res.missingTable) {
+          setCloudSyncState('missing_table');
+          setCloudError('មិនទាន់បានរត់ SQL migration 018_print_templates.sql នៅលើ Supabase ទេ។');
+          return;
+        }
+        if (res.offline) {
+          setCloudSyncState('offline');
+          setCloudError(res.error || 'គ្មានការភ្ជាប់អ៊ីនធឺណិត');
+          return;
+        }
+        if (!res.ok) {
+          setCloudSyncState('error');
+          setCloudError(res.error || 'មិនអាច Sync គំរូពី Cloud បានទេ');
+          if (!opts?.silent) {
+            showNotice(res.error || 'មិនអាច Sync គំរូពី Cloud បានទេ');
+          }
+          return;
+        }
+
+        const freshLocalTemplates = loadPrintTemplates();
+        const freshLocalDefaults = getDefaultTemplateMap();
+        const freshMeta = loadPrintTemplatesSyncMeta();
+
+        const merged = mergeCloudTemplatesState({
+          localTemplates: freshLocalTemplates,
+          localDefaults: freshLocalDefaults,
+          syncMeta: freshMeta,
+          cloudRows: res.templates,
+          isFullFetch,
+          serverTime: res.serverTime || new Date().toISOString(),
+        });
+
+        savePrintTemplates(merged.templates);
+        saveDefaultTemplateMap(merged.defaults);
+        savePrintTemplatesSyncMeta(merged.syncMeta);
+
+        setTemplates(merged.templates);
+        setDefaultTemplateMap(merged.defaults);
+        setTemplateSyncMeta(merged.syncMeta);
+
+        merged.removedIds.forEach((removedId) => {
+          clearActiveTemplateForTemplateId(removedId);
+          if (lastUpdatedTemplateBackupRef.current?.id === removedId) {
+            lastUpdatedTemplateBackupRef.current = null;
+          }
+        });
+        const curActiveId = activeTemplateIdRef.current;
+        if (
+          curActiveId &&
+          (merged.removedIds.includes(curActiveId) ||
+            !merged.templates.some(
+              (t) => t.id === curActiveId && t.docType === resolvedDocTypeKey
+            ))
+        ) {
+          setActiveTemplateId(null);
+          setActiveTemplateIdForScope(activeTplScopeKey, null);
+        }
+
+        setCloudSyncState('synced');
+        setCloudError('');
+        if (!opts?.silent) {
+          showNotice('បាន Sync គំរូពី Cloud រួចរាល់');
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setCloudSyncState('error');
+        const msg = err instanceof Error ? err.message : 'មិនអាច Sync គំរូពី Cloud បានទេ';
+        setCloudError(msg);
+        if (!opts?.silent) showNotice(msg);
+      } finally {
+        if (syncAbortRef.current === controller) {
+          syncAbortRef.current = null;
+        }
+      }
+    },
+    [canEdit, resolvedDocTypeKey, activeTplScopeKey, showNotice]
+  );
+
+  // Background Cloud sync on modal open (never overwrites live `cfg` canvas!)
+  useEffect(() => {
+    if (!open || !canEdit) {
+      syncAbortRef.current?.abort();
+      syncAbortRef.current = null;
+      return;
+    }
+    void syncTemplatesFromCloud({ silent: true });
+    return () => {
+      syncAbortRef.current?.abort();
+      syncAbortRef.current = null;
+    };
+  }, [open, canEdit, syncTemplatesFromCloud]);
+
+  const handleUploadLocalTemplates = useCallback(async () => {
+    if (!canEdit || uploadingLocal || localOnlyTemplates.length === 0) return;
+    setUploadingLocal(true);
+    setCloudError('');
+    try {
+      const res = await bulkUploadCloudPrintTemplates(localOnlyTemplates);
+      if (res.missingTable) {
+        setCloudSyncState('missing_table');
+        setCloudError('មិនទាន់បានរត់ SQL migration 018_print_templates.sql នៅលើ Supabase ទេ។');
+        showNotice('មិនទាន់បាន Migrate តារាង print_templates នៅលើ Supabase ទេ');
+        return;
+      }
+      if (res.offline) {
+        setCloudSyncState('offline');
+        setCloudError(res.error || 'គ្មានការភ្ជាប់អ៊ីនធឺណិត');
+        showNotice('គ្មានការភ្ជាប់អ៊ីនធឺណិត — មិនទាន់អាច Upload បានទេ');
+        return;
+      }
+      if (res.unauthorized || res.forbidden) {
+        showNotice(res.error || 'អ្នកគ្មានសិទ្ធិ Upload គំរូទៅ Cloud ទេ');
+        return;
+      }
+      if (!res.ok) {
+        setCloudSyncState('error');
+        setCloudError(res.error || 'Upload គំរូទៅ Cloud បរាជ័យ');
+        showNotice(res.error || 'Upload គំរូទៅ Cloud បរាជ័យ');
+        return;
+      }
+
+      // Apply returned rows and run full refresh to honor any server-newer or tombstoned skippedIds
+      const curMeta = loadPrintTemplatesSyncMeta();
+      const uploadedIds = res.templates.map((t) => t.id);
+      if (res.templates.length > 0) {
+        const curTemplates = loadPrintTemplates();
+        const byId = new Map(curTemplates.map((t) => [t.id, t]));
+        res.templates.forEach((ct) => {
+          byId.set(ct.id, {
+            id: ct.id,
+            name: ct.name,
+            docType: ct.docType,
+            updatedAt: ct.updatedAt,
+            snapshot: ct.snapshot && typeof ct.snapshot === 'object' ? ct.snapshot : {},
+          });
+        });
+        const nextTemplates = Array.from(byId.values());
+        savePrintTemplates(nextTemplates);
+        setTemplates(nextTemplates);
+      }
+      const nextMeta: PrintTemplateSyncMeta = {
+        ...curMeta,
+        syncedIds: Array.from(new Set([...curMeta.syncedIds, ...uploadedIds])),
+      };
+      savePrintTemplatesSyncMeta(nextMeta);
+      setTemplateSyncMeta(nextMeta);
+      setCloudSyncState('synced');
+
+      if (res.skippedIds.length > 0) {
+        await syncTemplatesFromCloud({ forceFull: true, silent: true });
+        showNotice(
+          `បាន Upload ${res.templates.length} គំរូទៅ Cloud (រំលង ${res.skippedIds.length} គំរូដែលថ្មីជាងឬបានលុប)`
+        );
+      } else {
+        showNotice(`បាន Upload ${res.templates.length} គំរូទៅ Cloud រួចរាល់`);
+      }
+    } finally {
+      setUploadingLocal(false);
+    }
+  }, [canEdit, uploadingLocal, localOnlyTemplates, showNotice, syncTemplatesFromCloud]);
+
   const handleSaveTemplate = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = newTplName.trim();
@@ -2891,6 +3149,23 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     setActiveTemplateIdForScope(activeTplScopeKey, newTpl.id);
     setNewTplName('');
     showNotice(`បានរក្សាទុកគំរូ «${cleanName}» សម្រាប់ ${resolvedDocLabel}`);
+
+    if (canEdit && cloudSyncState !== 'missing_table') {
+      void upsertCloudPrintTemplate(newTpl).then((res) => {
+        if (res.ok && res.template) {
+          recordSyncedTemplate(res.template);
+        } else if (res.missingTable) {
+          setCloudSyncState('missing_table');
+        } else if (res.offline) {
+          setCloudSyncState('offline');
+          showNotice(`បានរក្សាទុក «${cleanName}» ក្នុងម៉ាស៊ីន (Offline)`);
+        } else if (!res.unauthorized && !res.forbidden) {
+          setCloudSyncState('error');
+          setCloudError(res.error || 'មិនអាច Sync ទៅ Cloud');
+          showNotice(`រក្សាទុកក្នុងម៉ាស៊ីនបាន ប៉ុន្តែ Sync Cloud បរាជ័យ៖ ${res.error || ''}`);
+        }
+      });
+    }
   };
 
   const handleUndoTemplateUpdate = useCallback(() => {
@@ -2906,7 +3181,23 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     setTemplates(next);
     savePrintTemplates(next);
     showNotice(`បានស្ដារគំរូ «${backup.name}» ត្រឡប់ដូចដើម`);
-  }, [showNotice]);
+
+    if (canEdit && cloudSyncState !== 'missing_table' && syncedIdSet.has(backup.id)) {
+      void updateCloudPrintTemplate(backup.id, { snapshot: backup.snapshot }).then((res) => {
+        if (res.ok && res.template) {
+          recordSyncedTemplate(res.template);
+        } else if (res.missingTable) {
+          setCloudSyncState('missing_table');
+        } else if (res.offline) {
+          setCloudSyncState('offline');
+        } else if (!res.unauthorized && !res.forbidden) {
+          setCloudSyncState('error');
+          setCloudError(res.error || 'Undo Sync Cloud បរាជ័យ');
+          showNotice(`ស្ដារក្នុងម៉ាស៊ីនបាន ប៉ុន្តែ Sync Cloud បរាជ័យ`);
+        }
+      });
+    }
+  }, [canEdit, cloudSyncState, syncedIdSet, recordSyncedTemplate, showNotice]);
 
   const handleUpdateActiveTemplate = useCallback(
     (targetId?: string) => {
@@ -2943,6 +3234,22 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         { label: 'Undo', onClick: handleUndoTemplateUpdate },
         7000
       );
+
+      if (canEdit && cloudSyncState !== 'missing_table' && syncedIdSet.has(tpl.id)) {
+        void updateCloudPrintTemplate(tpl.id, { snapshot: nextSnapshot }).then((res) => {
+          if (res.ok && res.template) {
+            recordSyncedTemplate(res.template);
+          } else if (res.missingTable) {
+            setCloudSyncState('missing_table');
+          } else if (res.offline) {
+            setCloudSyncState('offline');
+          } else if (!res.unauthorized && !res.forbidden) {
+            setCloudSyncState('error');
+            setCloudError(res.error || 'Update Cloud បរាជ័យ');
+            showNotice(`Update ក្នុងម៉ាស៊ីនបាន ប៉ុន្តែ Sync Cloud បរាជ័យ៖ ${res.error || ''}`);
+          }
+        });
+      }
     },
     [
       activeTemplateId,
@@ -2951,6 +3258,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       activeTplScopeKey,
       showNotice,
       handleUndoTemplateUpdate,
+      canEdit,
+      cloudSyncState,
+      syncedIdSet,
+      recordSyncedTemplate,
     ]
   );
 
@@ -2966,6 +3277,21 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     setTemplates(next);
     savePrintTemplates(next);
     showNotice(`បានចម្លងគំរូ «${tpl.name}» មក ${resolvedDocLabel}`);
+
+    if (canEdit && cloudSyncState !== 'missing_table') {
+      void upsertCloudPrintTemplate(cloned).then((res) => {
+        if (res.ok && res.template) {
+          recordSyncedTemplate(res.template);
+        } else if (res.missingTable) {
+          setCloudSyncState('missing_table');
+        } else if (res.offline) {
+          setCloudSyncState('offline');
+        } else if (!res.unauthorized && !res.forbidden) {
+          setCloudSyncState('error');
+          setCloudError(res.error || 'ចម្លងទៅ Cloud បរាជ័យ');
+        }
+      });
+    }
   };
 
   const handleApplyTemplate = (tpl: PrintTemplate) => {
@@ -2999,14 +3325,40 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     setDefaultTemplateForDoc(resolvedDocTypeKey, nextId);
     const nextMap = getDefaultTemplateMap();
     setDefaultTemplateMap(nextMap);
+
+    if (nextId && !syncedIdSet.has(tpl.id)) {
+      showNotice(
+        `★ បានដាក់ «${tpl.name}» ជា Default ក្នុងម៉ាស៊ីន — សូមចុច Upload ដើម្បី Sync ទៅ Cloud`
+      );
+      return;
+    }
+
     showNotice(
       nextId
         ? `★ បានដាក់ «${tpl.name}» ជា Default សម្រាប់ ${resolvedDocLabel}`
         : `បានដក Default ពី «${tpl.name}»`
     );
+
+    if (canEdit && cloudSyncState !== 'missing_table') {
+      void setCloudDefaultTemplate(resolvedDocTypeKey, nextId).then((res) => {
+        if (res.ok) {
+          if (res.template) recordSyncedTemplate(res.template);
+          else setCloudSyncState('synced');
+        } else if (res.missingTable) {
+          setCloudSyncState('missing_table');
+        } else if (res.offline) {
+          setCloudSyncState('offline');
+        } else if (!res.unauthorized && !res.forbidden) {
+          setCloudSyncState('error');
+          setCloudError(res.error || 'Sync Default ទៅ Cloud បរាជ័យ');
+          showNotice(`កំណត់ Default ក្នុងម៉ាស៊ីនបាន ប៉ុន្តែ Sync Cloud បរាជ័យ៖ ${res.error || ''}`);
+        }
+      });
+    }
   };
 
   const handleDeleteTemplate = (id: string) => {
+    const wasSynced = syncedIdSet.has(id);
     const next = templates.filter((t) => t.id !== id);
     setTemplates(next);
     savePrintTemplates(next);
@@ -3022,7 +3374,31 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       if (v === id) setDefaultTemplateForDoc(k, null);
     });
     setDefaultTemplateMap(getDefaultTemplateMap());
+
+    const curMeta = loadPrintTemplatesSyncMeta();
+    const nextMeta: PrintTemplateSyncMeta = {
+      ...curMeta,
+      syncedIds: curMeta.syncedIds.filter((x) => x !== id),
+    };
+    savePrintTemplatesSyncMeta(nextMeta);
+    setTemplateSyncMeta(nextMeta);
     showNotice('បានលុបគំរូ');
+
+    if (canEdit && wasSynced && cloudSyncState !== 'missing_table') {
+      void deleteCloudPrintTemplate(id).then((res) => {
+        if (res.ok) {
+          setCloudSyncState('synced');
+        } else if (res.missingTable) {
+          setCloudSyncState('missing_table');
+        } else if (res.offline) {
+          setCloudSyncState('offline');
+        } else if (!res.unauthorized && !res.forbidden) {
+          setCloudSyncState('error');
+          setCloudError(res.error || 'លុបពី Cloud បរាជ័យ');
+          showNotice(`លុបក្នុងម៉ាស៊ីនបាន ប៉ុន្តែលុបពី Cloud បរាជ័យ៖ ${res.error || ''}`);
+        }
+      });
+    }
   };
 
   const handleExportTemplates = () => {
@@ -3047,6 +3423,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         const res = importPrintTemplatesJson(String(reader.result || ''));
         setTemplates(res.templates);
         setDefaultTemplateMap(getDefaultTemplateMap());
+        setTemplateSyncMeta(loadPrintTemplatesSyncMeta());
         if (
           activeTemplateId &&
           !res.templates.some(
@@ -3056,7 +3433,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           setActiveTemplateId(null);
           setActiveTemplateIdForScope(activeTplScopeKey, null);
         }
-        showNotice(`បាន Import ${res.imported} គំរូជោគជ័យ`);
+        showNotice(`បាន Import ${res.imported} គំរូក្នុងម៉ាស៊ីន — ចុច Upload ដើម្បី Sync ទៅ Cloud`);
       } catch (err) {
         showNotice(err instanceof Error ? err.message : 'ឯកសារ JSON មិនត្រឹមត្រូវ');
       }
@@ -4503,6 +4880,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   onClick={() => {
                     setTemplates(loadPrintTemplates());
                     setDefaultTemplateMap(getDefaultTemplateMap());
+                    setTemplateSyncMeta(loadPrintTemplatesSyncMeta());
                     setTemplatesOpen((v) => !v);
                   }}
                   title={
@@ -4858,15 +5236,97 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       គំរូ (Templates) & Default
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setTemplatesOpen(false)}
-                    className="rounded-lg border border-slate-200 bg-white p-1 text-slate-500"
-                    aria-label="បិទ"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {cloudSyncState === 'syncing' && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[9.5px] font-extrabold text-indigo-700 whitespace-nowrap">
+                        <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />
+                        <span>កំពុង Sync...</span>
+                      </span>
+                    )}
+                    {cloudSyncState === 'synced' && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[9.5px] font-extrabold text-emerald-700 whitespace-nowrap">
+                        <Cloud className="h-2.5 w-2.5 shrink-0" />
+                        <span>Cloud ✓</span>
+                      </span>
+                    )}
+                    {cloudSyncState === 'offline' && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 border border-slate-300 px-2 py-0.5 text-[9.5px] font-extrabold text-slate-600 whitespace-nowrap">
+                        <CloudOff className="h-2.5 w-2.5 shrink-0" />
+                        <span>Offline</span>
+                      </span>
+                    )}
+                    {cloudSyncState === 'missing_table' && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-300 px-2 py-0.5 text-[9.5px] font-extrabold text-amber-800 whitespace-nowrap">
+                        <span>មិនទាន់ Migrate DB</span>
+                      </span>
+                    )}
+                    {cloudSyncState === 'error' && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[9.5px] font-extrabold text-rose-700 whitespace-nowrap">
+                        <span>Sync បរាជ័យ</span>
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={cloudSyncState === 'syncing' || uploadingLocal}
+                      onClick={() => void syncTemplatesFromCloud({ forceFull: true })}
+                      className="rounded-lg border border-slate-200 bg-white p-1 text-slate-500 hover:text-indigo-600 hover:border-indigo-200 disabled:opacity-40"
+                      title="Refresh ពី Cloud"
+                      aria-label="Refresh ពី Cloud"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${cloudSyncState === 'syncing' ? 'animate-spin' : ''}`}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTemplatesOpen(false)}
+                      className="rounded-lg border border-slate-200 bg-white p-1 text-slate-500"
+                      aria-label="បិទ"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
+
+                {/* Cloud Sync Notices & 1-click Local-to-Cloud Upload Banner */}
+                {cloudSyncState === 'missing_table' && (
+                  <div className="shrink-0 px-3 py-2 border-b border-amber-200 bg-amber-50 text-[10.5px] text-amber-900 leading-snug">
+                    មិនទាន់រកឃើញតារាង <b>public.print_templates</b> នៅលើ Supabase ទេ។ សូមរត់ឯកសារ{' '}
+                    <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[9.5px] break-all">
+                      supabase/migrations/018_print_templates.sql
+                    </code>{' '}
+                    ក្នុង Supabase SQL Editor ជាមុនសិន។
+                  </div>
+                )}
+
+                {cloudSyncState === 'error' && cloudError && (
+                  <div className="shrink-0 px-3 py-1.5 border-b border-rose-200 bg-rose-50 text-[10.5px] text-rose-800 break-words">
+                    {cloudError}
+                  </div>
+                )}
+
+                {pendingUploadCount > 0 && (
+                  <div className="shrink-0 px-3 py-2 border-b border-indigo-200 bg-indigo-50/90 flex flex-col gap-2 min-w-0">
+                    <p className="text-[10.5px] font-bold text-indigo-950 min-w-0 leading-snug">
+                      មានគំរូក្នុងម៉ាស៊ីន <b>{pendingUploadCount}</b> មិនទាន់ Upload ទៅ Cloud ទេ
+                    </p>
+                    <button
+                      type="button"
+                      disabled={uploadingLocal || cloudSyncState === 'syncing'}
+                      onClick={() => void handleUploadLocalTemplates()}
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[10.5px] font-extrabold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {uploadingLocal ? (
+                        <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                      ) : (
+                        <Upload className="h-3 w-3 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        Upload គំរូក្នុងម៉ាស៊ីនទៅ Cloud ({pendingUploadCount})
+                      </span>
+                    </button>
+                  </div>
+                )}
 
                 {/* Save New Template Form (Strictly per-report, NOT global!) */}
                 <form
@@ -4950,6 +5410,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       {docTemplates.map((tpl) => {
                         const isDef = defaultTemplateMap[resolvedDocTypeKey] === tpl.id;
                         const isActive = activeTemplateId === tpl.id;
+                        const isSynced = syncedIdSet.has(tpl.id);
                         return (
                           <div
                             key={tpl.id}
@@ -4980,9 +5441,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                                     Default
                                   </span>
                                 )}
+                                {!isSynced && cloudSyncState !== 'missing_table' && (
+                                  <span className="shrink-0 rounded-full bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[8.5px] font-bold text-slate-500">
+                                    Local
+                                  </span>
+                                )}
                               </div>
                               <p className="text-[9.5px] text-slate-500 truncate mt-0.5">
                                 {resolvedDocLabel} • {(tpl.snapshot.textboxes?.length || 0)} TextBox
+                                {isSynced ? ' • Cloud' : ''}
                               </p>
                             </button>
                             <div className="flex items-center gap-1 shrink-0">

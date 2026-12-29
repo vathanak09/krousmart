@@ -375,7 +375,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [activeEditingTbId, setActiveEditingTbId] = useState<string | null>(null);
   const [copiedStyle, setCopiedStyle] = useState<PrintStyleSnapshot | null>(null);
   const loadedScopeRef = useRef<string | null>(null);
-  const skipNextSaveRef = useRef<boolean>(true);
+  const cfgDirtyForSaveRef = useRef<boolean>(false);
   const scopeKey = `${open ? '1' : '0'}::${scope || '__default__'}`;
   const colDragRef = useRef<{
     colId: string;
@@ -415,11 +415,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   useEffect(() => {
     if (!open) {
       loadedScopeRef.current = null;
-      skipNextSaveRef.current = true;
+      cfgDirtyForSaveRef.current = false;
       return;
     }
     loadedScopeRef.current = scopeKey;
-    skipNextSaveRef.current = true;
+    cfgDirtyForSaveRef.current = false;
     const resolvedDocType = docType || scope || 'report';
     setCfg(
       loadSavedPrintConfig(settings, scope, {
@@ -485,13 +485,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     teacherPhone,
   ]);
 
-  // Persist changes silently per-report (guard against saving previous report's cfg into new scope on switch!)
+  // Persist changes silently per-report ONLY after a real user edit (never overwrite shared identity just by opening another report!)
   useEffect(() => {
     if (!open || loadedScopeRef.current !== scopeKey) return;
-    if (skipNextSaveRef.current) {
-      skipNextSaveRef.current = false;
-      return;
-    }
+    if (!cfgDirtyForSaveRef.current) return;
+    cfgDirtyForSaveRef.current = false;
     savePrintConfig(cfg, scope);
   }, [cfg, open, scope, scopeKey]);
 
@@ -1187,6 +1185,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const updateCfg = useCallback(
     (updater: (prev: GlobalPrintConfig) => GlobalPrintConfig, commitHistory = true) => {
+      cfgDirtyForSaveRef.current = true;
       setCfg((prev) => {
         const next = updater(prev);
         if (commitHistory) {
@@ -1496,6 +1495,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     const previous = past[past.length - 1];
     setPast((p) => p.slice(0, -1));
     setFuture((f) => [cfg, ...f.slice(0, MAX_HISTORY - 1)]);
+    cfgDirtyForSaveRef.current = true;
     setCfg(previous);
     showNotice('Undo (ត្រឡប់ក្រោយ)');
   }, [past, cfg, showNotice]);
@@ -1505,6 +1505,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     const next = future[0];
     setFuture((f) => f.slice(1));
     setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), cfg]);
+    cfgDirtyForSaveRef.current = true;
     setCfg(next);
     showNotice('Redo (ទៅមុខ)');
   }, [future, cfg, showNotice]);
@@ -3057,6 +3058,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     });
     const fresh: GlobalPrintConfig = {
       ...freshBase,
+      // Keep shared school identity intact when resetting a single report's layout.
+      deptLine1: cfg.deptLine1,
+      deptLine2: cfg.deptLine2,
+      schoolLine3: cfg.schoolLine3,
+      mottoLine1: cfg.mottoLine1,
+      mottoLine2: cfg.mottoLine2,
+      placeName: cfg.placeName,
+      principalNameOverride: cfg.principalNameOverride,
       paperSize: defaultPaperSize || freshBase.paperSize,
       orientation: defaultOrientation || freshBase.orientation,
       columnMode: defaultColumnMode || freshBase.columnMode,

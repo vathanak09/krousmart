@@ -1383,18 +1383,36 @@ export function loadSavedPrintConfig(
         }
       : {};
 
+    const pickSharedIdentity = (
+      key:
+        | 'deptLine1'
+        | 'deptLine2'
+        | 'schoolLine3'
+        | 'mottoLine1'
+        | 'mottoLine2'
+        | 'placeName'
+        | 'principalNameOverride'
+    ): string => {
+      if (Object.prototype.hasOwnProperty.call(idn, key) && typeof idn[key] === 'string') {
+        return idn[key] as string;
+      }
+      if (typeof eff[key] === 'string') return eff[key] as string;
+      return base[key];
+    };
+
     return {
       ...base,
-      // Apply light shared school identity defaults
-      deptLine1: idn.deptLine1 ?? base.deptLine1,
-      deptLine2: idn.deptLine2 ?? base.deptLine2,
-      schoolLine3: idn.schoolLine3 ?? base.schoolLine3,
-      mottoLine1: idn.mottoLine1 ?? base.mottoLine1,
-      mottoLine2: idn.mottoLine2 ?? base.mottoLine2,
-      placeName: idn.placeName ?? base.placeName,
-      principalNameOverride: idn.principalNameOverride ?? base.principalNameOverride,
       // Apply ONLY this report's scoped edits OR its saved Default Template snapshot
       ...eff,
+      // Shared school identity ALWAYS wins over stale scoped entries so setting
+      // deptLine2 (ក្បាលស្ថាប័នទី២) or other header lines never gets wiped when opening another report.
+      deptLine1: pickSharedIdentity('deptLine1'),
+      deptLine2: pickSharedIdentity('deptLine2'),
+      schoolLine3: pickSharedIdentity('schoolLine3'),
+      mottoLine1: pickSharedIdentity('mottoLine1'),
+      mottoLine2: pickSharedIdentity('mottoLine2'),
+      placeName: pickSharedIdentity('placeName'),
+      principalNameOverride: pickSharedIdentity('principalNameOverride'),
       // Apply the month's saved report issue date on top so monthly settings always stay in sync
       ...periodDatePatch,
       paperSize: eff.paperSize ?? defaultPaper,

@@ -53,6 +53,7 @@ import {
   exportPrintTemplatesJson,
   getDefaultTemplateMap,
   getPaperDimensionsMm,
+  getPrintDocTypeLabel,
   GlobalPrintConfig,
   importPrintTemplatesJson,
   loadCustomPrintPresets,
@@ -60,6 +61,7 @@ import {
   loadSavedPrintConfig,
   PAPER_SIZE_DEFS,
   PaperSizeKey,
+  PeriodDateKey,
   PrintBorderSideRule,
   PrintCustomVar,
   PrintElementObject,
@@ -79,6 +81,7 @@ import {
   resolveDefaultTemplateForDoc,
   resolveLiveTokens,
   saveCustomPrintPresets,
+  savePeriodReportDate,
   savePrintConfig,
   savePrintTemplates,
   setDefaultTemplateForDoc,
@@ -132,6 +135,8 @@ interface GlobalPrintModalProps {
   scope?: string;
   /** Report type key for Default Template auto-apply (e.g. 'monthly_result', 'monthly_breakdown') */
   docType?: string;
+  /** Optional key to load & persist the month's saved report issue date across monthly reports. */
+  periodDateKey?: PeriodDateKey;
   /** Role guard: true for admin & teacher (full editor); false for read-only viewers (Print/PNG only). */
   canEdit?: boolean;
   /** Optional inline controls inside the Studio Top Bar (e.g. Month/Semester/Student switcher or Edit Data button). */
@@ -169,6 +174,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   settings,
   scope,
   docType,
+  periodDateKey,
   canEdit = true,
   headerExtra,
   backLabel,
@@ -189,7 +195,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 }) => {
   const [cfg, setCfg] = useState<GlobalPrintConfig>(() =>
     loadSavedPrintConfig(settings, scope, {
-      docType: docType || (scope ? scope.split('_')[0] : undefined),
+      docType: docType || scope || 'report',
+      periodDateKey,
       customTitle: defaultTitle,
       customSubtitle: defaultSubtitle,
       defaultPaperSize,
@@ -211,7 +218,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     getDefaultTemplateMap()
   );
   const [newTplName, setNewTplName] = useState('');
-  const [newTplScopeGlobal, setNewTplScopeGlobal] = useState(false);
+  const [showOtherTemplates, setShowOtherTemplates] = useState(false);
   const tplFileInputRef = useRef<HTMLInputElement>(null);
   const [selection, setSelection] = useState<PrintSelection>(null);
   const [showRawTokens, setShowRawTokens] = useState(false);
@@ -339,10 +346,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     }
     loadedScopeRef.current = scopeKey;
     skipNextSaveRef.current = true;
-    const resolvedDocType = docType || (scope ? scope.split('_')[0] : undefined);
+    const resolvedDocType = docType || scope || 'report';
     setCfg(
       loadSavedPrintConfig(settings, scope, {
         docType: resolvedDocType,
+        periodDateKey,
         customTitle: defaultTitle,
         customSubtitle: defaultSubtitle,
         defaultPaperSize,
@@ -367,6 +375,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     scope,
     scopeKey,
     docType,
+    periodDateKey?.academicYearId,
+    periodDateKey?.periodId,
     defaultTitle,
     defaultSubtitle,
     defaultPaperSize,
@@ -2546,19 +2556,27 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     saveCustomPrintPresets(next);
   };
 
-  // ==================== FULL REUSABLE TEMPLATES & AUTO-APPLY DEFAULT ====================
-  const resolvedDocTypeKey = docType || (scope ? scope.split('_')[0] : 'global');
-  const activeDefaultTplId = defaultTemplateMap[resolvedDocTypeKey] || defaultTemplateMap.global || null;
+  // ==================== PER-REPORT REUSABLE TEMPLATES (NOT GLOBAL!) ====================
+  const resolvedDocTypeKey = docType || scope || 'report';
+  const resolvedDocLabel = getPrintDocTypeLabel(resolvedDocTypeKey);
+  const activeDefaultTplId = defaultTemplateMap[resolvedDocTypeKey] || null;
+  const docTemplates = useMemo(
+    () => templates.filter((t) => t.docType === resolvedDocTypeKey),
+    [templates, resolvedDocTypeKey]
+  );
+  const otherTemplates = useMemo(
+    () => templates.filter((t) => t.docType !== resolvedDocTypeKey),
+    [templates, resolvedDocTypeKey]
+  );
 
   const handleSaveTemplate = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = newTplName.trim();
     if (!cleanName) return;
-    const targetDocType = newTplScopeGlobal ? 'global' : resolvedDocTypeKey;
     const newTpl: PrintTemplate = {
       id: `tpl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
-      docType: targetDocType,
+      docType: resolvedDocTypeKey,
       updatedAt: new Date().toISOString(),
       snapshot: extractTemplateSnapshot(cfg),
     };
@@ -2566,7 +2584,21 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     setTemplates(next);
     savePrintTemplates(next);
     setNewTplName('');
-    showNotice(`បានរក្សាទុកគំរូ «${cleanName}»`);
+    showNotice(`បានរក្សាទុកគំរូ «${cleanName}» សម្រាប់ ${resolvedDocLabel}`);
+  };
+
+  const handleCloneTemplateToThisDoc = (tpl: PrintTemplate) => {
+    const cloned: PrintTemplate = {
+      id: `tpl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: tpl.name,
+      docType: resolvedDocTypeKey,
+      updatedAt: new Date().toISOString(),
+      snapshot: { ...tpl.snapshot },
+    };
+    const next = [cloned, ...templates];
+    setTemplates(next);
+    savePrintTemplates(next);
+    showNotice(`បានចម្លងគំរូ «${tpl.name}» មក ${resolvedDocLabel}`);
   };
 
   const handleApplyTemplate = (tpl: PrintTemplate) => {
@@ -2588,15 +2620,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   };
 
   const handleToggleDefaultTemplate = (tpl: PrintTemplate) => {
-    const bucket = tpl.docType === 'global' ? 'global' : resolvedDocTypeKey;
-    const isCurrentDefault = defaultTemplateMap[bucket] === tpl.id;
+    const isCurrentDefault = defaultTemplateMap[resolvedDocTypeKey] === tpl.id;
     const nextId = isCurrentDefault ? null : tpl.id;
-    setDefaultTemplateForDoc(bucket, nextId);
+    setDefaultTemplateForDoc(resolvedDocTypeKey, nextId);
     const nextMap = getDefaultTemplateMap();
     setDefaultTemplateMap(nextMap);
     showNotice(
       nextId
-        ? `★ បានដាក់ «${tpl.name}» ជា Default (បើកលើកក្រោយប្រើស្វ័យប្រវត្តិ)`
+        ? `★ បានដាក់ «${tpl.name}» ជា Default សម្រាប់ ${resolvedDocLabel}`
         : `បានដក Default ពី «${tpl.name}»`
     );
   };
@@ -2654,6 +2685,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       principalLunarDate: lunar,
       principalSolarDate: solar,
     });
+    if (periodDateKey) {
+      savePeriodReportDate(periodDateKey.academicYearId, periodDateKey.periodId, {
+        dateIso: iso,
+        placeName: place,
+        lunarDate: lunar,
+        solarDate: solar,
+      });
+    }
   };
 
   const handlePrint = (forVectorPdf = false) => {
@@ -3108,14 +3147,36 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         <input
           type="text"
           value={cfg.teacherLunarDate}
-          onChange={(e) => patchCfg({ teacherLunarDate: e.target.value })}
+          onChange={(e) => {
+            const val = e.target.value;
+            patchCfg({ teacherLunarDate: val });
+            if (periodDateKey) {
+              savePeriodReportDate(periodDateKey.academicYearId, periodDateKey.periodId, {
+                dateIso: cfg.dateIso,
+                placeName: cfg.placeName,
+                lunarDate: val,
+                solarDate: cfg.teacherSolarDate,
+              });
+            }
+          }}
           placeholder="ថ្ងៃចន្ទគតិខ្មែរ"
           className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
         />
         <input
           type="text"
           value={cfg.teacherSolarDate}
-          onChange={(e) => patchCfg({ teacherSolarDate: e.target.value })}
+          onChange={(e) => {
+            const val = e.target.value;
+            patchCfg({ teacherSolarDate: val });
+            if (periodDateKey) {
+              savePeriodReportDate(periodDateKey.academicYearId, periodDateKey.periodId, {
+                dateIso: cfg.dateIso,
+                placeName: cfg.placeName,
+                lunarDate: cfg.teacherLunarDate,
+                solarDate: val,
+              });
+            }
+          }}
           placeholder="ទីកន្លែង . ថ្ងៃទី... ខែ... ឆ្នាំ..."
           className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px]"
         />
@@ -4192,7 +4253,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   </button>
                 </div>
 
-                {/* Save New Template Form */}
+                {/* Save New Template Form (Strictly per-report, NOT global!) */}
                 <form
                   onSubmit={handleSaveTemplate}
                   className="shrink-0 p-3 border-b border-slate-100 space-y-2 bg-white"
@@ -4213,86 +4274,125 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     </button>
                   </div>
                   <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                    <label className="inline-flex items-center gap-1.5 font-bold text-slate-600 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={newTplScopeGlobal}
-                        onChange={(e) => setNewTplScopeGlobal(e.target.checked)}
-                        className="h-3.5 w-3.5 accent-indigo-600"
-                      />
-                      <span>ប្រើបានគ្រប់ប្រភេទរបាយការណ៍ (Global)</span>
-                    </label>
-                    <span className="text-slate-400 font-mono truncate">{resolvedDocTypeKey}</span>
+                    <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 border border-indigo-200 px-2 py-0.5 font-extrabold text-indigo-800 truncate">
+                      ដាច់ដោយឡែកសម្រាប់៖ {resolvedDocLabel}
+                    </span>
+                    <span className="text-[9.5px] text-slate-400 shrink-0">មិន Global ទេ</span>
                   </div>
                 </form>
 
-                {/* Saved Templates List */}
-                <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
-                  {templates.length === 0 ? (
-                    <p className="text-[11px] text-slate-500 text-center py-6">
-                      មិនទាន់មានគំរូរក្សាទុកទេ — រៀបចំទម្រង់ (TextBox {'{{token}}'}, Font, ពណ៌, គែម) រួចចុច <b>Save</b>!
+                {/* Saved Templates List (ONLY templates for this exact report!) */}
+                <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+                  {docTemplates.length === 0 ? (
+                    <p className="text-[11px] text-slate-500 text-center py-5">
+                      មិនទាន់មានគំរូសម្រាប់ <b>{resolvedDocLabel}</b> នៅឡើយទេ — រៀបចំទម្រង់ (TextBox {'{{token}}'}, Font, ពណ៌, គែម) រួចចុច <b>Save</b>!
                     </p>
                   ) : (
-                    templates.map((tpl) => {
-                      const bucket = tpl.docType === 'global' ? 'global' : resolvedDocTypeKey;
-                      const isDef = defaultTemplateMap[bucket] === tpl.id;
-                      const matchesDoc = tpl.docType === 'global' || tpl.docType === resolvedDocTypeKey;
-                      return (
-                        <div
-                          key={tpl.id}
-                          className={`flex items-center justify-between gap-2 rounded-xl border p-2 transition ${
-                            isDef
-                              ? 'border-amber-300 bg-amber-50/70'
-                              : matchesDoc
-                              ? 'border-slate-200 bg-white hover:bg-slate-50'
-                              : 'border-slate-100 bg-slate-50/60 opacity-75'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => handleApplyTemplate(tpl)}
-                            className="flex-1 min-w-0 text-left"
+                    <div className="space-y-1.5">
+                      {docTemplates.map((tpl) => {
+                        const isDef = defaultTemplateMap[resolvedDocTypeKey] === tpl.id;
+                        return (
+                          <div
+                            key={tpl.id}
+                            className={`flex items-center justify-between gap-2 rounded-xl border p-2 transition ${
+                              isDef
+                                ? 'border-amber-300 bg-amber-50/70'
+                                : 'border-slate-200 bg-white hover:bg-slate-50'
+                            }`}
                           >
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-extrabold text-slate-900 truncate">
-                                {tpl.name}
-                              </span>
-                              {isDef && (
-                                <span className="shrink-0 rounded-full bg-amber-200 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-950">
-                                  Default
+                            <button
+                              type="button"
+                              onClick={() => handleApplyTemplate(tpl)}
+                              className="flex-1 min-w-0 text-left"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-extrabold text-slate-900 truncate">
+                                  {tpl.name}
                                 </span>
-                              )}
+                                {isDef && (
+                                  <span className="shrink-0 rounded-full bg-amber-200 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-950">
+                                    Default
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[9.5px] text-slate-500 truncate mt-0.5">
+                                {resolvedDocLabel} • {(tpl.snapshot.textboxes?.length || 0)} TextBox
+                              </p>
+                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleDefaultTemplate(tpl)}
+                                title={isDef ? 'ដក Default' : 'ដាក់ជា Default សម្រាប់របាយការណ៍នេះ'}
+                                className={`h-7 w-7 rounded-lg border flex items-center justify-center transition ${
+                                  isDef
+                                    ? 'border-amber-400 bg-amber-100 text-amber-700'
+                                    : 'border-slate-200 bg-white text-slate-400 hover:text-amber-600'
+                                }`}
+                              >
+                                <Star className={`h-3.5 w-3.5 ${isDef ? 'fill-amber-500' : ''}`} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteTemplate(tpl.id)}
+                                title="លុបគំរូ"
+                                className="h-7 w-7 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
                             </div>
-                            <p className="text-[9.5px] text-slate-500 truncate mt-0.5">
-                              {tpl.docType === 'global' ? 'គ្រប់របាយការណ៍' : tpl.docType} •{' '}
-                              {(tpl.snapshot.textboxes?.length || 0)} TextBox
-                            </p>
-                          </button>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleDefaultTemplate(tpl)}
-                              title={isDef ? 'ដក Default' : 'ដាក់ជា Default (Auto-apply ពេលបើកកម្មវិធី)'}
-                              className={`h-7 w-7 rounded-lg border flex items-center justify-center transition ${
-                                isDef
-                                  ? 'border-amber-400 bg-amber-100 text-amber-700'
-                                  : 'border-slate-200 bg-white text-slate-400 hover:text-amber-600'
-                              }`}
-                            >
-                              <Star className={`h-3.5 w-3.5 ${isDef ? 'fill-amber-500' : ''}`} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteTemplate(tpl.id)}
-                              title="លុបគំរូ"
-                              className="h-7 w-7 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
                           </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {otherTemplates.length > 0 && (
+                    <div className="pt-2 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setShowOtherTemplates((v) => !v)}
+                        className="w-full flex items-center justify-between text-[10px] font-bold text-slate-500 hover:text-slate-700 py-1"
+                      >
+                        <span>គំរូពីរបាយការណ៍ផ្សេង / ចាស់ ({otherTemplates.length})</span>
+                        <span>{showOtherTemplates ? '▲' : '▼'}</span>
+                      </button>
+                      {showOtherTemplates && (
+                        <div className="mt-1 space-y-1">
+                          {otherTemplates.map((tpl) => (
+                            <div
+                              key={tpl.id}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-2 py-1.5"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[11px] font-bold text-slate-700 truncate">{tpl.name}</p>
+                                <p className="text-[9px] text-slate-400 truncate">
+                                  {tpl.docType === 'global' ? 'គំរូចាស់ (Global)' : getPrintDocTypeLabel(tpl.docType)}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCloneTemplateToThisDoc(tpl)}
+                                  className="rounded-md bg-white border border-indigo-200 px-1.5 py-0.5 text-[9.5px] font-bold text-indigo-700 hover:bg-indigo-50"
+                                  title="ចម្លងមកជារបាយការណ៍នេះ"
+                                >
+                                  ចម្លងមកទីនេះ
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTemplate(tpl.id)}
+                                  className="p-1 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-600"
+                                  title="លុបគំរូ"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                      );
-                    })
+                      )}
+                    </div>
                   )}
                 </div>
 

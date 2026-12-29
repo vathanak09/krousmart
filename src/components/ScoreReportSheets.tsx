@@ -205,10 +205,15 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
       : `លទ្ធផល${periodDef.id === 'start_year' ? 'ប្រឡងតេស្តដើមឆ្នាំ' : periodDef.label}`;
   const defaultResultSubtitle = `ថ្នាក់ទី ៖ ${activeClass.name}   ឆ្នាំសិក្សា ${db.settings.academicYear}`;
   const printScope = `${mode}_${activeClass.id}_${isSemesterMode ? `sem${semester}` : periodDef.id}`;
+  const periodDateKey = !isSemesterMode
+    ? { academicYearId: db.activeAcademicYearId, periodId: periodDef.id }
+    : undefined;
 
   const screenCfg = useMemo(
     () =>
       loadSavedPrintConfig(db.settings, printScope, {
+        docType: mode,
+        periodDateKey,
         customTitle: isBreakdownMode ? breakdownTitlePrefix : resultTitlePrefix,
         customSubtitle: defaultResultSubtitle,
         defaultOrientation: isBreakdownMode ? 'portrait' : 'portrait',
@@ -219,6 +224,10 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
       }),
     [
       db.settings,
+      db.activeAcademicYearId,
+      mode,
+      periodDef.id,
+      isSemesterMode,
       printScope,
       isBreakdownMode,
       breakdownTitlePrefix,
@@ -415,6 +424,7 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
           settings={db.settings}
           scope={printScope}
           docType={mode}
+          periodDateKey={periodDateKey}
           canEdit={canEdit}
           backLabel={directOpen ? 'កាត' : undefined}
           headerExtra={
@@ -494,6 +504,7 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
           settings={db.settings}
           scope={printScope}
           docType={mode}
+          periodDateKey={periodDateKey}
           canEdit={canEdit}
           backLabel={directOpen ? 'កាត' : undefined}
           headerExtra={
@@ -584,6 +595,7 @@ export const ScoreReportSheets: React.FC<ScoreReportSheetsProps> = ({
         settings={db.settings}
         scope={printScope}
         docType={mode}
+        periodDateKey={periodDateKey}
         canEdit={canEdit}
         backLabel={directOpen ? 'កាត' : undefined}
         headerExtra={

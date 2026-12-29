@@ -734,6 +734,137 @@ const PRINT_IDENTITY_KEY = 'krou_smart_print_identity_v2';
 const PRINT_PRESETS_KEY = 'krou_smart_print_presets_v1';
 const PRINT_TEMPLATES_KEY = 'krou_smart_print_templates_v1';
 const PRINT_DEFAULT_TEMPLATES_KEY = 'krou_smart_print_default_templates_v1';
+const PERIOD_REPORT_DATES_KEY = 'krou_smart_period_report_dates_v1';
+
+/** Human-readable Khmer labels for per-report Print Templates. */
+export const PRINT_DOC_TYPE_LABELS: Record<string, string> = {
+  monthly_result: 'លទ្ធផលប្រចាំខែ',
+  monthly_breakdown: 'លទ្ធផលរាយពិន្ទុប្រចាំខែ',
+  semester_exam: 'ប្រឡងឆមាស',
+  semester_breakdown: 'លទ្ធផលរាយពិន្ទុប្រឡងឆមាស',
+  semester_summary: 'ប្រចាំឆមាស',
+  attendance_daily: 'បញ្ជីស្រង់វត្តមាន (ថ្ងៃ)',
+  attendance_weekly: 'បញ្ជីស្រង់វត្តមាន (សប្ដាហ៍)',
+  attendance_monthly: 'បញ្ជីស្រង់វត្តមាន (ខែ)',
+  homeroom_student_list: 'បញ្ជីរាយនាមសិស្ស',
+  homeroom_cleaning_roster: 'វេនសម្អាត',
+  homeroom_class_structure: 'រចនាសម្ព័ន្ធថ្នាក់',
+  homeroom_inventory: 'បញ្ជីសារពើភ័ណ្ឌ',
+  homeroom_ssc_committee: 'គគស',
+  homeroom_teacher_plan: 'ផែនការគ្រូ',
+  report_enrollment: 'ស្ថានភាពចូលរៀន',
+  report_year_end: 'លទ្ធផលប្រចាំឆ្នាំ',
+  report_homeroom_narrative: 'របាយការណ៍បន្ទុកថ្នាក់',
+  report_age_social: 'ស្ថិតិអាយុ & សង្គម',
+};
+
+export function getPrintDocTypeLabel(docType?: string): string {
+  if (!docType) return 'របាយការណ៍នេះ';
+  return PRINT_DOC_TYPE_LABELS[docType] || docType;
+}
+
+/** Saved report issue date keyed per academic year & monthly period (`{academicYearId}::{periodId}`). */
+export interface PeriodReportDateEntry {
+  dateIso: string;
+  placeName?: string;
+  lunarDate?: string;
+  solarDate?: string;
+  updatedAt: string;
+}
+
+export interface PeriodDateKey {
+  academicYearId: string;
+  periodId: string;
+}
+
+function formatPeriodDateStorageKey(academicYearId: string, periodId: string): string {
+  return `${(academicYearId || 'default').trim()}::${(periodId || '').trim()}`;
+}
+
+export function loadAllPeriodReportDates(): Record<string, PeriodReportDateEntry> {
+  try {
+    const raw = localStorage.getItem(PERIOD_REPORT_DATES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, PeriodReportDateEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getPeriodReportDate(
+  academicYearId: string,
+  periodId: string
+): PeriodReportDateEntry | null {
+  if (!periodId) return null;
+  const all = loadAllPeriodReportDates();
+  return all[formatPeriodDateStorageKey(academicYearId, periodId)] || null;
+}
+
+export function savePeriodReportDate(
+  academicYearId: string,
+  periodId: string,
+  entry: { dateIso: string; placeName?: string; lunarDate?: string; solarDate?: string }
+): PeriodReportDateEntry {
+  const cleanIso = (entry.dateIso || getLocalTodayIso()).trim();
+  const cleanPlace = (entry.placeName ?? '').trim();
+  const nextEntry: PeriodReportDateEntry = {
+    dateIso: cleanIso,
+    placeName: cleanPlace,
+    lunarDate: (entry.lunarDate ?? estimateKhmerLunarDate(cleanIso)).trim(),
+    solarDate: (entry.solarDate ?? formatKhmerSolarDate(cleanIso, cleanPlace)).trim(),
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    const all = loadAllPeriodReportDates();
+    all[formatPeriodDateStorageKey(academicYearId, periodId)] = nextEntry;
+    localStorage.setItem(PERIOD_REPORT_DATES_KEY, JSON.stringify(all));
+  } catch {
+    // ignore storage quota errors
+  }
+  return nextEntry;
+}
+
+export function clearPeriodReportDate(academicYearId: string, periodId: string): void {
+  if (!periodId) return;
+  try {
+    const all = loadAllPeriodReportDates();
+    delete all[formatPeriodDateStorageKey(academicYearId, periodId)];
+    localStorage.setItem(PERIOD_REPORT_DATES_KEY, JSON.stringify(all));
+  } catch {
+    // ignore
+  }
+}
+
+/** Maps a YYYY-MM calendar month string to its matching SCORE_PERIODS id. */
+export function matchScorePeriodIdForYearMonth(yearMonth: string): string | null {
+  const m = Number((yearMonth || '').split('-')[1]);
+  switch (m) {
+    case 10:
+      return 'm_oct';
+    case 11:
+      return 'm_nov';
+    case 12:
+      return 'm_dec';
+    case 1:
+      return 'm_jan';
+    case 2:
+      return 'm_feb';
+    case 3:
+      return 'm_mar';
+    case 4:
+    case 5:
+      return 'm_apr_may';
+    case 6:
+      return 'm_jun';
+    case 7:
+      return 'm_jul';
+    case 8:
+      return 'm_aug';
+    default:
+      return null;
+  }
+}
 
 export const BUILT_IN_PRINT_PRESETS: PrintPreset[] = [
   {
@@ -917,6 +1048,7 @@ export function loadSavedPrintConfig(
   scope?: string,
   overrides?: {
     docType?: string;
+    periodDateKey?: PeriodDateKey;
     customTitle?: string;
     customSubtitle?: string;
     homeroomTeacher?: string;
@@ -940,10 +1072,29 @@ export function loadSavedPrintConfig(
     const rawScoped = scope ? localStorage.getItem(getScopedKey(PRINT_CONFIG_KEY, scope)) : null;
     const hasScoped = Boolean(rawScoped);
     const s = rawScoped ? (JSON.parse(rawScoped) as Partial<GlobalPrintConfig>) : {};
-    // Auto-apply Default Template for this docType (or 'global') when no scoped custom edits exist yet (0 clicks on reopen!)
+    // Auto-apply Default Template strictly for THIS report docType (never global!) when no scoped custom edits exist yet.
     const defaultTpl = !hasScoped ? resolveDefaultTemplateForDoc(overrides?.docType) : null;
     const tplSnap = defaultTpl?.snapshot || {};
     const eff = hasScoped ? s : tplSnap;
+
+    // Apply saved per-month report issue date when provided for this monthly period.
+    const savedPeriodDate = overrides?.periodDateKey
+      ? getPeriodReportDate(overrides.periodDateKey.academicYearId, overrides.periodDateKey.periodId)
+      : null;
+    const periodDatePatch: Partial<GlobalPrintConfig> = savedPeriodDate
+      ? {
+          dateIso: savedPeriodDate.dateIso,
+          ...(savedPeriodDate.placeName ? { placeName: savedPeriodDate.placeName } : {}),
+          teacherLunarDate: savedPeriodDate.lunarDate || estimateKhmerLunarDate(savedPeriodDate.dateIso),
+          teacherSolarDate:
+            savedPeriodDate.solarDate ||
+            formatKhmerSolarDate(savedPeriodDate.dateIso, savedPeriodDate.placeName || idn.placeName || base.placeName),
+          principalLunarDate: savedPeriodDate.lunarDate || estimateKhmerLunarDate(savedPeriodDate.dateIso),
+          principalSolarDate:
+            savedPeriodDate.solarDate ||
+            formatKhmerSolarDate(savedPeriodDate.dateIso, savedPeriodDate.placeName || idn.placeName || base.placeName),
+        }
+      : {};
 
     return {
       ...base,
@@ -957,6 +1108,8 @@ export function loadSavedPrintConfig(
       principalNameOverride: idn.principalNameOverride ?? base.principalNameOverride,
       // Apply ONLY this report's scoped edits OR its saved Default Template snapshot
       ...eff,
+      // Apply the month's saved report issue date on top so monthly settings always stay in sync
+      ...periodDatePatch,
       paperSize: eff.paperSize ?? defaultPaper,
       orientation: eff.orientation ?? defaultOrient,
       columnMode: eff.columnMode ?? defaultColMode,
@@ -1132,12 +1285,15 @@ export function setDefaultTemplateForDoc(docType: string, templateId: string | n
 }
 
 export function resolveDefaultTemplateForDoc(docType?: string): PrintTemplate | null {
+  if (!docType || docType === 'global') return null;
   const map = getDefaultTemplateMap();
   const list = loadPrintTemplates();
   if (list.length === 0) return null;
-  const targetId = (docType && map[docType]) || map.global;
+  const targetId = map[docType];
   if (!targetId) return null;
-  return list.find((t) => t.id === targetId) || null;
+  const found = list.find((t) => t.id === targetId);
+  if (!found || found.docType !== docType) return null;
+  return found;
 }
 
 export function exportPrintTemplatesJson(): string {
@@ -1179,9 +1335,15 @@ export function importPrintTemplatesJson(rawJson: string): {
   if (parsed.defaults && typeof parsed.defaults === 'object') {
     try {
       const cur = getDefaultTemplateMap();
+      const filteredIncoming: Record<string, string> = {};
+      Object.entries(parsed.defaults).forEach(([k, v]) => {
+        if (k && k !== 'global' && typeof v === 'string') {
+          filteredIncoming[k] = v;
+        }
+      });
       localStorage.setItem(
         PRINT_DEFAULT_TEMPLATES_KEY,
-        JSON.stringify({ ...cur, ...parsed.defaults })
+        JSON.stringify({ ...cur, ...filteredIncoming })
       );
     } catch {
       // ignore

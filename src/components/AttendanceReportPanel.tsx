@@ -21,7 +21,7 @@ import {
   resolveTeacherContact,
 } from './OfficialPrintFrame';
 import { GlobalPrintModal } from './GlobalPrintModal';
-import { PrintLiveDataField } from '../utils/printConfig';
+import { matchScorePeriodIdForYearMonth, PrintLiveDataField } from '../utils/printConfig';
 import { AttendanceSeatingGrid } from './AttendanceSeatingGrid';
 
 type ReportMode = 'daily' | 'weekly' | 'monthly';
@@ -851,6 +851,15 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
         settings={db.settings}
         scope={`attendance_${mode}_${activeClass.id}`}
         docType={`attendance_${mode}`}
+        periodDateKey={
+          mode === 'monthly'
+            ? {
+                academicYearId: db.activeAcademicYearId,
+                periodId:
+                  matchScorePeriodIdForYearMonth(selectedMonth) || `att_${selectedMonth}`,
+              }
+            : undefined
+        }
         canEdit={canEdit}
         backLabel={directOpen ? 'កាត' : undefined}
         headerExtra={

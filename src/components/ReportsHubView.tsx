@@ -31,7 +31,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { AppSelect } from './ui/SystemControls';
+import { AppDatePicker, AppSelect } from './ui/SystemControls';
 import {
   ActiveSession,
   AppDatabase,
@@ -77,7 +77,17 @@ import {
   resolveTeacherContact,
 } from './OfficialPrintFrame';
 import { GlobalPrintModal } from './GlobalPrintModal';
-import { PrintLiveDataField } from '../utils/printConfig';
+import {
+  clearPeriodReportDate,
+  getPeriodReportDate,
+  PrintLiveDataField,
+  savePeriodReportDate,
+} from '../utils/printConfig';
+import {
+  estimateKhmerLunarDate,
+  formatKhmerSolarDate,
+  getLocalTodayIso,
+} from '../utils/khmerDate';
 import { AttendanceReportPanel } from './AttendanceReportPanel';
 import {
   HomeroomDocKey,
@@ -169,6 +179,57 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   const [printModalTarget, setPrintModalTarget] = useState<
     null | 'enrollment' | 'year_end' | 'homeroom_narrative' | 'age_social'
   >(null);
+
+  // Per-month saved report issue date state (synced with localStorage & Print Studio)
+  const [monthlyDateVersion, setMonthlyDateVersion] = useState(0);
+  const [monthlyDateSavedToast, setMonthlyDateSavedToast] = useState('');
+  const savedPeriodDate = useMemo(
+    () => getPeriodReportDate(db.activeAcademicYearId, selectedPeriodId),
+    [db.activeAcademicYearId, selectedPeriodId, monthlyDateVersion]
+  );
+  const [draftDateIso, setDraftDateIso] = useState<string>(
+    () => getPeriodReportDate(db.activeAcademicYearId, selectedPeriodId)?.dateIso || getLocalTodayIso()
+  );
+  const [draftPlaceName, setDraftPlaceName] = useState<string>(
+    () =>
+      getPeriodReportDate(db.activeAcademicYearId, selectedPeriodId)?.placeName ||
+      db.settings.provinceOrCity ||
+      ''
+  );
+
+  useEffect(() => {
+    const saved = getPeriodReportDate(db.activeAcademicYearId, selectedPeriodId);
+    setDraftDateIso(saved?.dateIso || getLocalTodayIso());
+    setDraftPlaceName(saved?.placeName ?? (db.settings.provinceOrCity || ''));
+  }, [db.activeAcademicYearId, selectedPeriodId, db.settings.provinceOrCity, monthlyDateVersion]);
+
+  const handleSaveMonthlyDate = (nextIso: string, nextPlace: string) => {
+    savePeriodReportDate(db.activeAcademicYearId, selectedPeriodId, {
+      dateIso: nextIso,
+      placeName: nextPlace,
+    });
+    setMonthlyDateVersion((v) => v + 1);
+    const pName = SCORE_PERIODS.find((p) => p.id === selectedPeriodId)?.label || selectedPeriodId;
+    setMonthlyDateSavedToast(`បានរក្សាទុកថ្ងៃចេញ ${pName}`);
+    window.setTimeout(() => setMonthlyDateSavedToast(''), 2200);
+  };
+
+  const handleSelectMonthlyPeriod = (nextPeriodId: string) => {
+    setSelectedPeriodId(nextPeriodId);
+    const def = SCORE_PERIODS.find((p) => p.id === nextPeriodId);
+    if (def?.kind === 'month') {
+      setHonorSource(nextPeriodId);
+      if (def.monthNumber && onChangeAttendanceReportMonth) {
+        const yearMatch = /^(\d{4})-(\d{4})$/.exec(db.activeAcademicYearId || '');
+        const startYear = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear();
+        const endYear = yearMatch ? Number(yearMatch[2]) : startYear + 1;
+        const calYear = def.monthNumber >= 10 ? startYear : endYear;
+        onChangeAttendanceReportMonth(
+          `${calYear}-${String(def.monthNumber).padStart(2, '0')}`
+        );
+      }
+    }
+  };
 
   const { teacherName: resolvedTeacherName, teacherPhone: resolvedTeacherPhone } = useMemo(
     () => resolveTeacherContact(db, activeClass),
@@ -477,7 +538,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
     [db.homeroomReports, activeClass.id]
   );
 
-  type ReportGroupId = 'start_of_year' | 'monthly' | 'semester_annual';
+  type ReportGroupId = 'monthly' | 'start_of_year' | 'semester_annual';
   const reportGroups: Array<{
     id: ReportGroupId;
     num: string;
@@ -497,8 +558,56 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
     }>;
   }> = [
     {
-      id: 'start_of_year',
+      id: 'monthly',
       num: '១',
+      title: 'លទ្ធផលប្រចាំខែ',
+      subtitle: 'លទ្ធផលសិក្សា ពិន្ទុ តារាងកិត្តិយស សៀវភៅតាមដាន និងវត្តមាន',
+      badgeCls: 'bg-emerald-600 text-white',
+      headerBg: 'bg-emerald-50/70 border-emerald-200/80',
+      borderCls: 'border-emerald-200/80 hover:border-emerald-400 hover:bg-emerald-50/30',
+      activePillCls: 'bg-emerald-600 text-white shadow-xs',
+      iconBoxCls: 'bg-emerald-100 text-emerald-700',
+      items: [
+        {
+          key: 'monthly_result',
+          label: 'លទ្ធផល',
+          desc: 'តារាងលទ្ធផល និងចំណាត់ថ្នាក់ប្រចាំខែ (ជាប់ / ធ្លាក់)',
+          stat: periodLabel || 'តាមខែ',
+          icon: <BarChart3 className="h-5 w-5" />,
+        },
+        {
+          key: 'monthly_breakdown',
+          label: 'លទ្ធផលរាយពិន្ទុ',
+          desc: 'តារាងពិន្ទុលម្អិតគ្រប់មុខវិជ្ជាប្រចាំខែ',
+          stat: periodLabel || 'តាមខែ',
+          icon: <Table2 className="h-5 w-5" />,
+        },
+        {
+          key: 'honor_roll',
+          label: 'តារាងកិត្តិយស',
+          desc: 'តារាងកិត្តិយស និងប័ណ្ណសរសើរ (ទាញជារូបភាព ឬ Print)',
+          stat: 'Poster & ប័ណ្ណ',
+          icon: <Crown className="h-5 w-5" />,
+        },
+        {
+          key: 'tracking_book',
+          label: 'សៀវភៅតាមដាន',
+          desc: 'លទ្ធផលពិន្ទុប្រចាំខែ ចំណាត់ថ្នាក់ និងមតិយោបល់តាមសិស្ស',
+          stat: periodLabel || 'តាមខែ',
+          icon: <BookOpen className="h-5 w-5" />,
+        },
+        {
+          key: 'attendance_report',
+          label: 'បញ្ជីស្រង់វត្តមាន',
+          desc: 'ស្រង់វត្តមានប្រចាំថ្ងៃ សប្ដាហ៍ និងខែ ទាំងបញ្ជី និងប្លង់តុ',
+          stat: `វត្តមាន ${attSummary.overallAttendanceRate}%`,
+          icon: <CalendarCheck className="h-5 w-5" />,
+        },
+      ],
+    },
+    {
+      id: 'start_of_year',
+      num: '២',
       title: 'ដើមឆ្នាំ',
       subtitle: 'ឯកសាររៀបចំថ្នាក់ និងស្ថិតិសិស្សដើមឆ្នាំសិក្សា',
       badgeCls: 'bg-indigo-600 text-white',
@@ -562,54 +671,6 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           desc: 'បែងចែកសិស្សតាមក្រុមអាយុ ភេទ និងស្ថានភាពសង្គម',
           stat: `${activeStudents.length} នាក់`,
           icon: <Users className="h-5 w-5" />,
-        },
-      ],
-    },
-    {
-      id: 'monthly',
-      num: '២',
-      title: 'លទ្ធផលប្រចាំខែ',
-      subtitle: 'លទ្ធផលសិក្សា ពិន្ទុ តារាងកិត្តិយស សៀវភៅតាមដាន និងវត្តមាន',
-      badgeCls: 'bg-emerald-600 text-white',
-      headerBg: 'bg-emerald-50/70 border-emerald-200/80',
-      borderCls: 'border-emerald-200/80 hover:border-emerald-400 hover:bg-emerald-50/30',
-      activePillCls: 'bg-emerald-600 text-white shadow-xs',
-      iconBoxCls: 'bg-emerald-100 text-emerald-700',
-      items: [
-        {
-          key: 'monthly_result',
-          label: 'លទ្ធផល',
-          desc: 'តារាងលទ្ធផល និងចំណាត់ថ្នាក់ប្រចាំខែ (ជាប់ / ធ្លាក់)',
-          stat: periodLabel || 'តាមខែ',
-          icon: <BarChart3 className="h-5 w-5" />,
-        },
-        {
-          key: 'monthly_breakdown',
-          label: 'លទ្ធផលរាយពិន្ទុ',
-          desc: 'តារាងពិន្ទុលម្អិតគ្រប់មុខវិជ្ជាប្រចាំខែ',
-          stat: periodLabel || 'តាមខែ',
-          icon: <Table2 className="h-5 w-5" />,
-        },
-        {
-          key: 'honor_roll',
-          label: 'តារាងកិត្តិយស',
-          desc: 'តារាងកិត្តិយស និងប័ណ្ណសរសើរ (ទាញជារូបភាព ឬ Print)',
-          stat: 'Poster & ប័ណ្ណ',
-          icon: <Crown className="h-5 w-5" />,
-        },
-        {
-          key: 'tracking_book',
-          label: 'សៀវភៅតាមដាន',
-          desc: 'លទ្ធផលពិន្ទុប្រចាំខែ ចំណាត់ថ្នាក់ និងមតិយោបល់តាមសិស្ស',
-          stat: periodLabel || 'តាមខែ',
-          icon: <BookOpen className="h-5 w-5" />,
-        },
-        {
-          key: 'attendance_report',
-          label: 'បញ្ជីស្រង់វត្តមាន',
-          desc: 'ស្រង់វត្តមានប្រចាំថ្ងៃ សប្ដាហ៍ និងខែ ទាំងបញ្ជី និងប្លង់តុ',
-          stat: `វត្តមាន ${attSummary.overallAttendanceRate}%`,
-          icon: <CalendarCheck className="h-5 w-5" />,
         },
       ],
     },
@@ -678,7 +739,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
   ];
 
   const activeGroup =
-    reportGroups.find((g) => g.items.some((i) => i.key === activeReport)) || reportGroups[1];
+    reportGroups.find((g) => g.items.some((i) => i.key === activeReport)) || reportGroups[0];
   const activeReportMeta = reportItems.find((i) => i.key === activeReport);
 
   const openReportCard = (key: ReportSectionKey) => {
@@ -1248,6 +1309,104 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                   {group.items.length} របាយការណ៍
                 </span>
               </div>
+
+              {/* Monthly Report Settings Bar (Select Period + Save Per-Month Issue Date) */}
+              {group.id === 'monthly' && (
+                <div className="border-b border-emerald-200/70 bg-emerald-50/35 px-3.5 sm:px-4 py-3 space-y-2">
+                  <div className="flex flex-col lg:flex-row lg:items-end gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-1 min-w-0">
+                      <label className="space-y-1 min-w-0">
+                        <span className="text-[10.5px] font-extrabold text-emerald-900">
+                          ខែ / វគ្គចេញរបាយការណ៍
+                        </span>
+                        <AppSelect
+                          value={selectedPeriodId}
+                          onChange={handleSelectMonthlyPeriod}
+                          title="ជ្រើសខែចេញរបាយការណ៍"
+                          options={SCORE_PERIODS.map((p) => ({
+                            value: p.id,
+                            label: p.label,
+                            group: getScorePeriodGroupLabel(p),
+                          }))}
+                          className="w-full max-w-full rounded-xl border border-emerald-300 bg-white px-2.5 py-2 text-xs font-extrabold text-emerald-950"
+                        />
+                      </label>
+
+                      <label className="space-y-1 min-w-0">
+                        <span className="text-[10.5px] font-extrabold text-emerald-900">
+                          កាលបរិច្ឆេទចេញរបាយការណ៍ ({periodLabel})
+                        </span>
+                        <AppDatePicker
+                          value={draftDateIso}
+                          onChange={(iso) => {
+                            setDraftDateIso(iso);
+                            handleSaveMonthlyDate(iso, draftPlaceName);
+                          }}
+                          className="w-full rounded-xl border border-emerald-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-900"
+                        />
+                      </label>
+
+                      <label className="space-y-1 min-w-0">
+                        <span className="text-[10.5px] font-extrabold text-emerald-900">
+                          ទីកន្លែង
+                        </span>
+                        <input
+                          type="text"
+                          value={draftPlaceName}
+                          onChange={(e) => setDraftPlaceName(e.target.value)}
+                          placeholder="ឧ. ក្រុងសំពៅពូន ខេត្តកណ្ដាល"
+                          className="w-full rounded-xl border border-emerald-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:border-emerald-500"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleSaveMonthlyDate(draftDateIso, draftPlaceName)}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-700 active:scale-[0.98] transition"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>រក្សាទុកថ្ងៃខែ</span>
+                      </button>
+                      {savedPeriodDate && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearPeriodReportDate(db.activeAcademicYearId, selectedPeriodId);
+                            setMonthlyDateVersion((v) => v + 1);
+                          }}
+                          title="សម្អាតកាលបរិច្ឆេទដែលបានរក្សាទុក"
+                          className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100"
+                        >
+                          ↺
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                    <div className="text-slate-600 min-w-0 truncate">
+                      <span className="font-bold text-emerald-900">ថ្ងៃខ្មែរ៖ </span>
+                      <span>{estimateKhmerLunarDate(draftDateIso)}</span>
+                      <span className="mx-1.5 text-slate-300">|</span>
+                      <span>{formatKhmerSolarDate(draftDateIso, draftPlaceName)}</span>
+                    </div>
+                    {monthlyDateSavedToast ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 font-extrabold text-emerald-800 shrink-0">
+                        <CheckCircle2 className="h-3 w-3" />
+                        {monthlyDateSavedToast}
+                      </span>
+                    ) : savedPeriodDate ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-white border border-emerald-200 px-2 py-0.5 font-bold text-emerald-700 shrink-0">
+                        ✓ បានរក្សាទុកសម្រាប់ {periodLabel}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400 shrink-0">មិនទាន់កំណត់ថ្ងៃផ្ទាល់ខ្លួន</span>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-3.5 sm:p-4">
                 {group.items.map((item) => (

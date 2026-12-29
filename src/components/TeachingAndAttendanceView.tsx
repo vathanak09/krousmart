@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Calendar,
+  CalendarOff,
   CheckSquare,
   Clock,
   Edit3,
@@ -32,6 +33,11 @@ import {
   resolveTimetableRowForSlot,
 } from '../utils/constants';
 import { AppDatePicker, AppSelect } from './ui/SystemControls';
+import {
+  getAttendanceDayOffInfo,
+  getCambodiaTodayIso,
+  parseLocalIsoDate,
+} from '../utils/cambodiaHolidays';
 
 export interface TimetableViewRequest {
   subTab?: 'logs' | 'timetable';
@@ -112,10 +118,14 @@ function getSubjectChipStyle(sub?: SubjectConfig): string {
 }
 
 function getDateIsoForWeekday(dayOfWeek: 1 | 2 | 3 | 4 | 5 | 6): string {
-  const now = new Date();
-  const jsDay = now.getDay(); // 0=Sun, 1=Mon..6=Sat
+  const today = parseLocalIsoDate(getCambodiaTodayIso()) || new Date();
+  const jsDay = today.getDay(); // 0=Sun, 1=Mon..6=Sat
   const mondayOffset = jsDay === 0 ? -6 : 1 - jsDay;
-  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + mondayOffset + (dayOfWeek - 1));
+  const target = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() + mondayOffset + (dayOfWeek - 1)
+  );
   const y = target.getFullYear();
   const m = String(target.getMonth() + 1).padStart(2, '0');
   const d = String(target.getDate()).padStart(2, '0');
@@ -231,12 +241,15 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
       .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
   }, [db.teachingLogs, activeClass.id, subjectFilter]);
 
+  const todayIso = getCambodiaTodayIso();
+  const todayDayOffInfo = useMemo(() => getAttendanceDayOffInfo(todayIso), [todayIso]);
+
   const openNewLog = () => {
     setEditingLog({
       id: `log_${Date.now()}`,
       classId: activeClass.id,
       subjectId: activeClass.subjects[0]?.id || '',
-      date: new Date().toISOString().slice(0, 10),
+      date: getCambodiaTodayIso(),
       timeSlot: '07:00 - 08:00',
       chapter: '',
       lessonTitle: '',
@@ -665,6 +678,35 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
       {/* ==================== WEEKLY TIMETABLE GRID (CLASSROOM & TEACHER FORMAT MATCHING SCHOOL SCHEDULE) ==================== */}
       {subTab === 'timetable' && (
         <div className="space-y-3">
+          {todayDayOffInfo.isDayOff && (
+            <div
+              className={`no-print flex items-start gap-2 rounded-2xl border px-3.5 py-2.5 text-xs min-w-0 ${
+                todayDayOffInfo.isPublicHoliday
+                  ? 'border-amber-300 bg-amber-50 text-amber-950'
+                  : 'border-rose-200 bg-rose-50/80 text-rose-950'
+              }`}
+            >
+              <CalendarOff className="h-4 w-4 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                      todayDayOffInfo.isPublicHoliday
+                        ? 'bg-amber-200 text-amber-900'
+                        : 'bg-rose-200 text-rose-900'
+                    }`}
+                  >
+                    {todayDayOffInfo.badgeLabel}
+                  </span>
+                  <span className="font-mono text-[11px] font-bold opacity-75">{todayIso}</span>
+                </div>
+                <p className="font-bold mt-0.5 break-words">
+                  ថ្ងៃនេះ៖ {todayDayOffInfo.primaryLabel} — មិនចាំបាច់ចុះវត្តមានទេ។
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Mode Switcher + Teacher Selector */}
           <div className="no-print flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -932,14 +974,30 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                           <th className="w-[86px] border-r border-slate-700 py-2.5 px-2 font-extrabold text-slate-900">
                             ម៉ោង
                           </th>
-                          {DAYS_OF_WEEK_KH.map((d) => (
-                            <th
-                              key={d.id}
-                              className="border-r last:border-r-0 border-slate-700 py-2.5 px-1.5 font-extrabold text-slate-900"
-                            >
-                              {d.short}
-                            </th>
-                          ))}
+                          {DAYS_OF_WEEK_KH.map((d) => {
+                            const wIso = getDateIsoForWeekday(d.id);
+                            const wInfo = getAttendanceDayOffInfo(wIso);
+                            return (
+                              <th
+                                key={d.id}
+                                title={wInfo.isPublicHoliday ? `${wIso}: ${wInfo.primaryLabel}` : undefined}
+                                className={`border-r last:border-r-0 border-slate-700 py-2.5 px-1.5 font-extrabold ${
+                                  wInfo.isPublicHoliday
+                                    ? 'bg-amber-50/80 text-amber-950 print:bg-white print:text-slate-900'
+                                    : 'text-slate-900'
+                                }`}
+                              >
+                                <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
+                                  <span>{d.short}</span>
+                                  {wInfo.isPublicHoliday && (
+                                    <span className="no-print rounded bg-amber-200/90 px-1 py-0.2 text-[9px] font-extrabold text-amber-950">
+                                      បុណ្យ
+                                    </span>
+                                  )}
+                                </div>
+                              </th>
+                            );
+                          })}
                         </tr>
                       </thead>
                       <tbody>
@@ -1564,24 +1622,35 @@ export const TeachingAndAttendanceView: React.FC<TeachingAndAttendanceViewProps>
                 </div>
               )}
 
-              {cellModal.existingSlotId && onTakeAttendanceForSlot && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onTakeAttendanceForSlot({
-                      classId: targetCls.id,
-                      date: getDateIsoForWeekday(cellModal.dayOfWeek),
-                      session: cellModal.row.session,
-                      periodSlot: cellModal.row.slotId,
-                      subjectId: cellModal.subjectId,
-                    });
-                    setCellModal(null);
-                  }}
-                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 py-2.5 px-4 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100"
-                >
-                  <CheckSquare className="h-4 w-4" /> ស្រង់វត្តមានម៉ោងនេះ ({cellModal.row.timeLabel}) →
-                </button>
-              )}
+              {cellModal.existingSlotId && onTakeAttendanceForSlot && (() => {
+                const slotDateIso = getDateIsoForWeekday(cellModal.dayOfWeek);
+                const slotDayOff = getAttendanceDayOffInfo(slotDateIso);
+                return (
+                  <div className="space-y-1.5">
+                    {slotDayOff.isDayOff && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900 break-words">
+                        សម្គាល់៖ ថ្ងៃ {slotDateIso} ជា <strong>{slotDayOff.primaryLabel}</strong> (ថ្ងៃឈប់សម្រាក — មិនចាំបាច់ចុះវត្តមានទេ)។
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onTakeAttendanceForSlot({
+                          classId: targetCls.id,
+                          date: slotDateIso,
+                          session: cellModal.row.session,
+                          periodSlot: cellModal.row.slotId,
+                          subjectId: cellModal.subjectId,
+                        });
+                        setCellModal(null);
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 py-2.5 px-4 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      <CheckSquare className="h-4 w-4" /> ស្រង់វត្តមានម៉ោងនេះ ({cellModal.row.timeLabel}) →
+                    </button>
+                  </div>
+                );
+              })()}
             </form>
           </div>
         );

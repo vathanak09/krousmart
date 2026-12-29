@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Calendar,
+  CalendarOff,
   ChevronLeft,
   ChevronRight,
   Grid,
@@ -9,6 +10,15 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { AppDatabase, AttendanceRecord, Classroom } from '../types';
+import {
+  getAttendanceDayOffInfo,
+  getCambodiaTodayIso,
+  getHolidaysInMonth,
+  getLunarMissingNotice,
+  hasOfficialLunarHolidaysForYear,
+  isSundayIsoDate,
+  parseLocalIsoDate,
+} from '../utils/cambodiaHolidays';
 import {
   isDoubleSessionIsoDate,
   normalizeDoubleSessionWeekdays,
@@ -39,17 +49,8 @@ interface AttendanceReportPanelProps {
   onBackToHub?: () => void;
 }
 
-function getLocalTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
 function parseIsoDate(iso: string): Date {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(y || 2026, (m || 1) - 1, d || 1);
+  return parseLocalIsoDate(iso) || parseLocalIsoDate(getCambodiaTodayIso()) || new Date(2026, 0, 1);
 }
 
 function toIsoDate(date: Date): string {
@@ -113,7 +114,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
   directOpen = false,
   onBackToHub,
 }) => {
-  const todayIso = getLocalTodayIso();
+  const todayIso = getCambodiaTodayIso();
   const [mode, setMode] = useState<ReportMode>('daily');
   const [dailyLayout, setDailyLayout] = useState<'list' | 'seating'>('list');
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
@@ -131,7 +132,21 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
     () => normalizeDoubleSessionWeekdays(db.settings.editLocks?.doubleSessionWeekdays),
     [db.settings.editLocks?.doubleSessionWeekdays]
   );
+  const selectedDayOffInfo = useMemo(
+    () => getAttendanceDayOffInfo(selectedDate),
+    [selectedDate]
+  );
   const isSelectedDateDouble = isDoubleSessionIsoDate(selectedDate, doubleSessionWeekdays);
+  const monthHolidays = useMemo(
+    () => getHolidaysInMonth(selectedMonth),
+    [selectedMonth]
+  );
+  const monthHolidayMap = useMemo(
+    () => new Map(monthHolidays.map((h) => [h.iso, h])),
+    [monthHolidays]
+  );
+  const selectedMonthYear = Number(selectedMonth.slice(0, 4)) || Number(todayIso.slice(0, 4));
+  const selectedMonthHasLunar = hasOfficialLunarHolidaysForYear(selectedMonthYear);
 
   const classStudents = useMemo(
     () =>
@@ -196,6 +211,14 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
 
   // WEEKLY calculations (Mon–Sat)
   const weekDays = useMemo(() => getWeekDaysMonToSat(selectedDate), [selectedDate]);
+  const weekDayOffs = useMemo(
+    () => weekDays.map((d) => getAttendanceDayOffInfo(d.iso)),
+    [weekDays]
+  );
+  const weekHolidays = useMemo(
+    () => weekDayOffs.filter((info) => info.isPublicHoliday),
+    [weekDayOffs]
+  );
   const weeklyData = useMemo(() => {
     const rows = classStudents.map((stu) => {
       let present = 0;
@@ -274,7 +297,38 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
       {/* DAILY VIEW */}
       {mode === 'daily' && (
         <div className="space-y-4">
-          {isSelectedDateDouble && (
+          {selectedDayOffInfo.isDayOff && dailyData.hasRecord && (
+            <div
+              className={`flex flex-wrap items-start gap-2 rounded-xl border px-3 py-2.5 text-xs min-w-0 ${
+                selectedDayOffInfo.isPublicHoliday
+                  ? 'border-amber-300 bg-amber-50 text-amber-950'
+                  : 'border-rose-200 bg-rose-50/80 text-rose-950'
+              }`}
+            >
+              <CalendarOff className="h-4 w-4 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                      selectedDayOffInfo.isPublicHoliday
+                        ? 'bg-amber-200 text-amber-900'
+                        : 'bg-rose-200 text-rose-900'
+                    }`}
+                  >
+                    {selectedDayOffInfo.badgeLabel}
+                  </span>
+                  <span className="font-extrabold break-words">
+                    {selectedDayOffInfo.primaryLabel}
+                  </span>
+                </div>
+                <p className="text-[11px] opacity-85 mt-0.5 break-words">
+                  មានកំណត់ត្រាវត្តមានចាស់ ({dailyData.recordCount} កំណត់ត្រា) លើថ្ងៃឈប់សម្រាកនេះ — រក្សាទុកបង្ហាញតាមធម្មតា។
+                </p>
+              </div>
+            </div>
+          )}
+
+          {isSelectedDateDouble && !selectedDayOffInfo.isDayOff && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] font-bold text-sky-900">
               <span>ថ្ងៃរៀន ២ ពេល (ព្រឹក & រសៀល)</span>
               <span className="text-sky-700">
@@ -313,9 +367,38 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
           </div>
 
           {!dailyData.hasRecord ? (
-            <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center text-xs text-slate-500">
-              មិនទាន់មានការស្រង់វត្តមានសម្រាប់ថ្ងៃ <strong>{selectedDate}</strong> ទេ។
-            </div>
+            selectedDayOffInfo.isDayOff ? (
+              <div
+                className={`rounded-2xl border p-6 text-center space-y-1.5 min-w-0 ${
+                  selectedDayOffInfo.isPublicHoliday
+                    ? 'border-amber-300 bg-amber-50 text-amber-950'
+                    : 'border-rose-200 bg-rose-50/70 text-rose-950'
+                }`}
+              >
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl bg-white/80 shadow-2xs">
+                  <CalendarOff
+                    className={`h-5 w-5 ${
+                      selectedDayOffInfo.isPublicHoliday ? 'text-amber-700' : 'text-rose-600'
+                    }`}
+                  />
+                </div>
+                <p className="text-sm font-extrabold break-words">
+                  {selectedDayOffInfo.primaryLabel}
+                </p>
+                <p className="text-xs font-semibold opacity-85 break-words">
+                  ថ្ងៃទី <strong>{selectedDate}</strong> ជាថ្ងៃឈប់សម្រាក — មិនចាំបាច់ចុះវត្តមានទេ។
+                </p>
+                {!selectedDayOffInfo.hasOfficialLunarTable && (
+                  <p className="text-[11px] opacity-75 break-words">
+                    {getLunarMissingNotice(Number(selectedDate.slice(0, 4)))}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center text-xs text-slate-500">
+                មិនទាន់មានការស្រង់វត្តមានសម្រាប់ថ្ងៃ <strong>{selectedDate}</strong> ទេ។
+              </div>
+            )
           ) : (
             <div className="space-y-3">
               {!isPrintPreview && (
@@ -446,13 +529,20 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
       {/* WEEKLY VIEW */}
       {mode === 'weekly' && (
         <div className="space-y-2">
-          <p className="text-[11px] text-slate-500">
-            ថ្ងៃបានស្រង់ក្នុងសប្តាហ៍៖{' '}
-            <strong className="text-slate-900">{weeklyData.recordedDays} / 6 ថ្ងៃ</strong> •{' '}
-            <span className="text-emerald-700 font-bold">✓ = មក</span> •{' '}
-            <span className="text-amber-700 font-bold">P = ច្បាប់</span> •{' '}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
+            <span>
+              ថ្ងៃបានស្រង់ក្នុងសប្តាហ៍៖{' '}
+              <strong className="text-slate-900">{weeklyData.recordedDays} / 6 ថ្ងៃ</strong>
+            </span>
+            <span>•</span>
+            <span className="text-emerald-700 font-bold">✓ = មក</span>
+            <span>•</span>
+            <span className="text-amber-700 font-bold">P = ច្បាប់</span>
+            <span>•</span>
             <span className="text-rose-700 font-bold">A = អត់ច្បាប់</span>
-          </p>
+            <span>•</span>
+            <span className="text-rose-600 font-semibold">ថ្ងៃអាទិត្យជាថ្ងៃឈប់សម្រាកប្រចាំសប្តាហ៍</span>
+          </div>
           <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
             <table className="w-full text-xs border-collapse">
               <thead>
@@ -466,25 +556,38 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
                     គោត្តនាម និងនាម
                   </th>
                   <th className="p-2 border border-slate-200 text-center w-12">ភេទ</th>
-                  {weekDays.map((d) => {
+                  {weekDays.map((d, dIdx) => {
                     const isDouble = isDoubleSessionIsoDate(d.iso, doubleSessionWeekdays);
+                    const wDayOff = weekDayOffs[dIdx];
+                    const isHoliday = Boolean(wDayOff?.isPublicHoliday);
                     return (
                       <th
                         key={d.iso}
-                        className="p-1.5 border border-slate-200 text-center min-w-[44px]"
+                        title={isHoliday ? wDayOff.primaryLabel : undefined}
+                        className={`p-1.5 border border-slate-200 text-center min-w-[44px] ${
+                          isHoliday ? 'bg-amber-50/80 text-amber-900' : ''
+                        }`}
                       >
                         <div className="flex items-center justify-center gap-0.5">
                           <span>{d.label}</span>
-                          {isDouble && (
-                            <span
-                              title="ថ្ងៃរៀន ២ ពេល (ព្រឹក/រសៀល)"
-                              className="rounded bg-sky-100 px-1 text-[8.5px] font-extrabold text-sky-700"
-                            >
-                              2×
+                          {isHoliday ? (
+                            <span className="rounded bg-amber-200/80 px-1 text-[8px] font-extrabold text-amber-900">
+                              បុណ្យ
                             </span>
+                          ) : (
+                            isDouble && (
+                              <span
+                                title="ថ្ងៃរៀន ២ ពេល (ព្រឹក/រសៀល)"
+                                className="rounded bg-sky-100 px-1 text-[8.5px] font-extrabold text-sky-700"
+                              >
+                                2×
+                              </span>
+                            )
                           )}
                         </div>
-                        <div className="text-[9.5px] font-normal text-slate-500">{d.dayNum}</div>
+                        <div className={`text-[9.5px] font-normal ${isHoliday ? 'text-amber-800' : 'text-slate-500'}`}>
+                          {d.dayNum}
+                        </div>
                       </th>
                     );
                   })}
@@ -521,26 +624,33 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
                         {r.stu.fullNameKh}
                       </td>
                       <td className="p-1.5 border border-slate-200 text-center">{r.stu.gender}</td>
-                      {r.cells.map((st, ci) => (
-                        <td
-                          key={ci}
-                          className="p-1.5 border border-slate-200 text-center font-extrabold"
-                        >
-                          {st === 'present' ? (
-                            <span className="text-emerald-600">✓</span>
-                          ) : st === 'permission' ? (
-                            <span className="inline-block rounded bg-amber-100 px-1.5 text-amber-800">
-                              P
-                            </span>
-                          ) : st === 'absent' ? (
-                            <span className="inline-block rounded bg-rose-100 px-1.5 text-rose-800">
-                              A
-                            </span>
-                          ) : (
-                            <span className="text-slate-300">·</span>
-                          )}
-                        </td>
-                      ))}
+                      {r.cells.map((st, ci) => {
+                        const isHolidayCol = Boolean(weekDayOffs[ci]?.isPublicHoliday);
+                        return (
+                          <td
+                            key={ci}
+                            className={`p-1.5 border border-slate-200 text-center font-extrabold ${
+                              isHolidayCol ? 'bg-amber-50/60' : ''
+                            }`}
+                          >
+                            {st === 'present' ? (
+                              <span className="text-emerald-600">✓</span>
+                            ) : st === 'permission' ? (
+                              <span className="inline-block rounded bg-amber-100 px-1.5 text-amber-800">
+                                P
+                              </span>
+                            ) : st === 'absent' ? (
+                              <span className="inline-block rounded bg-rose-100 px-1.5 text-rose-800">
+                                A
+                              </span>
+                            ) : isHolidayCol ? (
+                              <span className="text-amber-500 font-bold">—</span>
+                            ) : (
+                              <span className="text-slate-300">·</span>
+                            )}
+                          </td>
+                        );
+                      })}
                       <td className="p-1.5 border border-slate-200 text-center font-bold text-emerald-700 bg-emerald-50/30">
                         {r.present}
                       </td>
@@ -559,116 +669,207 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
               </tbody>
             </table>
           </div>
+          {weekHolidays.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2 text-[11px] text-amber-950 space-y-0.5 min-w-0">
+              <p className="font-extrabold">ថ្ងៃបុណ្យជាតិក្នុងសប្តាហ៍នេះ៖</p>
+              {weekHolidays.map((h) => (
+                <p key={h.iso} className="break-words">
+                  • <strong>{h.iso}</strong>៖ {h.primaryLabel}
+                </p>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
       {/* MONTHLY VIEW */}
       {mode === 'monthly' && (
-        <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
-          <table className="w-full text-[11px] border-collapse">
-            <thead>
-              <tr className="bg-slate-100 text-slate-700">
-                <th className="p-1 border border-slate-200 text-center w-8">ល.រ</th>
-                <th
-                  className={`p-1.5 border border-slate-200 text-left min-w-[120px] bg-slate-100 ${
-                    isPrintPreview ? '' : 'sticky left-0 z-10'
-                  }`}
-                >
-                  គោត្តនាម និងនាម
-                </th>
-                {monthlyData.days.map((d) => {
-                  const isDouble = isDoubleSessionIsoDate(d.iso, doubleSessionWeekdays);
-                  return (
-                    <th
-                      key={d.iso}
-                      title={isDouble ? 'ថ្ងៃរៀន ២ ពេល (ព្រឹក/រសៀល)' : undefined}
-                      className={`p-0.5 border border-slate-200 text-center min-w-[18px] text-[10px] ${
-                        isDouble ? 'bg-sky-50 text-sky-800' : ''
-                      }`}
-                    >
-                      <div>{d.dayNum}</div>
-                      {isDouble && (
-                        <div className="text-[7px] leading-none font-extrabold text-sky-600">
-                          2×
-                        </div>
-                      )}
-                    </th>
-                  );
-                })}
-                <th className="p-1 border border-slate-200 text-center bg-emerald-50 text-emerald-800">
-                  ✓
-                </th>
-                <th className="p-1 border border-slate-200 text-center bg-amber-50 text-amber-800">
-                  P
-                </th>
-                <th className="p-1 border border-slate-200 text-center bg-rose-50 text-rose-800">
-                  A
-                </th>
-                <th className="p-1 border border-slate-200 text-center">%</th>
-              </tr>
-            </thead>
-            <tbody>
-              {monthlyData.rows.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={monthlyData.days.length + 6}
-                    className="p-6 text-center text-xs text-slate-500"
+        <div className="space-y-2.5">
+          <div className={isPrintPreview ? '' : 'overflow-x-auto'}>
+            <table className="w-full text-[11px] border-collapse">
+              <thead>
+                <tr className="bg-slate-100 text-slate-700">
+                  <th className="p-1 border border-slate-200 text-center w-8">ល.រ</th>
+                  <th
+                    className={`p-1.5 border border-slate-200 text-left min-w-[120px] bg-slate-100 ${
+                      isPrintPreview ? '' : 'sticky left-0 z-10'
+                    }`}
                   >
-                    មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។
-                  </td>
+                    គោត្តនាម និងនាម
+                  </th>
+                  {monthlyData.days.map((d) => {
+                    const isDouble = isDoubleSessionIsoDate(d.iso, doubleSessionWeekdays);
+                    const holidayEntry = monthHolidayMap.get(d.iso);
+                    const isSun = isSundayIsoDate(d.iso);
+                    const isHol = Boolean(holidayEntry);
+                    const headerClass = isHol
+                      ? 'bg-amber-50/80 text-amber-900'
+                      : isSun
+                      ? 'bg-rose-50/70 text-rose-700'
+                      : isDouble
+                      ? 'bg-sky-50 text-sky-800'
+                      : '';
+                    const headerTitle = isHol
+                      ? `${isSun ? 'ថ្ងៃអាទិត្យ • ' : ''}${holidayEntry!.label}`
+                      : isSun
+                      ? 'ថ្ងៃអាទិត្យ (សម្រាកប្រចាំសប្តាហ៍)'
+                      : isDouble
+                      ? 'ថ្ងៃរៀន ២ ពេល (ព្រឹក/រសៀល)'
+                      : undefined;
+                    return (
+                      <th
+                        key={d.iso}
+                        title={headerTitle}
+                        className={`p-0.5 border border-slate-200 text-center min-w-[18px] text-[10px] ${headerClass}`}
+                      >
+                        <div>{d.dayNum}</div>
+                        {isHol ? (
+                          <div className="text-[7px] leading-none font-extrabold text-amber-700">
+                            {isSun ? 'អា+' : 'ប'}
+                          </div>
+                        ) : isSun ? (
+                          <div className="text-[7px] leading-none font-extrabold text-rose-500">
+                            អា
+                          </div>
+                        ) : (
+                          isDouble && (
+                            <div className="text-[7px] leading-none font-extrabold text-sky-600">
+                              2×
+                            </div>
+                          )
+                        )}
+                      </th>
+                    );
+                  })}
+                  <th className="p-1 border border-slate-200 text-center bg-emerald-50 text-emerald-800">
+                    ✓
+                  </th>
+                  <th className="p-1 border border-slate-200 text-center bg-amber-50 text-amber-800">
+                    P
+                  </th>
+                  <th className="p-1 border border-slate-200 text-center bg-rose-50 text-rose-800">
+                    A
+                  </th>
+                  <th className="p-1 border border-slate-200 text-center">%</th>
                 </tr>
-              ) : (
-                monthlyData.rows.map((r, idx) => (
-                  <tr key={r.stu.id} className="hover:bg-slate-50/70">
-                    <td className="p-1 border border-slate-200 text-center text-slate-500">
-                      {idx + 1}
-                    </td>
+              </thead>
+              <tbody>
+                {monthlyData.rows.length === 0 ? (
+                  <tr>
                     <td
-                      className={`p-1 border border-slate-200 font-bold text-slate-900 bg-white whitespace-nowrap ${
-                        isPrintPreview ? '' : 'sticky left-0'
-                      }`}
+                      colSpan={monthlyData.days.length + 6}
+                      className="p-6 text-center text-xs text-slate-500"
                     >
-                      {r.stu.fullNameKh}
+                      មិនទាន់មានសិស្សនៅក្នុង {activeClass.name} ទេ។
                     </td>
-                    {r.cells.map((st, ci) => (
+                  </tr>
+                ) : (
+                  monthlyData.rows.map((r, idx) => (
+                    <tr key={r.stu.id} className="hover:bg-slate-50/70">
+                      <td className="p-1 border border-slate-200 text-center text-slate-500">
+                        {idx + 1}
+                      </td>
                       <td
-                        key={ci}
-                        className={`p-0.5 border border-slate-200 text-center font-bold text-[10px] ${
+                        className={`p-1 border border-slate-200 font-bold text-slate-900 bg-white whitespace-nowrap ${
+                          isPrintPreview ? '' : 'sticky left-0'
+                        }`}
+                      >
+                        {r.stu.fullNameKh}
+                      </td>
+                      {r.cells.map((st, ci) => {
+                        const dIso = monthlyData.days[ci]?.iso || '';
+                        const isHol = monthHolidayMap.has(dIso);
+                        const isSun = isSundayIsoDate(dIso);
+                        const cellBgClass =
                           st === 'absent'
                             ? 'bg-rose-100 text-rose-800'
                             : st === 'permission'
                             ? 'bg-amber-100 text-amber-800'
                             : st === 'present'
-                            ? 'text-emerald-600'
-                            : 'text-slate-200'
-                        }`}
-                      >
-                        {st === 'absent'
-                          ? 'A'
-                          : st === 'permission'
-                          ? 'P'
-                          : st === 'present'
-                          ? '✓'
-                          : '·'}
+                            ? isHol
+                              ? 'bg-amber-50/50 text-emerald-700'
+                              : isSun
+                              ? 'bg-rose-50/40 text-emerald-700'
+                              : 'text-emerald-600'
+                            : isHol
+                            ? 'bg-amber-50/80 text-amber-500'
+                            : isSun
+                            ? 'bg-rose-50/70 text-rose-400'
+                            : 'text-slate-200';
+                        return (
+                          <td
+                            key={ci}
+                            className={`p-0.5 border border-slate-200 text-center font-bold text-[10px] ${cellBgClass}`}
+                          >
+                            {st === 'absent'
+                              ? 'A'
+                              : st === 'permission'
+                              ? 'P'
+                              : st === 'present'
+                              ? '✓'
+                              : isHol || isSun
+                              ? '—'
+                              : '·'}
+                          </td>
+                        );
+                      })}
+                      <td className="p-1 border border-slate-200 text-center font-bold text-emerald-700 bg-emerald-50/30">
+                        {r.present}
                       </td>
-                    ))}
-                    <td className="p-1 border border-slate-200 text-center font-bold text-emerald-700 bg-emerald-50/30">
-                      {r.present}
-                    </td>
-                    <td className="p-1 border border-slate-200 text-center font-bold text-amber-700 bg-amber-50/30">
-                      {r.permission}
-                    </td>
-                    <td className="p-1 border border-slate-200 text-center font-bold text-rose-700 bg-rose-50/30">
-                      {r.absent}
-                    </td>
-                    <td className="p-1 border border-slate-200 text-center font-extrabold">
-                      {r.total > 0 ? `${r.rate}%` : '—'}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                      <td className="p-1 border border-slate-200 text-center font-bold text-amber-700 bg-amber-50/30">
+                        {r.permission}
+                      </td>
+                      <td className="p-1 border border-slate-200 text-center font-bold text-rose-700 bg-rose-50/30">
+                        {r.absent}
+                      </td>
+                      <td className="p-1 border border-slate-200 text-center font-extrabold">
+                        {r.total > 0 ? `${r.rate}%` : '—'}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[11px] text-slate-700 min-w-0">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1">
+                <span className="inline-block h-3 w-3 rounded-xs border border-rose-200 bg-rose-50" />
+                <span><strong>អា</strong> = ថ្ងៃអាទិត្យ (សម្រាកប្រចាំសប្តាហ៍)</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="inline-block h-3 w-3 rounded-xs border border-amber-300 bg-amber-50" />
+                <span><strong>ប</strong> = ថ្ងៃបុណ្យជាតិ</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="inline-block h-3 w-3 rounded-xs border border-sky-200 bg-sky-50" />
+                <span><strong>2×</strong> = ថ្ងៃរៀន ២ ពេល</span>
+              </span>
+            </div>
+
+            {monthHolidays.length > 0 ? (
+              <div className="pt-1 border-t border-slate-200/80 space-y-0.5">
+                <p className="font-extrabold text-amber-900">
+                  ថ្ងៃបុណ្យជាតិក្នុងខែ {selectedMonth} ({monthHolidays.length} ថ្ងៃ)៖
+                </p>
+                {monthHolidays.map((h) => (
+                  <p key={h.iso} className="text-slate-700 break-words">
+                    • <strong className="font-mono">{h.iso}</strong>៖ {h.label}
+                    {h.isSunday ? ' (ជាន់ថ្ងៃអាទិត្យ)' : ''}
+                  </p>
+                ))}
+              </div>
+            ) : (
+              <p className="text-slate-500">គ្មានថ្ងៃបុណ្យជាតិក្នុងខែ {selectedMonth} ទេ។</p>
+            )}
+
+            {!selectedMonthHasLunar && (
+              <p className="text-[10.5px] font-semibold text-amber-800 break-words">
+                {getLunarMissingNotice(selectedMonthYear)}
+              </p>
+            )}
+          </div>
         </div>
       )}
     </>
@@ -754,6 +955,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
               <AppDatePicker
                 value={selectedDate}
                 onChange={setSelectedDate}
+                highlightHolidays
                 title="ជ្រើសកាលបរិច្ឆេទ"
                 className="flex-1 sm:w-44 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800"
               />

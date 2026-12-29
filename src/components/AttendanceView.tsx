@@ -2,13 +2,17 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   CalendarCheck,
+  CalendarOff,
   CheckCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Clock,
   Copy,
   FileBarChart2,
   Grid,
+  Info,
   List,
   Lock,
   MessageSquare,
@@ -16,6 +20,7 @@ import {
   Plus,
   Save,
   Search,
+  ShieldAlert,
   Sun,
   Sunset,
   Trash2,
@@ -35,9 +40,16 @@ import {
   DAYS_OF_WEEK_KH,
   getKhmerDayFromIsoDate,
   getStudentPrimaryContactPhone,
+  KHMER_MONTH_NAMES,
   PERIOD_SLOTS,
   resolveTimetableRowForSlot,
 } from '../utils/constants';
+import {
+  getAttendanceDayOffInfo,
+  getCambodiaTodayIso,
+  getHolidaysInMonth,
+  getLunarMissingNotice,
+} from '../utils/cambodiaHolidays';
 import {
   isDoubleSessionIsoDate,
   normalizeDoubleSessionWeekdays,
@@ -65,18 +77,13 @@ interface AttendanceViewProps {
   onChangeReportMonth?: (month: string) => void;
   onOpenTimetable?: () => void;
   onOpenSeatingChart?: () => void;
-  onSaveAttendanceRecord: (record: AttendanceRecord) => void;
+  onSaveAttendanceRecord: (
+    record: AttendanceRecord,
+    options?: { allowHolidayOverride?: boolean }
+  ) => void;
   onDeleteAttendanceRecord: (recordId: string) => void;
   onSaveClassDailyLog: (log: ClassDailyLog) => void;
   onDeleteClassDailyLog: (logId: string) => void;
-}
-
-function getLocalTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
 }
 
 function formatShortTime(iso?: string): string {
@@ -107,7 +114,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   onSaveClassDailyLog,
   onDeleteClassDailyLog,
 }) => {
-  const isManager = session.role === 'admin' || session.role === 'teacher';
+  const isAdmin = session.role === 'admin';
+  const isManager = isAdmin || session.role === 'teacher';
   const canRecord = isManager || session.role === 'class_leader';
   const hourlyEnabled = Boolean(db.settings.editLocks?.hourlyAttendanceEnabled);
   const doubleSessionWeekdays = useMemo(
@@ -118,14 +126,28 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [subTab, setSubTab] = useState<'take' | 'report' | 'history' | 'journal'>(
     canRecord ? 'take' : 'report'
   );
-  const todayIso = getLocalTodayIso();
+  const todayIso = getCambodiaTodayIso();
   const [attDate, setAttDate] = useState<string>(initialTarget?.date || todayIso);
+  const [adminHolidayOverride, setAdminHolidayOverride] = useState<boolean>(false);
+  const [monthHolidaysOpen, setMonthHolidaysOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    setAdminHolidayOverride(false);
+  }, [attDate]);
+
+  const dayOffInfo = useMemo(() => getAttendanceDayOffInfo(attDate), [attDate]);
+  const attYearMonth = attDate.slice(0, 7);
+  const attYearNum = Number(attDate.slice(0, 4)) || 2026;
+  const attMonthIdx = Math.max(0, Math.min(11, (Number(attDate.slice(5, 7)) || 1) - 1));
+  const monthHolidays = useMemo(() => getHolidaysInMonth(attYearMonth), [attYearMonth]);
+  const isBlockedByDayOff = dayOffInfo.isDayOff && !(isAdmin && adminHolidayOverride);
+
   const isDoubleSessionDay = useMemo(
     () => isDoubleSessionIsoDate(attDate, doubleSessionWeekdays),
     [attDate, doubleSessionWeekdays]
   );
   const isLeaderDateLocked = session.role === 'class_leader' && attDate !== todayIso;
-  const isTakeReadOnly = !canRecord || editLocked || isLeaderDateLocked;
+  const isTakeReadOnly = !canRecord || editLocked || isLeaderDateLocked || isBlockedByDayOff;
 
   const [attSession, setAttSession] = useState<'ព្រឹក' | 'រសៀល' | 'ពេញមួយថ្ងៃ'>(() => {
     if (hourlyEnabled && initialTarget?.session) return initialTarget.session;
@@ -367,9 +389,20 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     [scheduledSlotsForDate, periodSlot, attSession]
   );
 
+  const hasAnyRecordOnAttDate = useMemo(
+    () => db.attendanceRecords.some((r) => r.classId === activeClass.id && r.date === attDate),
+    [db.attendanceRecords, activeClass.id, attDate]
+  );
+  const journalDayOffInfo = useMemo(
+    () => getAttendanceDayOffInfo(journalForm.date),
+    [journalForm.date]
+  );
+
   const handleSaveAttendance = () => {
     if (isTakeReadOnly) {
-      if (isLeaderDateLocked) {
+      if (isBlockedByDayOff) {
+        showToast(`${dayOffInfo.primaryLabel} — មិនចាំបាច់ចុះវត្តមានទេ។`);
+      } else if (isLeaderDateLocked) {
         showToast('ប្រធានថ្នាក់អាចកែវត្តមានបានតែថ្ងៃនេះប៉ុណ្ណោះ។');
       }
       return;
@@ -395,7 +428,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       approvedAt: nowIso,
       classNote: classNote.trim(),
     };
-    onSaveAttendanceRecord(record);
+    onSaveAttendanceRecord(
+      record,
+      isAdmin && adminHolidayOverride && dayOffInfo.isDayOff
+        ? { allowHolidayOverride: true }
+        : undefined
+    );
     showToast('បានរក្សាទុកវត្តមានរួចរាល់!');
   };
 
@@ -520,6 +558,102 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </button>
       </div>
 
+      {/* Holiday Notice Banner (shown immediately on take & report sub-tabs when attDate is a day off) */}
+      {(subTab === 'take' || subTab === 'report') && dayOffInfo.isDayOff && (
+        <div
+          className={`rounded-2xl border p-3.5 shadow-xs space-y-2.5 min-w-0 ${
+            dayOffInfo.isPublicHoliday
+              ? 'border-amber-300 bg-amber-50 text-amber-950'
+              : 'border-rose-200 bg-rose-50/80 text-rose-950'
+          }`}
+        >
+          <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2.5 min-w-0">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <div
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                  dayOffInfo.isPublicHoliday
+                    ? 'bg-amber-200/80 text-amber-900'
+                    : 'bg-rose-200/80 text-rose-800'
+                }`}
+              >
+                <CalendarOff className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold shrink-0 ${
+                      dayOffInfo.isPublicHoliday
+                        ? 'bg-amber-200 text-amber-900'
+                        : 'bg-rose-200 text-rose-900'
+                    }`}
+                  >
+                    {dayOffInfo.badgeLabel}
+                  </span>
+                  <span className="text-[11px] font-mono font-bold opacity-75">
+                    {attDate}
+                  </span>
+                </div>
+                <p className="text-xs sm:text-sm font-extrabold leading-snug break-words">
+                  {dayOffInfo.primaryLabel}
+                </p>
+                <p className="text-[11px] font-semibold opacity-85 break-words">
+                  ថ្ងៃឈប់សម្រាក • មិនចាំបាច់ចុះវត្តមានទេ។
+                  {!dayOffInfo.hasOfficialLunarTable && (
+                    <> ({getLunarMissingNotice(attYearNum)})</>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {subTab === 'take' && isAdmin && (
+              <button
+                type="button"
+                onClick={() => setAdminHolidayOverride((v) => !v)}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-extrabold transition shrink-0 w-full sm:w-auto ${
+                  adminHolidayOverride
+                    ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                    : 'border-amber-400 bg-white text-amber-900 hover:bg-amber-100'
+                }`}
+              >
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                <span className="leading-tight text-center">
+                  {adminHolidayOverride
+                    ? 'កំពុងបើក Admin Override (បិទវិញ)'
+                    : 'អនុញ្ញាត Admin កត់ពិសេស (Override)'}
+                </span>
+              </button>
+            )}
+          </div>
+
+          {subTab === 'take' && isAdmin && adminHolidayOverride && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-bold text-emerald-900 break-words">
+              Admin បានបើកការកត់ពិសេស (Override) សម្រាប់ថ្ងៃ {attDate}។ ការកំណត់នេះនឹងបិទវិញដោយស្វ័យប្រវត្តិពេលប្ដូរថ្ងៃ។
+            </div>
+          )}
+
+          {(existingRecord || hasAnyRecordOnAttDate) && (
+            <div className="flex items-start gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-semibold text-sky-900 min-w-0">
+              <Info className="h-3.5 w-3.5 text-sky-600 shrink-0 mt-0.5" />
+              <span className="min-w-0 break-words">
+                មានកំណត់ត្រាវត្តមានចាស់រួចហើយសម្រាប់ថ្ងៃនេះ ({attDate}) — ប្រព័ន្ធរក្សាទុកឱ្យមើល និងលុបបានតាមសិទ្ធិ (មិនលាក់ ឬលុបស្វ័យប្រវត្តិទេ)។
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Missing Lunar Table Notice for 2028+ (when selected date is not itself a day off) */}
+      {(subTab === 'take' || subTab === 'report') &&
+        !dayOffInfo.isDayOff &&
+        !dayOffInfo.hasOfficialLunarTable && (
+          <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-600 min-w-0">
+            <Info className="h-3.5 w-3.5 text-slate-500 shrink-0 mt-0.5" />
+            <span className="min-w-0 break-words">
+              {getLunarMissingNotice(attYearNum)} — បង្ហាញតែថ្ងៃបុណ្យថេរប្រចាំឆ្នាំ និងថ្ងៃអាទិត្យប៉ុណ្ណោះ។
+            </span>
+          </div>
+        )}
+
       {/* ==================== TAB 1: FAST 45-60 STUDENT ONE-TAP ATTENDANCE ==================== */}
       {subTab === 'take' && canRecord && (
         <div className="space-y-3 pb-36 lg:pb-24">
@@ -531,13 +665,29 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 <AppDatePicker
                   value={attDate}
                   onChange={setAttDate}
+                  highlightHolidays
                   title="កាលបរិច្ឆេទស្រង់វត្តមាន"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
                 />
               </div>
 
               {!hourlyEnabled ? (
-                isDoubleSessionDay ? (
+                isBlockedByDayOff ? (
+                  <div className="flex flex-col justify-end min-w-0">
+                    <div
+                      className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-extrabold min-w-0 ${
+                        dayOffInfo.isPublicHoliday
+                          ? 'border-amber-300 bg-amber-50 text-amber-900'
+                          : 'border-rose-200 bg-rose-50 text-rose-800'
+                      }`}
+                    >
+                      <CalendarOff className="h-4 w-4 shrink-0" />
+                      <span className="truncate">
+                        {dayOffInfo.badgeLabel} • មិនចាំបាច់ចុះវត្តមាន
+                      </span>
+                    </div>
+                  </div>
+                ) : isDoubleSessionDay ? (
                   <div className="flex flex-col justify-end gap-1">
                     <div className="flex items-center justify-between gap-1 text-[10px] font-bold text-sky-700">
                       <span>វេនសិក្សា (ថ្ងៃរៀន ២ ពេល)</span>
@@ -660,8 +810,76 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               )}
             </div>
 
-            {/* Scheduled Timetable Quick-Pick Strip (only when Admin enables hourly attendance) */}
-            {hourlyEnabled && (
+            {/* Compact Collapsible Strip of Public Holidays in Selected Month */}
+            <div className="rounded-xl border border-amber-200/80 bg-amber-50/40 px-3 py-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMonthHolidaysOpen((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 text-left min-w-0"
+              >
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <Calendar className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+                  <span className="text-[11px] font-extrabold text-amber-950 truncate">
+                    ថ្ងៃឈប់សម្រាកខែ{KHMER_MONTH_NAMES[attMonthIdx]} {attYearNum} ({monthHolidays.length} ថ្ងៃ)
+                  </span>
+                </div>
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 shrink-0">
+                  {monthHolidaysOpen ? 'លាក់' : 'មើល'}
+                  {monthHolidaysOpen ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </span>
+              </button>
+              {monthHolidaysOpen && (
+                <div className="mt-2 pt-2 border-t border-amber-200/70 space-y-1.5 min-w-0">
+                  {monthHolidays.length === 0 ? (
+                    <p className="text-[11px] text-slate-600">
+                      គ្មានថ្ងៃបុណ្យជាតិក្នុងខែនេះទេ (សម្រាករៀងរាល់ថ្ងៃអាទិត្យ)។
+                    </p>
+                  ) : (
+                    <div className="flex flex-col gap-1">
+                      {monthHolidays.map((h) => {
+                        const isCur = h.iso === attDate;
+                        return (
+                          <button
+                            key={h.iso}
+                            type="button"
+                            onClick={() => setAttDate(h.iso)}
+                            className={`flex w-full items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[11px] transition min-w-0 ${
+                              isCur
+                                ? 'border-indigo-400 bg-indigo-50 text-indigo-950'
+                                : 'border-amber-200 bg-white text-slate-800 hover:bg-amber-50'
+                            }`}
+                          >
+                            <span className="font-mono font-extrabold text-amber-800 shrink-0">
+                              {String(h.dayNum).padStart(2, '0')}
+                            </span>
+                            <span className="min-w-0 flex-1 font-semibold leading-snug break-words">
+                              {h.label}
+                              {h.isSunday && (
+                                <span className="ml-1 rounded bg-rose-100 px-1 py-0.5 text-[9px] font-extrabold text-rose-700 whitespace-nowrap">
+                                  អាទិត្យ
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {!dayOffInfo.hasOfficialLunarTable && (
+                    <p className="text-[10px] font-semibold text-slate-500 break-words">
+                      {getLunarMissingNotice(attYearNum)}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Scheduled Timetable Quick-Pick Strip (only when Admin enables hourly attendance and not blocked by day off) */}
+            {hourlyEnabled && !isBlockedByDayOff && (
             <div className="pt-2 border-t border-slate-100 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-indigo-950">
@@ -1016,12 +1234,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               type="button"
               disabled={isTakeReadOnly}
               onClick={handleSaveAttendance}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 sm:px-4 py-2 text-xs font-extrabold text-white shadow-sm active:scale-95 transition whitespace-nowrap shrink-0 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 sm:px-4 py-2 text-[11px] sm:text-xs font-extrabold text-white shadow-sm active:scale-95 transition max-w-full sm:whitespace-nowrap disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed"
             >
               {isTakeReadOnly ? (
                 <>
-                  <Lock className="h-3.5 w-3.5 shrink-0" />{' '}
-                  {isLeaderDateLocked ? 'មើលបានប៉ុណ្ណោះ' : 'បានចាក់សោ'}
+                  {isBlockedByDayOff ? (
+                    <CalendarOff className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span className="min-w-0 leading-tight text-center">
+                    {isBlockedByDayOff
+                      ? 'ថ្ងៃឈប់សម្រាក • មិនចាំបាច់ចុះវត្តមាន'
+                      : isLeaderDateLocked
+                      ? 'មើលបានប៉ុណ្ណោះ'
+                      : 'បានចាក់សោ'}
+                  </span>
                 </>
               ) : (
                 <>
@@ -1117,21 +1345,34 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     : rec.recordedByRole === 'class_leader'
                     ? 'border-sky-200 bg-sky-50 text-sky-800'
                     : 'border-emerald-200 bg-emerald-50 text-emerald-800';
+                const recDayOff = getAttendanceDayOffInfo(rec.date);
                 return (
                   <div
                     key={rec.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 p-3"
+                    className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 p-3 min-w-0"
                   >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-bold text-slate-800">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-bold text-slate-800 break-words">
                           {rec.date} • {rec.session}
                           {rec.periodSlot && rec.periodSlot !== 'session' ? ` (${rec.periodSlot})` : ''}
                           {rec.subjectId ? ` • ${subjectMap.get(rec.subjectId) || rec.subjectId}` : ''}
                         </span>
-                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${roleBadgeClass}`}>
+                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold shrink-0 ${roleBadgeClass}`}>
                           {roleLabel}
                         </span>
+                        {recDayOff.isDayOff && (
+                          <span
+                            title={recDayOff.primaryLabel}
+                            className={`rounded-full border px-2 py-0.5 text-[10px] font-bold shrink-0 ${
+                              recDayOff.isPublicHoliday
+                                ? 'border-amber-300 bg-amber-50 text-amber-800'
+                                : 'border-rose-200 bg-rose-50 text-rose-700'
+                            }`}
+                          >
+                            {recDayOff.badgeLabel}
+                          </span>
+                        )}
                       </div>
                       <p className="text-[11px] text-slate-500 mt-0.5">
                         ច្បាប់ {pCnt} • អត់ {aCnt}
@@ -1185,6 +1426,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 <AppDatePicker
                   value={journalForm.date}
                   onChange={(v) => setJournalForm({ ...journalForm, date: v })}
+                  highlightHolidays
                   title="កាលបរិច្ឆេទកំណត់ហេតុ"
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
                 />
@@ -1234,6 +1476,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 />
               </div>
             </div>
+
+            {journalDayOffInfo.isDayOff && (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] font-semibold text-amber-900 min-w-0">
+                <Info className="h-3.5 w-3.5 text-amber-700 shrink-0 mt-0.5" />
+                <span className="min-w-0 break-words">
+                  សម្គាល់៖ ថ្ងៃ {journalForm.date} ជា <strong>{journalDayOffInfo.primaryLabel}</strong> — អ្នកនៅតែអាចកត់កំណត់ហេតុពិសេសបាន។
+                </span>
+              </div>
+            )}
 
             <input
               type="text"

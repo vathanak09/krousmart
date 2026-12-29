@@ -4,6 +4,7 @@ import {
   Award,
   BookOpen,
   CalendarCheck,
+  CalendarOff,
   CheckCircle2,
   ClipboardList,
   Clock,
@@ -34,6 +35,11 @@ import {
   SCORE_PERIODS,
   TRACK_LABEL_MAP,
 } from '../utils/constants';
+import {
+  getAttendanceDayOffInfo,
+  getCambodiaTodayIso,
+  parseLocalIsoDate,
+} from '../utils/cambodiaHolidays';
 import {
   calculateAttendanceSummaries,
   calculatePeriodResults,
@@ -127,13 +133,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .slice(0, 5);
   }, [latestScoreData]);
 
-  const jsDay = new Date().getDay();
-  const khDay = (jsDay === 0 ? 1 : jsDay) as 1 | 2 | 3 | 4 | 5 | 6;
+  const todayIso = getCambodiaTodayIso();
+  const todayDayOffInfo = useMemo(() => getAttendanceDayOffInfo(todayIso), [todayIso]);
+  const todayJsDay = useMemo(() => parseLocalIsoDate(todayIso)?.getDay() ?? 0, [todayIso]);
+  const khDay = (todayJsDay >= 1 && todayJsDay <= 6 ? todayJsDay : null) as
+    | (1 | 2 | 3 | 4 | 5 | 6)
+    | null;
   const todaySlots = useMemo(
     () =>
-      (activeClass.timetable || [])
-        .filter((t) => t.dayOfWeek === khDay)
-        .sort((a, b) => a.periodIndex - b.periodIndex),
+      khDay === null
+        ? []
+        : (activeClass.timetable || [])
+            .filter((t) => t.dayOfWeek === khDay)
+            .sort((a, b) => a.periodIndex - b.periodIndex),
     [activeClass.timetable, khDay]
   );
 
@@ -166,7 +178,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   if (session.role === 'class_leader' || session.role === 'student' || session.role === 'guest') {
     const isLeaderRole = session.role === 'class_leader';
     const isStudentRole = session.role === 'student';
-    const todayIso = new Date().toISOString().slice(0, 10);
     const todayRecs = classAttendance.filter((r) => r.date === todayIso);
     const heroGradient = isLeaderRole
       ? 'from-amber-500 via-amber-600 to-orange-600'
@@ -192,12 +203,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {activeClass.name} • {db.settings.schoolName} • សិស្ស {classStudents.length} នាក់
               </p>
             </div>
-            <div className="rounded-2xl bg-white/20 px-3 py-2 text-center backdrop-blur-xs">
+            <div className="rounded-2xl bg-white/20 px-3 py-2 text-center backdrop-blur-xs shrink-0">
               <p className="text-[10px] text-white/85">ថ្ងៃនេះ</p>
               <p className="text-lg font-extrabold">{todayRecs.length}</p>
               <p className="text-[10px] text-white/85">ដងស្រង់</p>
             </div>
           </div>
+
+          {todayDayOffInfo.isDayOff && (
+            <div className="mt-3 flex items-start gap-2 rounded-2xl border border-amber-200/50 bg-amber-400/20 px-3 py-2 text-xs text-white min-w-0">
+              <CalendarOff className="h-4 w-4 text-amber-200 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1">
+                <p className="font-extrabold break-words">
+                  ថ្ងៃនេះ ({todayIso})៖ {todayDayOffInfo.primaryLabel}
+                </p>
+                <p className="text-[11px] text-white/90 break-words">
+                  ថ្ងៃឈប់សម្រាក • មិនចាំបាច់ចុះវត្តមានទេ
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* 2 Primary Quick Actions */}
           <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -291,10 +316,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         {/* Today's Schedule */}
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-              <Clock className="h-4 w-4 text-indigo-600" />
-              កាលវិភាគសិស្សថ្ងៃនេះ ({DAYS_OF_WEEK_KH.find((d) => d.id === khDay)?.label || 'ថ្ងៃអាទិត្យ'})
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5 min-w-0">
+              <Clock className="h-4 w-4 text-indigo-600 shrink-0" />
+              <span className="break-words">
+                កាលវិភាគសិស្សថ្ងៃនេះ (
+                {khDay
+                  ? DAYS_OF_WEEK_KH.find((d) => d.id === khDay)?.label
+                  : 'ថ្ងៃអាទិត្យ'}
+                )
+              </span>
             </h3>
             <button
               type="button"
@@ -304,20 +335,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               តារាងកាលវិភាគពេញ →
             </button>
           </div>
-          {todaySlots.length === 0 ? (
-            <p className="text-xs text-slate-500">មិនមានម៉ោងសិក្សាក្នុងកាលវិភាគសម្រាប់ថ្ងៃនេះទេ។</p>
+          {!khDay ? (
+            <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2.5 text-xs font-semibold text-rose-800 break-words">
+              ថ្ងៃអាទិត្យ (សម្រាកប្រចាំសប្តាហ៍ — គ្មានម៉ោងសិក្សា)
+              {todayDayOffInfo.isPublicHoliday ? ` • ${todayDayOffInfo.holidays.map((h) => h.name).join(' • ')}` : ''}
+            </div>
           ) : (
-            todaySlots.map((slot) => (
-              <div
-                key={slot.id}
-                className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs"
-              >
-                <span className="font-bold text-slate-800">
-                  ម៉ោង {slot.periodIndex} • {subjectMap.get(slot.subjectId)?.shortName || subjectMap.get(slot.subjectId)?.name}
-                </span>
-                <span className="text-[11px] font-semibold text-indigo-700">{slot.timeLabel}</span>
-              </div>
-            ))
+            <>
+              {todayDayOffInfo.isPublicHoliday && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 break-words">
+                  ថ្ងៃឈប់សម្រាកបុណ្យជាតិ៖ {todayDayOffInfo.primaryLabel} — មិនមានការចុះវត្តមានធម្មតាទេ។
+                </div>
+              )}
+              {todaySlots.length === 0 ? (
+                <p className="text-xs text-slate-500">មិនមានម៉ោងសិក្សាក្នុងកាលវិភាគសម្រាប់ថ្ងៃនេះទេ។</p>
+              ) : (
+                todaySlots.map((slot) => (
+                  <div
+                    key={slot.id}
+                    className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs"
+                  >
+                    <span className="font-bold text-slate-800">
+                      ម៉ោង {slot.periodIndex} • {subjectMap.get(slot.subjectId)?.shortName || subjectMap.get(slot.subjectId)?.name}
+                    </span>
+                    <span className="text-[11px] font-semibold text-indigo-700">{slot.timeLabel}</span>
+                  </div>
+                ))
+              )}
+            </>
           )}
         </div>
       </div>
@@ -347,9 +392,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="rounded-3xl bg-gradient-to-br from-purple-950 via-indigo-950 to-indigo-900 p-5 text-white shadow-lg space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/25 border border-amber-300/40 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-200">
-                <Crown className="h-3 w-3" /> ADMIN សាលា • សិទ្ធិពេញលេញ
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/25 border border-amber-300/40 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-200">
+                  <Crown className="h-3 w-3" /> ADMIN សាលា • សិទ្ធិពេញលេញ
+                </span>
+                {todayDayOffInfo.isDayOff && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-400/25 border border-rose-200/40 px-2.5 py-0.5 text-[10px] font-extrabold text-rose-100">
+                    <CalendarOff className="h-3 w-3 shrink-0" />
+                    {todayDayOffInfo.badgeLabel} ({todayIso})
+                  </span>
+                )}
+              </div>
               <h2 className="mt-1.5 font-moul text-base sm:text-lg leading-relaxed">
                 {db.settings.schoolName || 'ប្រព័ន្ធគ្រប់គ្រងសាលារៀន'}
               </h2>
@@ -576,6 +629,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className="text-[10px] text-amber-200 font-semibold">ស្រី {femaleCount}</p>
           </div>
         </div>
+
+        {todayDayOffInfo.isDayOff && (
+          <div className="mt-3 flex items-start gap-2 rounded-2xl border border-amber-300/40 bg-amber-400/15 px-3 py-2 text-xs text-white min-w-0">
+            <CalendarOff className="h-4 w-4 text-amber-200 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <p className="font-extrabold break-words">
+                ថ្ងៃនេះ ({todayIso})៖ {todayDayOffInfo.primaryLabel}
+              </p>
+              <p className="text-[11px] text-indigo-100 break-words">
+                ថ្ងៃឈប់សម្រាក • មិនចាំបាច់ចុះវត្តមានទេ
+              </p>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 4 Compact Mobile KPI Cards */}

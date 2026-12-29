@@ -87,6 +87,7 @@ import {
   toggleStaffClassLeaderEditLock,
 } from './utils/staffClient';
 import { getRoleEditLockStatus, normalizeEditLocksConfig } from './utils/editLocks';
+import { getAttendanceDayOffInfo, getCambodiaTodayIso } from './utils/cambodiaHolidays';
 import {
   createEmptyDatabase,
   normalizeDatabase,
@@ -2714,7 +2715,10 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
     );
   };
 
-  const handleSaveAttendanceRecord = (record: AttendanceRecord) => {
+  const handleSaveAttendanceRecord = (
+    record: AttendanceRecord,
+    options?: { allowHolidayOverride?: boolean }
+  ) => {
     if (isYearLocked && activeYearPack) {
       const msg = `ឆ្នាំសិក្សា ${activeYearPack.label} ត្រូវបានចាក់សោ Read-Only (មើល និង Print តែប៉ុណ្ណោះ) — Admin អាចដោះសោដើម្បីកែ!`;
       setYearGuardToast(msg);
@@ -2730,13 +2734,21 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       return;
     }
     if (session.role === 'class_leader') {
-      const now = new Date();
-      const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const todayIso = getCambodiaTodayIso();
       if (record.date !== todayIso) {
         setYearGuardToast('ប្រធានថ្នាក់អាចបញ្ចូល ឬកែវត្តមានបានតែថ្ងៃនេះប៉ុណ្ណោះ។');
         window.setTimeout(() => setYearGuardToast(null), 3200);
         return;
       }
+    }
+    const dayOff = getAttendanceDayOffInfo(record.date);
+    if (dayOff.isDayOff && !(session.role === 'admin' && options?.allowHolidayOverride)) {
+      const msg = `${dayOff.primaryLabel} (${record.date}) — ថ្ងៃឈប់សម្រាក មិនចាំបាច់ចុះវត្តមានទេ។`;
+      setYearGuardToast(msg);
+      window.setTimeout(() => {
+        setYearGuardToast((prev) => (prev === msg ? null : prev));
+      }, 4000);
+      return;
     }
     setDb((prev) => {
       if (!prev) return prev;

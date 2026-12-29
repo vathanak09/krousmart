@@ -16,6 +16,13 @@ import {
   parseFlexibleDobToIso,
   toKhmerDigits,
 } from '../../utils/constants';
+import {
+  getAttendanceDayOffInfo,
+  getCambodiaTodayIso,
+  getHolidaysInMonth,
+  getLunarMissingNotice,
+  hasOfficialLunarHolidaysForYear,
+} from '../../utils/cambodiaHolidays';
 
 export interface AppSelectOption {
   value: string;
@@ -374,6 +381,8 @@ interface AppDatePickerProps {
   /** When true (e.g. Student DOB), allows typing dd/mm/yyyy directly alongside the custom Khmer Calendar modal */
   allowTextInput?: boolean;
   allowClear?: boolean;
+  /** Highlight Cambodian public holidays and Sundays inside the calendar grid (disabled automatically when allowTextInput is true). */
+  highlightHolidays?: boolean;
 }
 
 const WEEKDAYS_KH_SHORT = ['ច', 'អ', 'ព', 'ព្រ', 'សុ', 'ស', 'អា'];
@@ -391,7 +400,9 @@ export const AppDatePicker: React.FC<AppDatePickerProps> = ({
   className = '',
   allowTextInput = false,
   allowClear = false,
+  highlightHolidays = false,
 }) => {
+  const showHolidayHints = Boolean(highlightHolidays && !allowTextInput);
   const [open, setOpen] = useState(false);
   const [textVal, setTextVal] = useState(() => formatIsoDobToDmy(value));
   const [viewMode, setViewMode] = useState<'days' | 'months' | 'years'>('days');
@@ -400,30 +411,22 @@ export const AppDatePicker: React.FC<AppDatePickerProps> = ({
     setTextVal(formatIsoDobToDmy(value));
   }, [value]);
 
+  const todayIso = getCambodiaTodayIso();
+
   const initialDate = useMemo(() => {
-    const iso = parseFlexibleDobToIso(value);
-    if (iso) {
-      const [y, m] = iso.split('-').map(Number);
-      return { year: y, month: m - 1 };
-    }
-    const now = new Date();
-    return { year: now.getFullYear(), month: now.getMonth() };
-  }, [value]);
+    const iso = parseFlexibleDobToIso(value) || todayIso;
+    const [y, m] = iso.split('-').map(Number);
+    return { year: y, month: m - 1 };
+  }, [value, todayIso]);
 
   const [viewYear, setViewYear] = useState(initialDate.year);
   const [viewMonth, setViewMonth] = useState(initialDate.month);
 
   const openCalendar = () => {
-    const iso = parseFlexibleDobToIso(value);
-    if (iso) {
-      const [y, m] = iso.split('-').map(Number);
-      setViewYear(y);
-      setViewMonth(m - 1);
-    } else {
-      const now = new Date();
-      setViewYear(now.getFullYear());
-      setViewMonth(now.getMonth());
-    }
+    const iso = parseFlexibleDobToIso(value) || getCambodiaTodayIso();
+    const [y, m] = iso.split('-').map(Number);
+    setViewYear(y);
+    setViewMonth(m - 1);
     setViewMode('days');
     setOpen(true);
   };
@@ -456,7 +459,20 @@ export const AppDatePicker: React.FC<AppDatePickerProps> = ({
   }, [viewYear, viewMonth]);
 
   const selectedIso = parseFlexibleDobToIso(value);
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const viewYearMonth = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}`;
+  const monthHolidays = useMemo(
+    () => (showHolidayHints ? getHolidaysInMonth(viewYearMonth) : []),
+    [showHolidayHints, viewYearMonth]
+  );
+  const monthHolidayMap = useMemo(
+    () => new Map(monthHolidays.map((entry) => [entry.iso, entry])),
+    [monthHolidays]
+  );
+  const selectedDayOffInfo = useMemo(
+    () => (showHolidayHints && selectedIso ? getAttendanceDayOffInfo(selectedIso) : null),
+    [showHolidayHints, selectedIso]
+  );
+  const viewYearHasLunar = hasOfficialLunarHolidaysForYear(viewYear);
 
   const yearChoices = useMemo(() => {
     const list: number[] = [];
@@ -622,48 +638,148 @@ export const AppDatePicker: React.FC<AppDatePickerProps> = ({
                 )}
 
                 {viewMode === 'days' && (
-                  <div className="space-y-1.5">
-                    <div className="grid grid-cols-7 gap-1 text-center">
-                      {WEEKDAYS_KH_SHORT.map((w, i) => (
-                        <span
-                          key={w}
-                          className={`text-[10px] font-extrabold py-1 ${
-                            i === 6 ? 'text-rose-500' : 'text-slate-500'
-                          }`}
-                        >
-                          {w}
-                        </span>
-                      ))}
-                    </div>
-                    <div className="grid grid-cols-7 gap-1">
-                      {calendarCells.map((dayNum, idx) => {
-                        if (!dayNum) return <div key={`empty_${idx}`} className="h-9" />;
-                        const cellIso = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(
-                          dayNum
-                        ).padStart(2, '0')}`;
-                        const isSelected = cellIso === selectedIso;
-                        const isToday = cellIso === todayIso;
-                        return (
-                          <button
-                            key={cellIso}
-                            type="button"
-                            onClick={() => {
-                              onChange(cellIso);
-                              setOpen(false);
-                            }}
-                            className={`flex h-9 items-center justify-center rounded-xl text-xs font-bold transition ${
-                              isSelected
-                                ? 'bg-indigo-600 text-white shadow-sm font-extrabold'
-                                : isToday
-                                ? 'border-2 border-indigo-400 bg-indigo-50 text-indigo-900'
-                                : 'text-slate-800 hover:bg-slate-100'
+                  <div className="space-y-2.5">
+                    <div className="space-y-1.5">
+                      <div className="grid grid-cols-7 gap-1 text-center">
+                        {WEEKDAYS_KH_SHORT.map((w, i) => (
+                          <span
+                            key={w}
+                            className={`text-[10px] font-extrabold py-1 ${
+                              i === 6 ? 'text-rose-500' : 'text-slate-500'
                             }`}
                           >
-                            {dayNum}
-                          </button>
-                        );
-                      })}
+                            {w}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-7 gap-1">
+                        {calendarCells.map((dayNum, idx) => {
+                          if (!dayNum) return <div key={`empty_${idx}`} className="h-9" />;
+                          const cellIso = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(
+                            dayNum
+                          ).padStart(2, '0')}`;
+                          const isSelected = cellIso === selectedIso;
+                          const isToday = cellIso === todayIso;
+                          const holidayEntry = showHolidayHints
+                            ? monthHolidayMap.get(cellIso)
+                            : undefined;
+                          const isSundayCell = showHolidayHints && idx % 7 === 6;
+                          const isHolidayCell = Boolean(holidayEntry);
+
+                          let cellClass = 'text-slate-800 hover:bg-slate-100';
+                          if (isSelected) {
+                            cellClass = 'bg-indigo-600 text-white shadow-sm font-extrabold';
+                          } else if (isHolidayCell) {
+                            cellClass = isToday
+                              ? 'border-2 border-indigo-400 text-amber-900 bg-amber-50 ring-1 ring-amber-300 hover:bg-amber-100/80'
+                              : 'text-amber-800 bg-amber-50 ring-1 ring-amber-300 hover:bg-amber-100/80';
+                          } else if (isSundayCell) {
+                            cellClass = isToday
+                              ? 'border-2 border-indigo-400 text-rose-600 bg-rose-50/70 hover:bg-rose-100/80'
+                              : 'text-rose-600 bg-rose-50/70 hover:bg-rose-100/80';
+                          } else if (isToday) {
+                            cellClass = 'border-2 border-indigo-400 bg-indigo-50 text-indigo-900';
+                          }
+
+                          const cellTitle = holidayEntry
+                            ? `${isSundayCell ? 'ថ្ងៃអាទិត្យ • ' : ''}${holidayEntry.label}`
+                            : isSundayCell
+                            ? 'ថ្ងៃអាទិត្យ (សម្រាកប្រចាំសប្តាហ៍)'
+                            : undefined;
+
+                          return (
+                            <button
+                              key={cellIso}
+                              type="button"
+                              title={cellTitle}
+                              onClick={() => {
+                                onChange(cellIso);
+                                setOpen(false);
+                              }}
+                              className={`relative flex h-9 items-center justify-center rounded-xl text-xs font-bold transition ${cellClass}`}
+                            >
+                              <span>{dayNum}</span>
+                              {showHolidayHints && (isHolidayCell || isSundayCell) && (
+                                <span
+                                  className={`absolute bottom-1 h-1 w-1 rounded-full ${
+                                    isSelected
+                                      ? 'bg-white'
+                                      : isHolidayCell
+                                      ? 'bg-amber-500'
+                                      : 'bg-rose-400'
+                                  }`}
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
+
+                    {showHolidayHints && (
+                      <div className="space-y-2 border-t border-slate-100 pt-2.5">
+                        {selectedDayOffInfo?.isDayOff && (
+                          <div className="rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900 min-w-0">
+                            <p className="font-extrabold break-words">
+                              {selectedDayOffInfo.primaryLabel}
+                            </p>
+                            <p className="text-[10px] text-amber-800/90 mt-0.5 break-words">
+                              ថ្ងៃកំពុងជ្រើស ({formatIsoDobToDmy(selectedDayOffInfo.iso)}) • មិនចាំបាច់ចុះវត្តមាន
+                            </p>
+                          </div>
+                        )}
+
+                        {monthHolidays.length > 0 ? (
+                          <div className="space-y-1 min-w-0">
+                            <p className="text-[10px] font-extrabold text-slate-500">
+                              បុណ្យជាតិក្នុងខែ{KHMER_MONTH_NAMES[viewMonth]} ({monthHolidays.length} ថ្ងៃ)
+                            </p>
+                            <div className="space-y-1">
+                              {monthHolidays.map((h) => {
+                                const active = h.iso === selectedIso;
+                                return (
+                                  <button
+                                    key={h.iso}
+                                    type="button"
+                                    onClick={() => {
+                                      onChange(h.iso);
+                                      setOpen(false);
+                                    }}
+                                    className={`flex w-full items-start gap-2 rounded-lg border px-2 py-1.5 text-left text-[10.5px] transition min-w-0 ${
+                                      active
+                                        ? 'border-indigo-400 bg-indigo-50 text-indigo-900'
+                                        : 'border-amber-200/80 bg-amber-50/50 text-amber-950 hover:bg-amber-50'
+                                    }`}
+                                  >
+                                    <span className="font-mono font-extrabold text-amber-800 shrink-0">
+                                      {String(h.dayNum).padStart(2, '0')}
+                                    </span>
+                                    <span className="min-w-0 flex-1 font-semibold leading-snug break-words">
+                                      {h.label}
+                                      {h.isSunday && (
+                                        <span className="ml-1 rounded bg-rose-100 px-1 py-0.5 text-[9px] font-extrabold text-rose-700 whitespace-nowrap">
+                                          អាទិត្យ
+                                        </span>
+                                      )}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-[10px] text-slate-400">
+                            គ្មានថ្ងៃបុណ្យជាតិក្នុងខែ{KHMER_MONTH_NAMES[viewMonth]} (សម្រាករៀងរាល់ថ្ងៃអាទិត្យ)
+                          </p>
+                        )}
+
+                        {!viewYearHasLunar && (
+                          <p className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[10px] font-semibold text-slate-600 break-words">
+                            {getLunarMissingNotice(viewYear)}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

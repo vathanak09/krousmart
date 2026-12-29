@@ -27,3 +27,12 @@ From now on, **every pop-up, modal, custom dropdown/popover, toast, drawer, and 
 
 ### 5. Verification Before Completing UI Changes
 - After editing any modal, dropdown, toast, or sticky/floating element, verify at mobile widths (`360px` and `390px`) that `document.documentElement.scrollWidth <= window.innerWidth`, every overlay stays within `[0, innerWidth]` and `[0, innerHeight]`, and no overlay is covered by the sticky top bar or bottom nav bar.
+
+## Default Subagent Model Routing (`planner` & `executor`)
+
+When invoking the workspace custom subagents defined in `.agents/agents/` via `invoke_subagent` (unless the user explicitly specifies a different model in their prompt):
+
+- **`planner`** (`.agents/agents/planner.md`): Always pass `Model: "Gemini Helium (XHigh)"` for deep read-only analysis and planning. Because `planner` only has `read_file`, `search_web`, and `send_message`, gather and pass the relevant file paths in the prompt when delegating.
+- **`executor`** (`.agents/agents/executor.md`): Always pass `Model: "Gemini Helium (Medium)"` for fast, quota-efficient implementation and verification.
+- **Approval gate**: After `planner` returns a plan, show it to the user and wait for approval before invoking `executor` (unless the user explicitly says to execute immediately).
+- **Model errors / quota**: If a requested model is unavailable or hits a quota limit, tell the user and ask before switching to another model.

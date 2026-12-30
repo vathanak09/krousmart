@@ -197,6 +197,14 @@ interface GlobalPrintModalProps {
   teacherPhone?: string;
   /** Download filename prefix when exporting PNG */
   exportFileName?: string;
+  /** Optional doc-specific control section rendered inside the Studio panel (e.g. Honor Roll controls). */
+  extraPanelSection?:
+    | React.ReactNode
+    | ((ctx: {
+        cfg: GlobalPrintConfig;
+        patchCfg: (patch: Partial<GlobalPrintConfig>) => void;
+        applyFullFrame: (asset: PrintR2Asset) => void;
+      }) => React.ReactNode);
   renderContent: (cfg: GlobalPrintConfig) => React.ReactNode;
 }
 
@@ -229,6 +237,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   homeroomTeacher,
   teacherPhone,
   exportFileName = 'krou-smart-report',
+  extraPanelSection,
   renderContent,
 }) => {
   const resolvedDocTypeKey = docType || scope || 'report';
@@ -1886,6 +1895,37 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       paperWidthMm,
       updateCfg,
     ]
+  );
+
+  const handleApplyFullFrame = useCallback(
+    (asset: PrintR2Asset) => {
+      updateCfg((prev) => {
+        const remaining = (prev.elements || []).filter(
+          (el) => !(el.wrapLayer === 'behind' && el.widthPct >= 98 && el.heightPct >= 98)
+        );
+        const created = createElementObjectFromAsset(
+          asset,
+          remaining,
+          paperWidthMm,
+          paperMinHeightMm,
+          'full_frame',
+          {
+            top: prev.marginTopMm,
+            right: prev.marginRightMm,
+            bottom: prev.marginBottomMm,
+            left: prev.marginLeftMm,
+          }
+        );
+        return {
+          ...prev,
+          elements: [...remaining, created],
+          honorRollConfig: prev.honorRollConfig
+            ? { ...prev.honorRollConfig, frameMode: 'r2_only' }
+            : prev.honorRollConfig,
+        };
+      });
+    },
+    [paperMinHeightMm, paperWidthMm, updateCfg]
   );
 
   const handleUpdateElement = useCallback(
@@ -4555,6 +4595,15 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           </button>
         ))}
       </div>
+
+      {/* OPTIONAL DOC-SPECIFIC CONTROLS (e.g. Honor Roll themes/photo toggle) */}
+      {extraPanelSection && (
+        <div className="mb-3 rounded-xl border border-indigo-100 bg-indigo-50/40 p-2.5">
+          {typeof extraPanelSection === 'function'
+            ? extraPanelSection({ cfg, patchCfg, applyFullFrame: handleApplyFullFrame })
+            : extraPanelSection}
+        </div>
+      )}
 
       {/* TAB: LIVE DATA INJECTION, LAYERS & DETACH */}
       {activeTab === 'data' && (

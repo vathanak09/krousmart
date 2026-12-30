@@ -79,10 +79,16 @@ import {
 import { GlobalPrintModal } from './GlobalPrintModal';
 import {
   clearPeriodReportDate,
+  createDefaultPrintConfig,
+  DEFAULT_HONOR_ROLL_CONFIG,
   getPeriodReportDate,
+  HonorRollConfig,
+  normalizeHonorRollConfig,
   PrintLiveDataField,
   savePeriodReportDate,
 } from '../utils/printConfig';
+import { HonorRollControls } from './HonorRollControls';
+import { HonorRollSheet } from './HonorRollSheet';
 import {
   buildResultLiveDataFields,
   computeDetailedResultStats,
@@ -176,13 +182,17 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
     onChangeHonorSource?.(src);
   };
   const [honorMode, setHonorMode] = useState<'poster' | 'certificate'>('poster');
-  const [honorLimit, setHonorLimit] = useState<'all_passed' | 5 | 10>('all_passed');
+  const [honorConfig, setHonorConfig] = useState<HonorRollConfig>(DEFAULT_HONOR_ROLL_CONFIG);
+  const honorLimit = honorConfig.rankLimit;
+  const patchHonorConfig = (patch: Partial<HonorRollConfig>) => {
+    setHonorConfig((prev) => normalizeHonorRollConfig({ ...prev, ...patch }));
+  };
   const [certStudentId, setCertStudentId] = useState<string>('');
   const [monthFilter, setMonthFilter] = useState<string>('');
   const [downloadingPng, setDownloadingPng] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState('');
   const [printModalTarget, setPrintModalTarget] = useState<
-    null | 'enrollment' | 'year_end' | 'homeroom_narrative' | 'age_social'
+    null | 'enrollment' | 'year_end' | 'homeroom_narrative' | 'age_social' | 'honor_roll' | 'honor_roll_sem'
   >(null);
 
   // Per-month saved report issue date state (synced with localStorage & Print Studio)
@@ -415,6 +425,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
         student: (typeof sem1Calc.rows)[number]['student'];
         rank: number | null;
         average: number;
+        totalScore?: number;
         grade: (typeof sem1Calc.rows)[number]['grade'];
       }>
     ) => {
@@ -425,6 +436,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           student: item.student,
           rank: item.rank!,
           average: item.average,
+          totalScore: item.totalScore,
           grade: item.grade,
         }));
       return typeof honorLimit === 'number' ? sorted.slice(0, honorLimit) : sorted;
@@ -471,10 +483,15 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
           student: r.student,
           rank: r.rank,
           average: r.average,
+          totalScore: r.totalScore,
           grade: r.grade,
         }))
     );
-    return { title: `ប្រចាំ${pLabel}`, items, scaleMax };
+    return {
+      title: pLabel.startsWith('ប្រឡង') ? pLabel : `ប្រចាំ${pLabel}`,
+      items,
+      scaleMax,
+    };
   }, [honorSource, honorLimit, activeClass, activeStudents, db.scoreSheets, sem1Calc, sem2Calc, annualCalc]);
 
   const handleDownloadPng = async (filename: string) => {
@@ -792,7 +809,13 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       return;
     }
     if (key === 'honor_roll') {
-      if (honorSource === 'sem1' || honorSource === 'sem2' || honorSource === 'annual') {
+      if (
+        honorSource === 'sem1' ||
+        honorSource === 'sem2' ||
+        honorSource === 'sem1_exam' ||
+        honorSource === 'sem2_exam' ||
+        honorSource === 'annual'
+      ) {
         setHonorSource(selectedPeriodId);
       }
     }
@@ -2444,21 +2467,7 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
                 className="w-full sm:w-auto max-w-full rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-950"
               />
 
-              {honorMode === 'poster' ? (
-                <AppSelect
-                  value={String(honorLimit)}
-                  onChange={(v) =>
-                    setHonorLimit(v === 'all_passed' ? 'all_passed' : (Number(v) as 5 | 10))
-                  }
-                  title="ចំនួនចំណាត់ថ្នាក់កិត្តិយស"
-                  options={[
-                    { value: 'all_passed', label: 'សិស្សជាប់ទាំងអស់' },
-                    { value: '5', label: 'Top 5' },
-                    { value: '10', label: 'Top 10' },
-                  ]}
-                  className="w-full sm:w-auto max-w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-bold"
-                />
-              ) : (
+              {honorMode === 'certificate' && (
                 <AppSelect
                   value={certStudentId || honorRollData.items[0]?.student.id || ''}
                   onChange={setCertStudentId}
@@ -2473,7 +2482,22 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
+              {honorMode === 'poster' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPrintModalTarget(
+                      activeReport === 'honor_roll_sem' ? 'honor_roll_sem' : 'honor_roll'
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-indigo-700"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>កំណត់ &amp; Print A4</span>
+                </button>
+              )}
               <button
                 disabled={downloadingPng}
                 onClick={() =>
@@ -2487,92 +2511,42 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
               >
                 <ImageDown className="h-3.5 w-3.5" /> ទាញយក PNG
               </button>
-              <button
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white"
-              >
-                <Printer className="h-3.5 w-3.5" /> Print
-              </button>
+              {honorMode === 'certificate' && (
+                <button
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white"
+                >
+                  <Printer className="h-3.5 w-3.5" /> Print
+                </button>
+              )}
             </div>
           </div>
 
+          {honorMode === 'poster' && (
+            <HonorRollControls config={honorConfig} onChange={patchHonorConfig} />
+          )}
+
           {honorMode === 'poster' ? (
-            <div
-              ref={exportCardRef}
-              className="mx-auto max-w-2xl rounded-3xl border-4 border-amber-400 bg-gradient-to-b from-indigo-950 via-indigo-900 to-slate-900 p-6 sm:p-8 text-white shadow-xl print-area"
-            >
-              <div className="text-center space-y-1 border-b border-amber-400/30 pb-4">
-                <p className="font-moul text-xs text-amber-300">ព្រះរាជាណាចក្រកម្ពុជា • ជាតិ សាសនា ព្រះមហាក្សត្រ</p>
-                <p className="text-xs text-indigo-200">{db.settings.schoolName}</p>
-                <div className="inline-flex items-center gap-2 pt-1">
-                  <Crown className="h-6 w-6 text-amber-400" />
-                  <h2 className="font-moul text-xl sm:text-2xl text-amber-300">តារាងកិត្តិយស</h2>
-                  <Crown className="h-6 w-6 text-amber-400" />
-                </div>
-                <p className="text-sm font-bold text-white">
-                  {activeClass.name} ({TRACK_LABEL_MAP[activeClass.track]}) • {honorRollData.title}
-                  {honorRollData.items.length > 0 ? ` • សិស្សជាប់ ${honorRollData.items.length} នាក់` : ''}
-                </p>
-                <p className="text-[11px] text-indigo-200">ឆ្នាំសិក្សា {activeClass.academicYear}</p>
-              </div>
-
-              <div className="mt-5 space-y-2.5">
-                {honorRollData.items.length === 0 ? (
-                  <p className="rounded-2xl border border-white/15 bg-white/10 p-6 text-center text-xs text-indigo-100">
-                    មិនទាន់មានសិស្សជាប់សម្រាប់បង្ហាញតារាងកិត្តិយសទេ។
-                  </p>
-                ) : (
-                honorRollData.items.map((item) => (
-                  <div
-                    key={item.student.id}
-                    className={`flex items-center justify-between gap-3 rounded-2xl border p-3 ${
-                      item.rank === 1
-                        ? 'border-amber-400 bg-amber-400/20'
-                        : 'border-white/15 bg-white/10'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`flex h-10 w-10 items-center justify-center rounded-full font-extrabold text-sm shrink-0 ${
-                          item.rank === 1
-                            ? 'bg-amber-400 text-indigo-950'
-                            : item.rank === 2
-                            ? 'bg-slate-200 text-slate-900'
-                            : item.rank === 3
-                            ? 'bg-orange-300 text-orange-950'
-                            : 'bg-indigo-700 text-white'
-                        }`}
-                      >
-                        លេខ {item.rank}
-                      </div>
-                      <img
-                        src={resolveStudentAvatarUrl(item.student.photoUrl, item.student.fullNameKh, item.student.gender, item.rank)}
-                        alt={item.student.fullNameKh}
-                        className="h-12 w-12 rounded-xl object-cover border-2 border-amber-300/60 shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-sm sm:text-base font-extrabold text-white truncate">
-                          {item.student.fullNameKh}
-                        </p>
-                        <p className="text-[11px] text-indigo-200">
-                          {item.student.gender} • និទ្ទេស {item.grade.letter} ({item.grade.khmerLabel})
-                        </p>
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-lg font-extrabold text-amber-300">
-                        {item.average.toFixed(2)}
-                      </p>
-                      <p className="text-[10px] text-indigo-200">/{honorRollData.scaleMax}</p>
-                    </div>
-                  </div>
-                ))
-                )}
-              </div>
-
-              <div className="mt-6 flex items-center justify-between text-[11px] text-indigo-200 border-t border-white/10 pt-3">
-                <span>គ្រូបន្ទុកថ្នាក់៖ {activeClass.homeroomTeacher}</span>
-                <span>Krou.Smart</span>
+            <div className="overflow-x-auto pb-2">
+              <div
+                ref={exportCardRef}
+                className="mx-auto w-full max-w-[794px] rounded-lg border border-slate-200 bg-white shadow-lg print-area overflow-hidden"
+              >
+                <HonorRollSheet
+                  items={honorRollData.items}
+                  title={honorRollData.title}
+                  classNameLabel={activeClass.name}
+                  academicYearLabel={activeClass.academicYear}
+                  scaleMax={honorRollData.scaleMax}
+                  cfg={createDefaultPrintConfig(db.settings, {
+                    customTitle: honorRollData.title,
+                    homeroomTeacher: resolvedTeacherName,
+                    teacherPhone: resolvedTeacherPhone,
+                  })}
+                  honorConfig={honorConfig}
+                  homeroomTeacher={resolvedTeacherName}
+                  teacherPhone={resolvedTeacherPhone}
+                />
               </div>
             </div>
           ) : (
@@ -2678,6 +2652,76 @@ export const ReportsHubView: React.FC<ReportsHubViewProps> = ({
       )}
 
       {printModalTarget && (() => {
+        if (printModalTarget === 'honor_roll' || printModalTarget === 'honor_roll_sem') {
+          const isMonthlyHonor = printModalTarget === 'honor_roll';
+          return (
+            <GlobalPrintModal
+              open
+              onClose={() => setPrintModalTarget(null)}
+              settings={db.settings}
+              scope={`${printModalTarget}_${activeClass.id}_${honorSource}`}
+              docType={printModalTarget}
+              periodDateKey={
+                isMonthlyHonor && honorSource !== 'sem1' && honorSource !== 'sem2' && honorSource !== 'annual'
+                  ? { academicYearId: db.activeAcademicYearId, periodId: honorSource }
+                  : undefined
+              }
+              canEdit={session?.role === 'admin' || session?.role === 'teacher'}
+              backLabel="កាត"
+              rowCount={honorRollData.items.length || 5}
+              defaultTitle={honorRollData.title}
+              defaultSubtitle={`${activeClass.name} • ឆ្នាំសិក្សា ${activeClass.academicYear}`}
+              defaultPaperSize="A4"
+              defaultOrientation="portrait"
+              defaultColumnMode="single"
+              defaultVerticalHeaders={false}
+              hideColumnMode
+              liveData={[
+                { key: 'class_name', label: 'ថ្នាក់', group: 'សាលា & ថ្នាក់', value: activeClass.name },
+                { key: 'period_label', label: 'កាលបរិច្ឆេទ/ខែ', group: 'របាយការណ៍ & ថ្ងៃខែ', value: honorRollData.title },
+                { key: 'academic_year', label: 'ឆ្នាំសិក្សា', group: 'សាលា & ថ្នាក់', value: activeClass.academicYear },
+                { key: 'passed_count', label: 'សិស្សកិត្តិយស', group: 'សិស្ស & ភេទ', value: String(honorRollData.items.length) },
+              ]}
+              homeroomTeacher={resolvedTeacherName}
+              teacherPhone={resolvedTeacherPhone}
+              exportFileName={`honor-roll-${activeClass.name}-${honorSource}`}
+              extraPanelSection={({ cfg, patchCfg, applyFullFrame }) => {
+                const studioHonorCfg = normalizeHonorRollConfig(cfg.honorRollConfig || honorConfig);
+                return (
+                  <HonorRollControls
+                    compact
+                    config={studioHonorCfg}
+                    onChange={(patch) => {
+                      const next = normalizeHonorRollConfig({ ...studioHonorCfg, ...patch });
+                      patchHonorConfig(patch);
+                      patchCfg({ honorRollConfig: next });
+                    }}
+                    onSelectR2Frame={(asset) => {
+                      const next = normalizeHonorRollConfig({ ...studioHonorCfg, frameMode: 'r2_only' });
+                      patchHonorConfig({ frameMode: 'r2_only' });
+                      patchCfg({ honorRollConfig: next });
+                      applyFullFrame(asset);
+                    }}
+                  />
+                );
+              }}
+              renderContent={(cfg) => (
+                <HonorRollSheet
+                  items={honorRollData.items}
+                  title={honorRollData.title}
+                  classNameLabel={activeClass.name}
+                  academicYearLabel={activeClass.academicYear}
+                  scaleMax={honorRollData.scaleMax}
+                  cfg={cfg}
+                  honorConfig={cfg.honorRollConfig || honorConfig}
+                  homeroomTeacher={resolvedTeacherName}
+                  teacherPhone={resolvedTeacherPhone}
+                />
+              )}
+            />
+          );
+        }
+
         const meta =
           printModalTarget === 'enrollment'
             ? {

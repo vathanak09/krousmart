@@ -71,6 +71,7 @@ export const TEMPLATE_SNAPSHOT_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   'charts',
   'customVars',
   'manualPageBreaks',
+  'honorRollConfig',
 ]);
 
 const ALLOWED_RICH_TAGS: ReadonlySet<string> = new Set([
@@ -588,6 +589,39 @@ export function sanitizeTemplateSnapshot(raw: unknown): SanitizeSnapshotResult {
       .map((ch, idx) => sanitizePrintChartItem(ch, idx));
   } else if (cleaned.charts !== undefined) {
     delete cleaned.charts;
+  }
+
+  if (cleaned.honorRollConfig !== undefined) {
+    const rawHr = cleaned.honorRollConfig;
+    if (!rawHr || typeof rawHr !== 'object' || Array.isArray(rawHr)) {
+      delete cleaned.honorRollConfig;
+    } else {
+      const hr = rawHr as Record<string, unknown>;
+      const validThemes = new Set([
+        'rumduol',
+        'prasat',
+        'victory_laurel',
+        'touk_ngo',
+        'lotus',
+        'krama',
+        'palm_tree',
+      ]);
+      const theme = typeof hr.theme === 'string' && validThemes.has(hr.theme) ? hr.theme : 'rumduol';
+      const frameMode =
+        hr.frameMode === 'r2_only' || hr.frameMode === 'none' ? hr.frameMode : 'builtin';
+      const rankLimit =
+        hr.rankLimit === 10 || hr.rankLimit === 'all_passed' ? hr.rankLimit : 5;
+      const emptyPhotoStyle = hr.emptyPhotoStyle === 'avatar' ? 'avatar' : 'placeholder';
+      cleaned.honorRollConfig = {
+        theme,
+        showPhoto: hr.showPhoto !== false,
+        rankLimit,
+        emptyPhotoStyle,
+        showAverage: hr.showAverage !== false,
+        showScore: Boolean(hr.showScore),
+        frameMode,
+      };
+    }
   }
 
   const finalJson = JSON.stringify(cleaned);

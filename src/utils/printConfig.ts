@@ -911,6 +911,76 @@ export function createDefaultChartObject(
   });
 }
 
+export type HonorRollThemeId =
+  | 'rumduol'
+  | 'prasat'
+  | 'victory_laurel'
+  | 'touk_ngo'
+  | 'lotus'
+  | 'krama'
+  | 'palm_tree';
+
+export type HonorRollFrameMode = 'builtin' | 'r2_only' | 'none';
+export type HonorRollRankLimit = 5 | 10 | 'all_passed';
+export type HonorRollEmptyPhotoStyle = 'placeholder' | 'avatar';
+
+export interface HonorRollConfig {
+  theme: HonorRollThemeId;
+  showPhoto: boolean;
+  rankLimit: HonorRollRankLimit;
+  emptyPhotoStyle: HonorRollEmptyPhotoStyle;
+  showAverage: boolean;
+  showScore: boolean;
+  frameMode: HonorRollFrameMode;
+}
+
+export const DEFAULT_HONOR_ROLL_CONFIG: HonorRollConfig = {
+  theme: 'rumduol',
+  showPhoto: true,
+  rankLimit: 5,
+  emptyPhotoStyle: 'placeholder',
+  showAverage: true,
+  showScore: false,
+  frameMode: 'builtin',
+};
+
+const VALID_HONOR_THEMES: ReadonlySet<string> = new Set([
+  'rumduol',
+  'prasat',
+  'victory_laurel',
+  'touk_ngo',
+  'lotus',
+  'krama',
+  'palm_tree',
+]);
+
+export function normalizeHonorRollConfig(
+  raw?: Partial<HonorRollConfig> | null
+): HonorRollConfig {
+  const theme =
+    raw?.theme && VALID_HONOR_THEMES.has(String(raw.theme))
+      ? (raw.theme as HonorRollThemeId)
+      : DEFAULT_HONOR_ROLL_CONFIG.theme;
+  const frameMode: HonorRollFrameMode =
+    raw?.frameMode === 'r2_only' || raw?.frameMode === 'none' ? raw.frameMode : 'builtin';
+  const rankLimit: HonorRollRankLimit =
+    raw?.rankLimit === 10 || raw?.rankLimit === 'all_passed' ? raw.rankLimit : 5;
+  const emptyPhotoStyle: HonorRollEmptyPhotoStyle =
+    raw?.emptyPhotoStyle === 'avatar' ? 'avatar' : 'placeholder';
+
+  return {
+    theme,
+    showPhoto: raw?.showPhoto !== undefined ? Boolean(raw.showPhoto) : DEFAULT_HONOR_ROLL_CONFIG.showPhoto,
+    rankLimit,
+    emptyPhotoStyle,
+    showAverage:
+      raw?.showAverage !== undefined ? Boolean(raw.showAverage) : DEFAULT_HONOR_ROLL_CONFIG.showAverage,
+    showScore:
+      raw?.showScore !== undefined ? Boolean(raw.showScore) : DEFAULT_HONOR_ROLL_CONFIG.showScore,
+    frameMode,
+  };
+}
+
 export interface GlobalPrintConfig {
   // Page setup
   paperSize: PaperSizeKey;
@@ -969,6 +1039,7 @@ export interface GlobalPrintConfig {
   elements?: PrintElementObject[];
   charts?: PrintChartObject[];
   customVars: PrintCustomVar[];
+  honorRollConfig?: HonorRollConfig;
 
   // Official Khmer header / footer & dates
   deptLine1: string;
@@ -1042,6 +1113,8 @@ export const PRINT_DOC_TYPE_LABELS: Record<string, string> = {
   report_year_end: 'លទ្ធផលប្រចាំឆ្នាំ',
   report_homeroom_narrative: 'របាយការណ៍បន្ទុកថ្នាក់',
   report_age_social: 'ស្ថិតិអាយុ & សង្គម',
+  honor_roll: 'តារាងកិត្តិយស (ប្រចាំខែ)',
+  honor_roll_sem: 'តារាងកិត្តិយស (ឆមាស/ប្រចាំឆ្នាំ)',
 };
 
 export function getPrintDocTypeLabel(docType?: string): string {
@@ -1682,6 +1755,9 @@ export function extractTemplateSnapshot(cfg: GlobalPrintConfig): Partial<GlobalP
     charts: Array.isArray(cfg.charts) ? cfg.charts.slice(0, 20).map(normalizePrintChart) : [],
     customVars: Array.isArray(cfg.customVars) ? cfg.customVars : [],
     manualPageBreaks: Array.isArray(cfg.manualPageBreaks) ? cfg.manualPageBreaks : [],
+    ...(cfg.honorRollConfig
+      ? { honorRollConfig: normalizeHonorRollConfig(cfg.honorRollConfig) }
+      : {}),
   };
 }
 

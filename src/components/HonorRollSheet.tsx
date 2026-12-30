@@ -449,13 +449,15 @@ const WaveBoatCrestSvg: React.FC<{ color: string; accent: string; className?: st
   </svg>
 );
 
+const MOUL_FONT = '"Moul", "Khmer OS Muol Light", serif';
+
 const StudentPhotoBox: React.FC<{
   student: Student;
   rank: number;
   emptyPhotoStyle: 'placeholder' | 'avatar';
   theme: HonorRollThemeMeta;
-  large?: boolean;
-}> = ({ student, rank, emptyPhotoStyle, theme, large }) => {
+  compact?: boolean;
+}> = ({ student, rank, emptyPhotoStyle, theme, compact }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const safeUrl = sanitizeStoredPhotoUrl(student.photoUrl);
   const showAvatarFallback = emptyPhotoStyle === 'avatar';
@@ -469,8 +471,10 @@ const StudentPhotoBox: React.FC<{
   return (
     <div
       data-ks-keep-bg="true"
-      className={`relative mx-auto overflow-hidden flex items-center justify-center ${
-        large ? 'w-28 h-32 rounded-xl border-[3px]' : 'w-full max-w-[92px] h-24 rounded-lg border-2'
+      className={`relative mx-auto overflow-hidden flex items-center justify-center shrink-0 ${
+        compact
+          ? 'w-[70px] h-[84px] sm:w-[78px] sm:h-[94px] rounded-lg border-2'
+          : 'w-[96px] h-[116px] sm:w-[104px] sm:h-[126px] rounded-xl border-[2.5px]'
       }`}
       style={{
         borderColor: theme.frameBorder,
@@ -486,7 +490,7 @@ const StudentPhotoBox: React.FC<{
         />
       ) : (
         <span
-          className={`font-semibold select-none ${large ? 'text-xs' : 'text-[10px]'}`}
+          className={`font-semibold select-none ${compact ? 'text-[9.5px]' : 'text-[11px]'}`}
           style={{ color: '#94a3b8' }}
         >
           រូបថត
@@ -499,16 +503,18 @@ const StudentPhotoBox: React.FC<{
 const RankBadge: React.FC<{
   rank: number;
   theme: HonorRollThemeMeta;
-  large?: boolean;
-}> = ({ rank, theme, large }) => (
+  compact?: boolean;
+}> = ({ rank, theme, compact }) => (
   <div
     data-ks-keep-bg="true"
-    className={`inline-flex items-center justify-center font-moul shadow-sm ${
-      large
-        ? 'h-9 w-9 rounded-full border-2 text-sm -mb-2 z-10 relative'
-        : 'h-6 w-6 rounded-full border-[1.5px] text-[10px] -mb-1.5 z-10 relative'
+    className={`inline-flex items-center justify-center shadow-sm relative z-10 ${
+      compact
+        ? 'h-6 w-6 sm:h-[26px] sm:w-[26px] rounded-full border-[1.5px] text-[9.5px] sm:text-[10.5px] -mb-2'
+        : 'h-7 w-7 sm:h-8 sm:w-8 rounded-full border-2 text-[10.5px] sm:text-[12.5px] -mb-2.5'
     }`}
     style={{
+      fontFamily: MOUL_FONT,
+      lineHeight: 1,
       backgroundColor: theme.badgeBg,
       borderColor: theme.badgeBorder,
       color: theme.badgeText,
@@ -536,13 +542,20 @@ export const HonorRollSheet: React.FC<HonorRollSheetProps> = ({
   const showBuiltinFrame = hCfg.frameMode === 'builtin';
   const isR2Only = hCfg.frameMode === 'r2_only';
 
+  const titleFont = cfg.titleFont?.trim() ? `'${cfg.titleFont.trim()}', ${MOUL_FONT}` : MOUL_FONT;
+  const bodyFont = `'${cfg.bodyFont || 'Battambang'}', 'Kantumruy Pro', 'Khmer OS Battambang', sans-serif`;
+
   const topOne = items[0] || null;
   const rest = items.slice(1);
-  const isCompactTop10 = hCfg.showPhoto && items.length > 5 && items.length <= 10;
-  const row2Items = isCompactTop10 ? rest.slice(0, 4) : hCfg.showPhoto ? rest.slice(0, 4) : rest;
-  const row3Items = hCfg.showPhoto ? rest.slice(4) : [];
+  const isTop5Layout = items.length <= 5;
+  const isCompactPhoto = hCfg.showPhoto && items.length > 5;
+  const row2Items = isTop5Layout ? rest.slice(0, 2) : rest;
+  const row3Items = isTop5Layout ? rest.slice(2, 4) : [];
 
-  const titleText = cfg.customTitle?.trim() || title;
+  const rawTitle = cfg.customTitle?.trim() || title;
+  const strippedSubtitle = rawTitle.replace(/^តារាងកិត្តិយស\s*/i, '').trim();
+  const mainHeadingText = 'តារាងកិត្តិយស';
+  const periodSubtitleText = rawTitle.startsWith('តារាងកិត្តិយស') ? strippedSubtitle : rawTitle;
   const dept1 = cfg.deptLine1 || 'មន្ទីរអប់រំ យុវជន និងកីឡា';
   const dept2 = cfg.deptLine2 || '';
   const school3 = cfg.schoolLine3 || 'ឈ្មោះសាលារៀន';
@@ -551,31 +564,95 @@ export const HonorRollSheet: React.FC<HonorRollSheetProps> = ({
   const teacherName = cfg.teacherNameOverride || homeroomTeacher || '........................';
   const resolvedPhone = cfg.teacherPhoneOverride || teacherPhone || '';
   const principalName = cfg.principalNameOverride || '........................';
+  const resolvedTitleColor =
+    cfg.titleColor && cfg.titleColor !== '#1d4ed8' ? cfg.titleColor : theme.titleColor;
 
-  const renderPhotoCard = (item: HonorRollItem, size: 'lg' | 'md' | 'sm') => {
-    const isLg = size === 'lg';
-    const isSm = size === 'sm';
+  const renderPhotoCard = (item: HonorRollItem, compact: boolean) => (
+    <div
+      key={item.student.id}
+      className="flex flex-col items-center text-center break-inside-avoid w-full min-w-0"
+    >
+      <RankBadge rank={item.rank} theme={theme} compact={compact} />
+      <StudentPhotoBox
+        student={item.student}
+        rank={item.rank}
+        emptyPhotoStyle={hCfg.emptyPhotoStyle}
+        theme={theme}
+        compact={compact}
+      />
+      {/* Name plaque (uniform size across all cards in the same layout) */}
+      <div
+        data-ks-keep-bg="true"
+        className={`w-full max-w-[205px] rounded-full border-2 px-2.5 shadow-xs relative z-10 ${
+          compact ? 'py-[3px] -mt-2' : 'py-1 -mt-2'
+        }`}
+        style={{
+          background: `linear-gradient(135deg, ${theme.bannerBg} 0%, ${theme.bannerBg2} 100%)`,
+          borderColor: theme.bannerBorder,
+          color: theme.bannerText,
+        }}
+      >
+        <p
+          className={`truncate ${
+            compact
+              ? 'text-[8.5px] sm:text-[9.5px] leading-[1.6]'
+              : 'text-[9px] sm:text-[11px] leading-[1.65]'
+          }`}
+          style={{ fontFamily: MOUL_FONT }}
+        >
+          {item.student.fullNameKh}
+        </p>
+      </div>
+      {/* Rank & Grade meta */}
+      <div
+        className={`mt-1 space-y-0.5 leading-[1.45] ${
+          compact
+            ? 'text-[8.5px] sm:text-[9.5px]'
+            : 'text-[9.5px] sm:text-[11px]'
+        }`}
+      >
+        <p className="font-bold text-slate-800">
+          ចំណាត់ថ្នាក់លេខ {toKhmerDigits(item.rank)}
+        </p>
+        <p
+          className={`font-extrabold ${
+            compact ? 'text-[9px] sm:text-[10px]' : 'text-[10px] sm:text-[11.5px]'
+          }`}
+          style={{ color: theme.gradeColor }}
+        >
+          និទ្ទេស {item.grade.letter} {item.grade.khmerLabel}
+        </p>
+        {(hCfg.showAverage || hCfg.showScore) && (
+          <p
+            className={`text-slate-600 font-semibold ${
+              compact ? 'text-[8px] sm:text-[9px]' : 'text-[8.5px] sm:text-[10px]'
+            }`}
+          >
+            {hCfg.showAverage ? `មធ្យម ${item.average.toFixed(2)}/${scaleMax}` : ''}
+            {hCfg.showAverage && hCfg.showScore && item.totalScore !== undefined ? ' • ' : ''}
+            {hCfg.showScore && item.totalScore !== undefined
+              ? `ពិន្ទុ ${item.totalScore.toFixed(2)}`
+              : ''}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+
+  const renderBannerCard = (item: HonorRollItem, compact: boolean) => {
+    const isVictory = hCfg.theme === 'victory_laurel';
+    const isBoat = hCfg.theme === 'touk_ngo';
     return (
       <div
         key={item.student.id}
-        className={`flex flex-col items-center text-center break-inside-avoid ${
-          isLg ? 'mx-auto w-full max-w-[240px]' : 'w-full'
-        }`}
+        className="flex flex-col items-center text-center break-inside-avoid w-full min-w-0"
       >
-        <RankBadge rank={item.rank} theme={theme} large={isLg} />
-        <StudentPhotoBox
-          student={item.student}
-          rank={item.rank}
-          emptyPhotoStyle={hCfg.emptyPhotoStyle}
-          theme={theme}
-          large={isLg}
-        />
-        {/* Name plaque */}
+        <RankBadge rank={item.rank} theme={theme} compact={compact} />
         <div
           data-ks-keep-bg="true"
-          className={`w-full rounded-full border-2 px-2 shadow-xs -mt-2 relative z-10 ${
-            isLg ? 'py-1.5 max-w-[235px]' : isSm ? 'py-0.5' : 'py-1'
-          }`}
+          className={`w-full max-w-[260px] border-2 shadow-sm relative z-10 flex items-center justify-center ${
+            isBoat ? 'rounded-full' : 'rounded-xl'
+          } ${compact ? 'px-3 py-1.5' : 'px-3.5 py-2'}`}
           style={{
             background: `linear-gradient(135deg, ${theme.bannerBg} 0%, ${theme.bannerBg2} 100%)`,
             borderColor: theme.bannerBorder,
@@ -583,58 +660,13 @@ export const HonorRollSheet: React.FC<HonorRollSheetProps> = ({
           }}
         >
           <p
-            className={`font-moul leading-snug truncate ${
-              isLg ? 'text-[12.5px]' : isSm ? 'text-[8.5px]' : 'text-[9.5px]'
+            className={`truncate ${
+              compact
+                ? 'text-[9.5px] sm:text-[11px] leading-[1.6]'
+                : 'text-[10.5px] sm:text-[12.5px] leading-[1.65]'
             }`}
+            style={{ fontFamily: MOUL_FONT }}
           >
-            {item.student.fullNameKh}
-          </p>
-        </div>
-        {/* Rank & Grade meta */}
-        <div className={`mt-1 leading-tight ${isLg ? 'text-[10.5px]' : isSm ? 'text-[8px]' : 'text-[9px]'}`}>
-          <p className="font-bold text-slate-800">
-            ចំណាត់ថ្នាក់លេខ {toKhmerDigits(item.rank)}
-          </p>
-          <p className="font-extrabold" style={{ color: theme.gradeColor }}>
-            និទ្ទេស {item.grade.letter} {item.grade.khmerLabel}
-          </p>
-          {(hCfg.showAverage || hCfg.showScore) && (
-            <p className="text-slate-600 font-semibold mt-0.5">
-              {hCfg.showAverage ? `មធ្យម ${item.average.toFixed(2)}/${scaleMax}` : ''}
-              {hCfg.showAverage && hCfg.showScore && item.totalScore !== undefined ? ' • ' : ''}
-              {hCfg.showScore && item.totalScore !== undefined
-                ? `ពិន្ទុ ${item.totalScore.toFixed(2)}`
-                : ''}
-            </p>
-          )}
-        </div>
-      </div>
-    );
-  };
-
-  const renderBannerCard = (item: HonorRollItem, isTop1: boolean) => {
-    const isVictory = hCfg.theme === 'victory_laurel';
-    const isBoat = hCfg.theme === 'touk_ngo';
-    return (
-      <div
-        key={item.student.id}
-        className={`flex flex-col items-center text-center break-inside-avoid ${
-          isTop1 ? 'mx-auto w-full max-w-[330px]' : 'w-full'
-        }`}
-      >
-        <RankBadge rank={item.rank} theme={theme} large={isTop1} />
-        <div
-          data-ks-keep-bg="true"
-          className={`w-full border-2 shadow-sm relative z-10 flex items-center justify-center ${
-            isBoat ? 'rounded-full' : 'rounded-xl'
-          } ${isTop1 ? 'px-5 py-2.5' : 'px-3.5 py-2'}`}
-          style={{
-            background: `linear-gradient(135deg, ${theme.bannerBg} 0%, ${theme.bannerBg2} 100%)`,
-            borderColor: theme.bannerBorder,
-            color: theme.bannerText,
-          }}
-        >
-          <p className={`font-moul leading-snug ${isTop1 ? 'text-sm sm:text-[15px]' : 'text-xs'}`}>
             {item.student.fullNameKh}
           </p>
         </div>
@@ -642,26 +674,39 @@ export const HonorRollSheet: React.FC<HonorRollSheetProps> = ({
         {isVictory && (
           <LaurelWreathSvg
             color={theme.badgeBg}
-            className={isTop1 ? 'w-52 h-8 -mt-1.5' : 'w-40 h-6 -mt-1'}
+            className={compact ? 'w-36 h-6 -mt-1' : 'w-44 h-7 -mt-1.5'}
           />
         )}
         {isBoat && (
           <WaveBoatCrestSvg
             color={theme.outerBorder}
             accent={theme.innerBorder}
-            className={isTop1 ? 'w-48 h-6 mt-0.5' : 'w-36 h-4.5 mt-0.5'}
+            className={compact ? 'w-32 h-4 mt-0.5' : 'w-40 h-5 mt-0.5'}
           />
         )}
 
-        <div className={`${isVictory || isBoat ? 'mt-0.5' : 'mt-1.5'} leading-snug ${isTop1 ? 'text-[11px]' : 'text-[9.5px]'}`}>
+        <div
+          className={`${isVictory || isBoat ? 'mt-0.5' : 'mt-1.5'} space-y-0.5 leading-[1.45] ${
+            compact ? 'text-[9px] sm:text-[10px]' : 'text-[9.5px] sm:text-[11px]'
+          }`}
+        >
           <p className="font-bold text-slate-800">
             ចំណាត់ថ្នាក់លេខ {toKhmerDigits(item.rank)}
           </p>
-          <p className="font-extrabold" style={{ color: theme.gradeColor }}>
+          <p
+            className={`font-extrabold ${
+              compact ? 'text-[9.5px] sm:text-[10.5px]' : 'text-[10px] sm:text-[11.5px]'
+            }`}
+            style={{ color: theme.gradeColor }}
+          >
             និទ្ទេស {item.grade.letter} {item.grade.khmerLabel}
           </p>
           {(hCfg.showAverage || hCfg.showScore) && (
-            <p className="text-slate-600 font-semibold">
+            <p
+              className={`text-slate-600 font-semibold ${
+                compact ? 'text-[8.5px] sm:text-[9.5px]' : 'text-[9px] sm:text-[10.5px]'
+              }`}
+            >
               {hCfg.showAverage ? `មធ្យម ${item.average.toFixed(2)}/${scaleMax}` : ''}
               {hCfg.showAverage && hCfg.showScore && item.totalScore !== undefined ? ' • ' : ''}
               {hCfg.showScore && item.totalScore !== undefined
@@ -681,7 +726,7 @@ export const HonorRollSheet: React.FC<HonorRollSheetProps> = ({
       }`}
       style={{
         backgroundColor: isR2Only ? 'transparent' : showBuiltinFrame ? theme.pageBg : '#ffffff',
-        fontFamily: `'${cfg.bodyFont || 'Battambang'}', 'Kantumruy Pro', sans-serif`,
+        fontFamily: bodyFont,
         minHeight: '268mm',
         display: 'flex',
         flexDirection: 'column',
@@ -720,10 +765,16 @@ export const HonorRollSheet: React.FC<HonorRollSheetProps> = ({
       <div className="relative z-10 flex flex-col flex-1">
         {/* Top Motto */}
         <div data-ks-region="motto" className="text-center mb-2">
-          <p className="font-moul text-[12px] sm:text-[13px]" style={{ color: theme.accentText }}>
+          <p
+            className="text-[11.5px] sm:text-[14px] leading-[1.65]"
+            style={{ fontFamily: MOUL_FONT, color: theme.accentText }}
+          >
             {motto1}
           </p>
-          <p className="font-moul text-[10.5px] sm:text-[11.5px] mt-0.5" style={{ color: theme.accentText }}>
+          <p
+            className="text-[10.5px] sm:text-[12px] leading-[1.65] mt-0.5"
+            style={{ fontFamily: MOUL_FONT, color: theme.accentText }}
+          >
             {motto2}
           </p>
           <div className="mx-auto mt-1 flex items-center justify-center gap-1.5">
@@ -742,102 +793,226 @@ export const HonorRollSheet: React.FC<HonorRollSheetProps> = ({
         </div>
 
         {/* Left School Dept + Right Class/Year */}
-        <div className="grid grid-cols-12 gap-2 items-start text-[10px] leading-relaxed mb-3 px-2">
-          <div data-ks-region="dept" className="col-span-7 text-left space-y-0.5">
+        <div className="grid grid-cols-12 gap-2 items-start text-[9.5px] sm:text-[11.5px] leading-[1.6] mb-2.5 px-1 sm:px-2">
+          <div data-ks-region="dept" className="col-span-7 text-left space-y-0.5 min-w-0">
             <p className="font-semibold text-slate-800">{dept1}</p>
             {dept2 && <p className="font-semibold text-slate-800">{dept2}</p>}
-            <p className="font-bold" style={{ color: theme.accentText }}>{school3}</p>
+            <p
+              className="text-[9px] sm:text-[10.5px] leading-[1.6]"
+              style={{ fontFamily: MOUL_FONT, color: theme.accentText }}
+            >
+              {school3}
+            </p>
           </div>
-          <div data-ks-region="subtitle" className="col-span-5 text-right space-y-0.5 font-semibold text-slate-700">
+          <div
+            data-ks-region="subtitle"
+            className="col-span-5 text-right space-y-0.5 font-bold text-slate-700 min-w-0"
+          >
             <p>ថ្នាក់ទី {classNameLabel}</p>
             <p>ឆ្នាំសិក្សា {academicYearLabel}</p>
           </div>
         </div>
 
-        {/* Main Title */}
-        <div data-ks-region="title" className="text-center mb-4">
+        {/* Main Title (protected from global `main h2` override via data-typo-preview) */}
+        <div data-ks-region="title" className="text-center mb-3 sm:mb-4">
           <h2
-            className="font-moul text-lg sm:text-[21px] tracking-wide"
-            style={{ color: cfg.titleColor && cfg.titleColor !== '#1d4ed8' ? cfg.titleColor : theme.titleColor }}
+            data-typo-preview="true"
+            className="text-[19px] sm:text-[26px] tracking-wide leading-[1.55]"
+            style={{
+              fontFamily: titleFont,
+              color: resolvedTitleColor,
+            }}
           >
-            តារាងកិត្តិយស {titleText}
+            {mainHeadingText}
           </h2>
+          {periodSubtitleText && (
+            <p
+              className="text-[11.5px] sm:text-[14px] leading-[1.6] mt-0.5"
+              style={{
+                fontFamily: titleFont,
+                color: theme.accentText,
+              }}
+            >
+              {periodSubtitleText}
+            </p>
+          )}
         </div>
 
         {/* Students Grid */}
         {items.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center py-14 px-4">
-            <p className="font-moul text-sm text-slate-400">មិនទាន់មានទិន្នន័យសិស្សជាប់</p>
+            <p
+              className="text-sm text-slate-400 leading-[1.7]"
+              style={{ fontFamily: MOUL_FONT }}
+            >
+              មិនទាន់មានទិន្នន័យសិស្សជាប់
+            </p>
             <p className="text-xs text-slate-400 mt-1">
               សូមបញ្ចូលពិន្ទុ ឬជ្រើសរើសខែ/ឆមាសដែលមានទិន្នន័យ។
             </p>
           </div>
         ) : hCfg.showPhoto ? (
-          <div className="flex-1 flex flex-col justify-center gap-4 px-1">
-            {topOne && renderPhotoCard(topOne, 'lg')}
+          isTop5Layout ? (
+            <div className="flex-1 flex flex-col justify-center gap-y-3.5 sm:gap-y-4 w-full max-w-[490px] mx-auto px-0 sm:px-2">
+              {/* Row 1: 1 centered */}
+              {topOne && (
+                <div className="flex justify-center">
+                  <div className="w-[calc(50%-0.375rem)] sm:w-[calc(50%-0.875rem)] min-w-0">
+                    {renderPhotoCard(topOne, false)}
+                  </div>
+                </div>
+              )}
+              {/* Row 2: 2 */}
+              {row2Items.length > 0 && (
+                <div
+                  className={
+                    row2Items.length === 1
+                      ? 'flex justify-center'
+                      : 'grid grid-cols-2 gap-x-3 sm:gap-x-7 items-start'
+                  }
+                >
+                  {row2Items.length === 1 ? (
+                    <div className="w-[calc(50%-0.375rem)] sm:w-[calc(50%-0.875rem)] min-w-0">
+                      {renderPhotoCard(row2Items[0], false)}
+                    </div>
+                  ) : (
+                    row2Items.map((it) => renderPhotoCard(it, false))
+                  )}
+                </div>
+              )}
+              {/* Row 3: 2 */}
+              {row3Items.length > 0 && (
+                <div
+                  className={
+                    row3Items.length === 1
+                      ? 'flex justify-center'
+                      : 'grid grid-cols-2 gap-x-3 sm:gap-x-7 items-start'
+                  }
+                >
+                  {row3Items.length === 1 ? (
+                    <div className="w-[calc(50%-0.375rem)] sm:w-[calc(50%-0.875rem)] min-w-0">
+                      {renderPhotoCard(row3Items[0], false)}
+                    </div>
+                  ) : (
+                    row3Items.map((it) => renderPhotoCard(it, false))
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex-1 flex flex-col justify-center gap-y-2.5 sm:gap-y-3 w-full max-w-[590px] mx-auto px-0 sm:px-1">
+              {topOne && (
+                <div className="flex justify-center">
+                  <div className="w-[calc(50%-0.375rem)] sm:w-[calc(33.333%-0.75rem)] min-w-0">
+                    {renderPhotoCard(topOne, isCompactPhoto)}
+                  </div>
+                </div>
+              )}
+              {row2Items.length > 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 sm:gap-x-5 gap-y-2.5 sm:gap-y-3 items-start">
+                  {row2Items.map((it) => renderPhotoCard(it, isCompactPhoto))}
+                </div>
+              )}
+            </div>
+          )
+        ) : isTop5Layout ? (
+          <div className="flex-1 flex flex-col justify-center gap-y-5 sm:gap-y-6 w-full max-w-[560px] mx-auto px-1 sm:px-2">
+            {topOne && (
+              <div className="flex justify-center">
+                <div className="w-[calc(50%-0.375rem)] sm:w-[calc(50%-0.875rem)] min-w-0">
+                  {renderBannerCard(topOne, false)}
+                </div>
+              </div>
+            )}
             {row2Items.length > 0 && (
               <div
-                className={`grid gap-2.5 items-start ${
+                className={
                   row2Items.length === 1
-                    ? 'grid-cols-1 max-w-[160px] mx-auto'
-                    : row2Items.length === 2
-                    ? 'grid-cols-2 max-w-[340px] mx-auto'
-                    : row2Items.length === 3
-                    ? 'grid-cols-3 max-w-[490px] mx-auto'
-                    : 'grid-cols-4'
-                }`}
+                    ? 'flex justify-center'
+                    : 'grid grid-cols-2 gap-x-3 sm:gap-x-7 items-start'
+                }
               >
-                {row2Items.map((it) => renderPhotoCard(it, 'md'))}
+                {row2Items.length === 1 ? (
+                  <div className="w-[calc(50%-0.375rem)] sm:w-[calc(50%-0.875rem)] min-w-0">
+                    {renderBannerCard(row2Items[0], false)}
+                  </div>
+                ) : (
+                  row2Items.map((it) => renderBannerCard(it, false))
+                )}
               </div>
             )}
             {row3Items.length > 0 && (
-              <div className="grid grid-cols-5 gap-2 items-start">
-                {row3Items.map((it) => renderPhotoCard(it, 'sm'))}
+              <div
+                className={
+                  row3Items.length === 1
+                    ? 'flex justify-center'
+                    : 'grid grid-cols-2 gap-x-3 sm:gap-x-7 items-start'
+                }
+              >
+                {row3Items.length === 1 ? (
+                  <div className="w-[calc(50%-0.375rem)] sm:w-[calc(50%-0.875rem)] min-w-0">
+                    {renderBannerCard(row3Items[0], false)}
+                  </div>
+                ) : (
+                  row3Items.map((it) => renderBannerCard(it, false))
+                )}
               </div>
             )}
           </div>
         ) : (
-          <div className="flex-1 flex flex-col justify-center gap-5 px-2">
-            {topOne && renderBannerCard(topOne, true)}
+          <div className="flex-1 flex flex-col justify-center gap-y-4 w-full max-w-[600px] mx-auto px-1 sm:px-2">
+            {topOne && (
+              <div className="flex justify-center">
+                <div className="w-[calc(50%-0.375rem)] sm:w-[calc(33.333%-0.75rem)] min-w-0">
+                  {renderBannerCard(topOne, true)}
+                </div>
+              </div>
+            )}
             {row2Items.length > 0 && (
-              <div
-                className={`grid gap-x-5 gap-y-4 items-start ${
-                  row2Items.length <= 4 ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'
-                }`}
-              >
-                {row2Items.map((it) => renderBannerCard(it, false))}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 sm:gap-x-5 gap-y-3.5 items-start">
+                {row2Items.map((it) => renderBannerCard(it, true))}
               </div>
             )}
           </div>
         )}
 
         {/* Official Signatures Footer */}
-        <div className="mt-5 pt-2 grid grid-cols-2 gap-4 items-start text-[10px] text-slate-800 px-3">
+        <div className="mt-4 pt-2 grid grid-cols-2 gap-3 sm:gap-4 items-start text-[9.5px] sm:text-[11.5px] leading-[1.55] text-slate-800 px-1 sm:px-3">
           <div data-ks-region="footer_principal" className="text-center">
-            <p className="font-medium">{cfg.principalApprovalLine || 'បានឃើញ និងឯកភាព'}</p>
-            <p className="font-moul text-[10.5px] mt-0.5">{cfg.principalRoleLabel || 'នាយក'}</p>
-            <div className="h-14" />
-            <p className="font-bold">{principalName}</p>
+            <p className="font-semibold">{cfg.principalApprovalLine || 'បានឃើញ និងឯកភាព'}</p>
+            <p
+              className="text-[10px] sm:text-[11.5px] leading-[1.6] mt-0.5"
+              style={{ fontFamily: MOUL_FONT }}
+            >
+              {cfg.principalRoleLabel || 'នាយក'}
+            </p>
+            <div className="h-10 sm:h-11" />
+            <p className="font-bold text-[10px] sm:text-[11.5px]">{principalName}</p>
           </div>
           <div data-ks-region="footer_teacher" className="text-center">
             {cfg.showPrincipalDate !== false && (
               <>
-                <p className="text-[9px] text-slate-600">{cfg.teacherLunarDate}</p>
-                <p className="text-[9px] text-slate-600">{cfg.teacherSolarDate}</p>
+                <p className="text-[8.5px] sm:text-[10.5px] text-slate-600">{cfg.teacherLunarDate}</p>
+                <p className="text-[8.5px] sm:text-[10.5px] text-slate-600">{cfg.teacherSolarDate}</p>
               </>
             )}
-            <p className="font-moul text-[10.5px] mt-0.5">{cfg.teacherRoleLabel || 'គ្រូបន្ទុកថ្នាក់'}</p>
-            <div className="h-12" />
-            <p className="font-bold">{teacherName}</p>
+            <p
+              className="text-[10px] sm:text-[11.5px] leading-[1.6] mt-0.5"
+              style={{ fontFamily: MOUL_FONT }}
+            >
+              {cfg.teacherRoleLabel || 'គ្រូបន្ទុកថ្នាក់'}
+            </p>
+            <div className="h-10 sm:h-11" />
+            <p className="font-bold text-[10px] sm:text-[11.5px]">{teacherName}</p>
             {cfg.showTeacherPhone && resolvedPhone && (
-              <p className="text-[9px] text-slate-500">{resolvedPhone}</p>
+              <p className="text-[8.5px] sm:text-[10px] text-slate-500">{resolvedPhone}</p>
             )}
           </div>
         </div>
       </div>
 
       {/* Bottom page indicator */}
-      <div className="relative z-10 text-center text-[9px] text-slate-500 pt-2">
+      <div className="relative z-10 text-center text-[9px] sm:text-[10px] text-slate-500 pt-1">
         ទំព័រទី ១ នៃ ១
       </div>
     </div>

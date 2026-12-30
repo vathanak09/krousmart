@@ -72,14 +72,15 @@ export function getDefaultNavMenuConfig(): NavMenuConfig {
 }
 
 /**
- * Embeds `navMenu` and `editLocks` inside the existing `teacher_profiles.typography_settings` JSONB column
+ * Embeds `navMenu`, `editLocks`, and `departmentLine2` inside the existing `teacher_profiles.typography_settings` JSONB column
  * so Admin/Teacher settings sync across all devices & roles with zero SQL migration
  * and zero extra Supabase egress.
  */
 export function serializeProfileTypographyJson(
   typography?: AppTypographySettings | null,
   navMenu?: NavMenuConfig | null,
-  editLocks?: EditLocksConfig | null
+  editLocks?: EditLocksConfig | null,
+  departmentLine2?: string | null
 ): Record<string, unknown> {
   const baseTypo = normalizeAppTypography(typography);
   const payload: Record<string, unknown> = { ...baseTypo };
@@ -89,7 +90,17 @@ export function serializeProfileTypographyJson(
   if (editLocks) {
     payload.editLocks = normalizeEditLocksConfig(editLocks);
   }
+  if (typeof departmentLine2 === 'string') {
+    payload.departmentLine2 = departmentLine2.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 200);
+  }
   return payload;
+}
+
+export function extractDepartmentLine2FromProfileJson(raw: unknown): string | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const candidate = (raw as Record<string, unknown>).departmentLine2;
+  if (typeof candidate !== 'string') return undefined;
+  return candidate.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 200);
 }
 
 export function extractNavMenuFromProfileJson(raw: unknown): NavMenuConfig | undefined {

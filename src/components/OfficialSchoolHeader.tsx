@@ -17,6 +17,9 @@ export const OfficialSchoolHeader: React.FC<HeaderProps> = ({
       <div className="grid grid-cols-2 items-start gap-4">
         <div className="text-left text-xs sm:text-sm leading-relaxed">
           <p className="font-semibold">{settings.departmentName || 'មន្ទីរអប់រំ យុវជន និងកីឡា'}</p>
+          {settings.departmentLine2?.trim() && (
+            <p className="font-semibold">{settings.departmentLine2.trim()}</p>
+          )}
           <p className="font-bold text-indigo-950">{settings.schoolName || 'ឈ្មោះសាលារៀន'}</p>
           <p className="text-slate-600">ឆ្នាំសិក្សា៖ {settings.academicYear || '—'}</p>
         </div>

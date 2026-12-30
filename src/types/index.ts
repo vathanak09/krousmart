@@ -57,6 +57,7 @@ export interface EditLocksConfig {
 export interface SchoolSettings {
   schoolName: string;
   departmentName: string;
+  departmentLine2?: string;
   teacherName: string;
   teacherPhone: string;
   principalName: string;

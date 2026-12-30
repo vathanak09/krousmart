@@ -3553,25 +3553,41 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   };
 
   const handleApplyTemplate = (tpl: PrintTemplate) => {
-    updateCfg((prev) => ({
-      ...prev,
-      ...tpl.snapshot,
-      textboxes: Array.isArray(tpl.snapshot.textboxes) ? tpl.snapshot.textboxes : [],
-      elements: Array.isArray(tpl.snapshot.elements) ? tpl.snapshot.elements : [],
-      charts: Array.isArray(tpl.snapshot.charts)
-        ? tpl.snapshot.charts.slice(0, 20).map(normalizePrintChart)
-        : [],
-      customVars: Array.isArray(tpl.snapshot.customVars) ? tpl.snapshot.customVars : [],
-      tableSheet: tpl.snapshot.tableSheet ? { ...tpl.snapshot.tableSheet } : {},
-      colStyles: tpl.snapshot.colStyles ? { ...tpl.snapshot.colStyles } : {},
-      rowStyles: tpl.snapshot.rowStyles ? { ...tpl.snapshot.rowStyles } : {},
-      cellStyles: tpl.snapshot.cellStyles ? { ...tpl.snapshot.cellStyles } : {},
-      tableStyles: tpl.snapshot.tableStyles ? { ...tpl.snapshot.tableStyles } : {},
-      regionStyles: tpl.snapshot.regionStyles ? { ...tpl.snapshot.regionStyles } : {},
-      manualPageBreaks: Array.isArray(tpl.snapshot.manualPageBreaks)
-        ? tpl.snapshot.manualPageBreaks
-        : [],
-    }));
+    const IDENTITY_KEYS = [
+      'deptLine1',
+      'deptLine2',
+      'schoolLine3',
+      'mottoLine1',
+      'mottoLine2',
+      'placeName',
+      'principalNameOverride',
+    ] as const;
+    updateCfg((prev) => {
+      const next: GlobalPrintConfig = {
+        ...prev,
+        ...tpl.snapshot,
+        textboxes: Array.isArray(tpl.snapshot.textboxes) ? tpl.snapshot.textboxes : [],
+        elements: Array.isArray(tpl.snapshot.elements) ? tpl.snapshot.elements : [],
+        charts: Array.isArray(tpl.snapshot.charts)
+          ? tpl.snapshot.charts.slice(0, 20).map(normalizePrintChart)
+          : [],
+        customVars: Array.isArray(tpl.snapshot.customVars) ? tpl.snapshot.customVars : [],
+        tableSheet: tpl.snapshot.tableSheet ? { ...tpl.snapshot.tableSheet } : {},
+        colStyles: tpl.snapshot.colStyles ? { ...tpl.snapshot.colStyles } : {},
+        rowStyles: tpl.snapshot.rowStyles ? { ...tpl.snapshot.rowStyles } : {},
+        cellStyles: tpl.snapshot.cellStyles ? { ...tpl.snapshot.cellStyles } : {},
+        tableStyles: tpl.snapshot.tableStyles ? { ...tpl.snapshot.tableStyles } : {},
+        regionStyles: tpl.snapshot.regionStyles ? { ...tpl.snapshot.regionStyles } : {},
+        manualPageBreaks: Array.isArray(tpl.snapshot.manualPageBreaks)
+          ? tpl.snapshot.manualPageBreaks
+          : [],
+      };
+      for (const key of IDENTITY_KEYS) {
+        const val = tpl.snapshot[key];
+        next[key] = typeof val === 'string' ? val : prev[key];
+      }
+      return next;
+    });
     if (tpl.docType === resolvedDocTypeKey) {
       setActiveTemplateId(tpl.id);
       setActiveTemplateIdForScope(activeTplScopeKey, tpl.id);

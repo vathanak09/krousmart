@@ -4,6 +4,7 @@ import { sanitizeStoredPhotoUrl } from './constants';
 import { extractEditLocksFromProfileJson } from './editLocks';
 import { normalizeAppTypography } from './khmerFonts';
 import {
+  extractDepartmentLine2FromProfileJson,
   extractNavMenuFromProfileJson,
   serializeProfileTypographyJson,
 } from './navMenuConfig';
@@ -866,7 +867,8 @@ function buildProfileCore(db: AppDatabase, yearId: string) {
     typography_settings: serializeProfileTypographyJson(
       db.settings.typography,
       db.settings.navMenu,
-      db.settings.editLocks
+      db.settings.editLocks,
+      db.settings.departmentLine2
     ),
   };
 }
@@ -1474,6 +1476,9 @@ async function fetchSingleTableSlice(
           ...nextDb.settings,
           schoolName: String(data.school_name || ''),
           departmentName: String(data.department_name || ''),
+          departmentLine2:
+            extractDepartmentLine2FromProfileJson(data.typography_settings) ??
+            nextDb.settings.departmentLine2,
           teacherName: String(data.teacher_name || ''),
           teacherPhone: String(data.teacher_phone || ''),
           principalName: String(data.principal_name || ''),
@@ -1715,6 +1720,9 @@ export async function applyCloudRealtimeEvents(
         ...nextDb.settings,
         schoolName: String(newRow.school_name || ''),
         departmentName: String(newRow.department_name || ''),
+        departmentLine2:
+          extractDepartmentLine2FromProfileJson(newRow.typography_settings) ??
+          nextDb.settings.departmentLine2,
         teacherName: String(newRow.teacher_name || ''),
         teacherPhone: String(newRow.teacher_phone || ''),
         principalName: String(newRow.principal_name || ''),
@@ -2150,6 +2158,7 @@ export async function fetchCloudDatabase(
     settings: {
       schoolName: String(prof?.school_name || ''),
       departmentName: String(prof?.department_name || ''),
+      departmentLine2: extractDepartmentLine2FromProfileJson(prof?.typography_settings),
       teacherName: String(prof?.teacher_name || ''),
       teacherPhone: String(prof?.teacher_phone || ''),
       principalName: String(prof?.principal_name || ''),
@@ -2405,6 +2414,7 @@ export async function fetchCloudDeltaUpdate(
       ? {
           schoolName: String(prof.school_name || ''),
           departmentName: String(prof.department_name || ''),
+          departmentLine2: extractDepartmentLine2FromProfileJson(prof.typography_settings),
           teacherName: String(prof.teacher_name || ''),
           teacherPhone: String(prof.teacher_phone || ''),
           principalName: String(prof.principal_name || ''),

@@ -1302,7 +1302,7 @@ export function createDefaultPrintConfig(
     customVars: [],
 
     deptLine1: settings.departmentName || 'មន្ទីរអប់រំ យុវជន និងកីឡា',
-    deptLine2: '',
+    deptLine2: settings.departmentLine2 || '',
     schoolLine3: settings.schoolName || 'ឈ្មោះសាលារៀន',
     mottoLine1: 'ព្រះរាជាណាចក្រកម្ពុជា',
     mottoLine2: 'ជាតិ សាសនា ព្រះមហាក្សត្រ',
@@ -1393,11 +1393,19 @@ export function loadSavedPrintConfig(
         | 'placeName'
         | 'principalNameOverride'
     ): string => {
-      if (Object.prototype.hasOwnProperty.call(idn, key) && typeof idn[key] === 'string') {
-        return idn[key] as string;
-      }
-      if (typeof eff[key] === 'string') return eff[key] as string;
-      return base[key];
+      const idnVal =
+        Object.prototype.hasOwnProperty.call(idn, key) && typeof idn[key] === 'string'
+          ? (idn[key] as string)
+          : undefined;
+      const effVal = typeof eff[key] === 'string' ? (eff[key] as string) : undefined;
+      const baseVal = base[key];
+
+      if (idnVal && idnVal.trim().length > 0) return idnVal;
+      if (effVal && effVal.trim().length > 0) return effVal;
+      if (baseVal && baseVal.trim().length > 0) return baseVal;
+      if (idnVal !== undefined) return idnVal;
+      if (effVal !== undefined) return effVal;
+      return baseVal;
     };
 
     return {
@@ -1654,6 +1662,13 @@ export function extractTemplateSnapshot(cfg: GlobalPrintConfig): Partial<GlobalP
     transparentReportBg: cfg.transparentReportBg,
     showTeacherPhone: cfg.showTeacherPhone,
     showPrincipalDate: cfg.showPrincipalDate,
+    deptLine1: cfg.deptLine1,
+    deptLine2: cfg.deptLine2,
+    schoolLine3: cfg.schoolLine3,
+    mottoLine1: cfg.mottoLine1,
+    mottoLine2: cfg.mottoLine2,
+    placeName: cfg.placeName,
+    principalNameOverride: cfg.principalNameOverride,
     principalApprovalLine: cfg.principalApprovalLine,
     principalRoleLabel: cfg.principalRoleLabel,
     colStyles: cfg.colStyles,

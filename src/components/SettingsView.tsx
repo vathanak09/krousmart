@@ -3233,24 +3233,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-bold text-slate-700 mb-1">មន្ទីរអប់រំ</label>
                 <input
                   type="text"
                   value={settingsForm.departmentName}
                   onChange={(e) => setSettingsForm({ ...settingsForm, departmentName: e.target.value })}
                   placeholder="ឧ. មន្ទីរអប់រំ យុវជន និងកីឡា..."
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  className="w-full max-w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                 />
               </div>
-              <div>
+              <div className="min-w-0">
+                <label className="block text-xs font-bold text-slate-700 mb-1">ការិយាល័យអប់រំ / ក្បាលស្ថាប័នទី២</label>
+                <input
+                  type="text"
+                  value={settingsForm.departmentLine2 || ''}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, departmentLine2: e.target.value })}
+                  placeholder="ឧ. ការិយាល័យអប់រំ យុវជន និងកីឡាស្រុក..."
+                  className="w-full max-w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div className="min-w-0">
                 <label className="block text-xs font-bold text-slate-700 mb-1">ឈ្មោះសាលា</label>
                 <input
                   type="text"
                   value={settingsForm.schoolName}
                   onChange={(e) => setSettingsForm({ ...settingsForm, schoolName: e.target.value })}
                   placeholder="ឧ. វិទ្យាល័យ..."
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
+                  className="w-full max-w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold"
                 />
               </div>
               <div>

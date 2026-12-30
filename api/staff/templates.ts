@@ -51,6 +51,13 @@ export const TEMPLATE_SNAPSHOT_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   'transparentReportBg',
   'showTeacherPhone',
   'showPrincipalDate',
+  'deptLine1',
+  'deptLine2',
+  'schoolLine3',
+  'mottoLine1',
+  'mottoLine2',
+  'placeName',
+  'principalNameOverride',
   'principalApprovalLine',
   'principalRoleLabel',
   'colStyles',
@@ -533,6 +540,23 @@ export function sanitizeTemplateSnapshot(raw: unknown): SanitizeSnapshotResult {
       status: 400,
       error: 'គំរូ Cloud មិនអនុញ្ញាតឱ្យមានរូបភាព base64 (data:image/) ទេ។ សូមប្រើ R2 Library ជំនួស។',
     };
+  }
+
+  for (const key of [
+    'deptLine1',
+    'deptLine2',
+    'schoolLine3',
+    'mottoLine1',
+    'mottoLine2',
+    'placeName',
+    'principalNameOverride',
+  ] as const) {
+    if (!(key in cleaned)) continue;
+    if (typeof cleaned[key] !== 'string') {
+      delete cleaned[key];
+      continue;
+    }
+    cleaned[key] = (cleaned[key] as string).replace(/[\x00-\x1f\x7f]/g, '').slice(0, 200);
   }
 
   if (Array.isArray(cleaned.textboxes)) {

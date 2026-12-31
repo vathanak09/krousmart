@@ -30,7 +30,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { ActiveSession, AppDatabase, AttendanceStatus, Classroom, Student, StudentNote } from '../types';
+import { ActiveSession, AppDatabase, AttendanceStatus, Classroom, Student, StudentNote, StudentNoteTagKey } from '../types';
 import {
   ATTENDANCE_STATUS_MAP,
   calculateAgeFromDob,
@@ -64,10 +64,12 @@ import {
 } from '../utils/seatingLayout';
 import { OfficialSchoolHeader } from './OfficialSchoolHeader';
 import { SaveStudentNoteInput, StudentNotesModal } from './StudentNotesModal';
+import { StudentNoteTagBadge } from './StudentNoteTagBadge';
 import {
   getNoteDisplayLabel,
   getNoteSummaryByStudent,
   getNoteTagMeta,
+  STUDENT_NOTE_TAGS,
 } from '../utils/studentNotes';
 import { PhotoViewerModal } from './ui/PhotoViewerModal';
 import { AppSelect } from './ui/SystemControls';
@@ -142,14 +144,48 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
   const [viewMode, setViewMode] = useState<ViewMode>('2d');
   const [infoDensity, setInfoDensity] = useState<InfoDensity>('standard');
   const [showAttendanceRing, setShowAttendanceRing] = useState(true);
-  const [showAssessmentTags, setShowAssessmentTags] = useState(true);
+  const [showAssessmentTags, setShowAssessmentTags] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('krou_smart_show_note_tags');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
   const [arrangeMode, setArrangeMode] = useState<AutoArrangeMode>('order');
   const [notesModalStudent, setNotesModalStudent] = useState<Student | null>(null);
+  const [quickTagSavingKey, setQuickTagSavingKey] = useState<StudentNoteTagKey | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('krou_smart_show_note_tags', showAssessmentTags ? '1' : '0');
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [showAssessmentTags]);
 
   const noteSummaryMap = useMemo(
     () => (isManager ? getNoteSummaryByStudent(studentNotes) : new Map()),
     [isManager, studentNotes]
   );
+
+  const handleQuickTag = async (stu: Student, tagKey: StudentNoteTagKey) => {
+    if (!onSaveStudentNote || notesReadOnly || quickTagSavingKey) return;
+    setQuickTagSavingKey(tagKey);
+    try {
+      await onSaveStudentNote({
+        classId: stu.classId,
+        studentId: stu.id,
+        tagKey,
+        customTag: '',
+        subjectId: '',
+        content: '',
+        source: 'seating',
+      });
+    } finally {
+      setQuickTagSavingKey(null);
+    }
+  };
 
   // Seat editing, swap mode & inspection modals
   const [swapSourceSeatKey, setSwapSourceSeatKey] = useState<string | null>(null);
@@ -952,13 +988,14 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                 {stu.studentCode || stu.gender}
               </span>
             )}
-            {noteSummary && noteTagMeta && !compact3d && infoDensity !== 'compact' && (
-              <span
-                className={`no-print mt-0.5 inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0 text-[8.5px] font-bold max-w-full ${noteTagMeta.badgeClass}`}
-              >
-                <span className="truncate max-w-[68px]">{getNoteDisplayLabel(noteSummary.latest)}</span>
-                {noteSummary.count > 1 && <span className="opacity-70 shrink-0">({noteSummary.count})</span>}
-              </span>
+            {noteSummary && !compact3d && infoDensity !== 'compact' && (
+              <StudentNoteTagBadge
+                note={noteSummary.latest}
+                count={noteSummary.count}
+                size="xs"
+                maxLabelWidthClass="max-w-[68px]"
+                className="mt-0.5"
+              />
             )}
           </>
         ) : (
@@ -1843,6 +1880,17 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                                       {isLeaderStu && (
                                         <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-1 ring-white" />
                                       )}
+                                      {isManager && showAssessmentTags && (() => {
+                                        const bSum = noteSummaryMap.get(stu.id);
+                                        if (!bSum) return null;
+                                        const bMeta = getNoteTagMeta(bSum.latest.tagKey);
+                                        return (
+                                          <span
+                                            className={`no-print absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-1 ring-white ${bMeta.dotClass}`}
+                                            title={`${getNoteDisplayLabel(bSum.latest)} (${bSum.count})`}
+                                          />
+                                        );
+                                      })()}
                                     </div>
                                     <span
                                       className={`mt-0.5 ${
@@ -2090,6 +2138,18 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                               មិនទាន់មានតុ
                             </span>
                           )}
+                          {isManager && (() => {
+                            const pSum = noteSummaryMap.get(stu.id);
+                            if (!pSum) return null;
+                            return (
+                              <StudentNoteTagBadge
+                                note={pSum.latest}
+                                count={pSum.count}
+                                size="xs"
+                                maxLabelWidthClass="max-w-[90px]"
+                              />
+                            );
+                          })()}
                         </div>
                       </div>
                       {isCurrent && <Check className="h-4 w-4 text-indigo-600 shrink-0" />}
@@ -2231,13 +2291,12 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
 
             {isManager && (() => {
               const vSum = noteSummaryMap.get(viewingStudent.id);
-              const vMeta = vSum ? getNoteTagMeta(vSum.latest.tagKey) : null;
               return (
-                <div className="no-print rounded-2xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5">
+                <div className="no-print rounded-2xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-slate-700 min-w-0">
                       <StickyNote className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-                      <span className="truncate">Note & Tag វាយតម្លៃ</span>
+                      <span className="truncate">ការវាយតម្លៃសិស្សរួម (Note & Tag)</span>
                     </span>
                     <button
                       type="button"
@@ -2247,15 +2306,40 @@ export const SeatingChartView: React.FC<SeatingChartViewProps> = ({
                       កត់ Note / មើលទាំងអស់ ({vSum?.count || 0})
                     </button>
                   </div>
-                  {vSum && vMeta && (
+                  {onSaveStudentNote && !notesReadOnly && (
+                    <div className="flex flex-wrap gap-1">
+                      {STUDENT_NOTE_TAGS.filter((t) => t.key !== 'other').map((tag) => {
+                        const isActive = vSum?.latest.tagKey === tag.key;
+                        const isSavingThis = quickTagSavingKey === tag.key;
+                        return (
+                          <button
+                            key={tag.key}
+                            type="button"
+                            disabled={Boolean(quickTagSavingKey)}
+                            onClick={() => void handleQuickTag(viewingStudent, tag.key)}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-bold transition hover:opacity-90 disabled:opacity-50 ${
+                              isActive ? tag.activeClass : tag.badgeClass
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                isActive ? 'bg-white' : tag.dotClass
+                              }`}
+                            />
+                            <span>{isSavingThis ? '...' : tag.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {vSum && (
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${vMeta.badgeClass}`}
-                        >
-                          <span className={`h-1.5 w-1.5 rounded-full ${vMeta.dotClass}`} />
-                          <span>{getNoteDisplayLabel(vSum.latest)}</span>
-                        </span>
+                        <StudentNoteTagBadge
+                          note={vSum.latest}
+                          count={vSum.count}
+                          maxLabelWidthClass="max-w-[140px]"
+                        />
                         <span className="text-[10px] text-slate-500 truncate">
                           ដោយ {vSum.latest.authorName || 'គ្រូបង្រៀន'}
                         </span>

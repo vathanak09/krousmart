@@ -25,15 +25,15 @@ import { resolveStudentAvatarUrl } from '../utils/constants';
 import {
   canEditOrDeleteNote,
   formatNoteDateTime,
-  getNoteDisplayLabel,
-  getNoteTagMeta,
   STUDENT_NOTE_SOURCE_LABELS,
   STUDENT_NOTE_TAGS,
 } from '../utils/studentNotes';
+import { StudentNoteTagBadge } from './StudentNoteTagBadge';
 import { AppSelect, AppSelectOption } from './ui/SystemControls';
 
 export interface SaveStudentNoteInput {
   id?: string;
+  classId?: string;
   studentId: string;
   tagKey: StudentNoteTagKey;
   customTag: string;
@@ -84,10 +84,14 @@ export const StudentNotesModal: React.FC<StudentNotesModalProps> = ({
     return notes
       .filter((n) => n.studentId === student.id && n.classId === classroom.id)
       .sort((a, b) => {
-        const diff = b.createdAt.localeCompare(a.createdAt);
-        return diff !== 0 ? diff : b.updatedAt.localeCompare(a.updatedAt);
+        const aStamp = a.updatedAt || a.createdAt;
+        const bStamp = b.updatedAt || b.createdAt;
+        const diff = bStamp.localeCompare(aStamp);
+        return diff !== 0 ? diff : b.createdAt.localeCompare(a.createdAt);
       });
   }, [notes, student, classroom.id]);
+
+  const latestNote = studentNotes[0] || null;
 
   const subjectMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -111,14 +115,16 @@ export const StudentNotesModal: React.FC<StudentNotesModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setTagKey('average');
-      setCustomTag('');
+      setTagKey(latestNote ? latestNote.tagKey : 'average');
+      setCustomTag(latestNote && latestNote.tagKey === 'other' ? latestNote.customTag : '');
       setSubjectId('');
       setContent('');
       setEditingNoteId(null);
       setConfirmDeleteId(null);
       setFormError('');
     }
+    // Only prefill when modal opens or switches student
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, student?.id]);
 
   if (!open || !student || typeof document === 'undefined') return null;
@@ -128,9 +134,10 @@ export const StudentNotesModal: React.FC<StudentNotesModalProps> = ({
 
   const avatarUrl = resolveStudentAvatarUrl(student.photoUrl, student.fullNameKh, student.gender);
 
-  const resetForm = () => {
-    setTagKey('average');
-    setCustomTag('');
+  const resetForm = (nextLatest?: StudentNote | null) => {
+    const basis = nextLatest !== undefined ? nextLatest : latestNote;
+    setTagKey(basis ? basis.tagKey : 'average');
+    setCustomTag(basis && basis.tagKey === 'other' ? basis.customTag : '');
     setSubjectId('');
     setContent('');
     setEditingNoteId(null);
@@ -172,6 +179,7 @@ export const StudentNotesModal: React.FC<StudentNotesModalProps> = ({
     try {
       const ok = await onSaveNote({
         id: editingNoteId || undefined,
+        classId: classroom.id,
         studentId: student.id,
         tagKey,
         customTag: tagKey === 'other' ? trimmedCustom : '',
@@ -180,7 +188,22 @@ export const StudentNotesModal: React.FC<StudentNotesModalProps> = ({
         source: defaultSource,
       });
       if (ok) {
-        resetForm();
+        resetForm({
+          id: editingNoteId || 'pending',
+          classId: classroom.id,
+          studentId: student.id,
+          academicYearId: '',
+          tagKey,
+          customTag: tagKey === 'other' ? trimmedCustom : '',
+          subjectId,
+          content: trimmedContent,
+          source: defaultSource,
+          authorRole: session.role === 'admin' ? 'admin' : 'teacher',
+          authorAccountId: session.accountId,
+          authorName: session.displayName,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
       }
     } finally {
       setSaving(false);
@@ -243,6 +266,29 @@ export const StudentNotesModal: React.FC<StudentNotesModalProps> = ({
 
         {/* Scrollable Body */}
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3.5 sm:px-5 space-y-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+          {/* Current Unified Assessment Summary Card */}
+          <div className="rounded-2xl border border-indigo-100 bg-indigo-50/50 px-3 py-2.5 space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+              <span className="text-[11px] font-extrabold text-indigo-950 truncate">
+                ការវាយតម្លៃបច្ចុប្បន្ន
+              </span>
+              {latestNote ? (
+                <StudentNoteTagBadge
+                  note={latestNote}
+                  count={studentNotes.length}
+                  maxLabelWidthClass="max-w-[160px]"
+                />
+              ) : (
+                <span className="text-[10.5px] font-bold text-slate-400">
+                  មិនទាន់មាន Tag វាយតម្លៃទេ
+                </span>
+              )}
+            </div>
+            <p className="text-[10px] text-indigo-700/80 leading-snug">
+              រួមគ្នាគ្រប់ទំព័រ (សិស្ស • ប្លង់តុ • ហៅឈ្មោះ • វត្តមាន)
+            </p>
+          </div>
+
           {missingTable && (
             <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[11px] text-amber-800">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
@@ -278,7 +324,7 @@ export const StudentNotesModal: React.FC<StudentNotesModalProps> = ({
                 {editingNoteId && (
                   <button
                     type="button"
-                    onClick={resetForm}
+                    onClick={() => resetForm()}
                     className="text-[11px] font-bold text-slate-500 hover:text-slate-700 shrink-0"
                   >
                     បោះបង់ការកែ
@@ -420,8 +466,6 @@ export const StudentNotesModal: React.FC<StudentNotesModalProps> = ({
             ) : (
               <div className="space-y-2">
                 {studentNotes.map((note) => {
-                  const meta = getNoteTagMeta(note.tagKey);
-                  const displayLabel = getNoteDisplayLabel(note);
                   const canModify = !readOnly && canEditOrDeleteNote(note, session);
                   const subjectName = note.subjectId ? subjectMap.get(note.subjectId) : '';
                   const isConfirmingDelete = confirmDeleteId === note.id;
@@ -437,15 +481,10 @@ export const StudentNotesModal: React.FC<StudentNotesModalProps> = ({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${meta.badgeClass}`}
-                          >
-                            <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
-                            <span className="truncate max-w-[160px]">{displayLabel}</span>
-                          </span>
-                          <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
-                            {STUDENT_NOTE_SOURCE_LABELS[note.source] || note.source}
-                          </span>
+                          <StudentNoteTagBadge
+                            note={note}
+                            maxLabelWidthClass="max-w-[160px]"
+                          />
                           {subjectName && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700 max-w-full">
                               <BookOpen className="h-2.5 w-2.5 shrink-0" />
@@ -519,7 +558,8 @@ export const StudentNotesModal: React.FC<StudentNotesModalProps> = ({
                           )}
                         </span>
                         <span className="shrink-0 tabular-nums">
-                          {formatNoteDateTime(note.createdAt)}
+                          កត់ពី {STUDENT_NOTE_SOURCE_LABELS[note.source] || note.source} •{' '}
+                          {formatNoteDateTime(note.updatedAt || note.createdAt)}
                         </span>
                       </div>
                     </div>

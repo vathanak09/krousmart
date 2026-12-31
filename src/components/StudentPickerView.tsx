@@ -57,10 +57,9 @@ import {
 } from '../utils/pickerUtils';
 import { AppSelect } from './ui/SystemControls';
 import { SaveStudentNoteInput, StudentNotesModal } from './StudentNotesModal';
+import { StudentNoteTagBadge } from './StudentNoteTagBadge';
 import {
-  getNoteDisplayLabel,
   getNoteSummaryByStudent,
-  getNoteTagMeta,
   STUDENT_NOTE_TAGS,
 } from '../utils/studentNotes';
 
@@ -157,8 +156,8 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
   const [winnerTag, setWinnerTag] = useState<PickerResultTag | undefined>(undefined);
   const [confetti, setConfetti] = useState<ConfettiPiece[]>([]);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  // Projector/Screen-share privacy: OFF by default so negative tags never leak on screen
-  const [showNotesInPicker, setShowNotesInPicker] = useState(false);
+  // Default ON in normal view; automatically turns OFF when entering Fullscreen (Projector)
+  const [showNotesInPicker, setShowNotesInPicker] = useState(true);
   const [notesModalStudent, setNotesModalStudent] = useState<Student | null>(null);
   const [quickTagSavingKey, setQuickTagSavingKey] = useState<StudentNoteTagKey | null>(null);
 
@@ -180,6 +179,7 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
     setQuickTagSavingKey(tagKey);
     try {
       await onSaveStudentNote({
+        classId: stu.classId,
         studentId: stu.id,
         tagKey,
         customTag: '',
@@ -467,13 +467,20 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
   }, [timerRunning, timerRemaining, settings.soundEnabled]);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      const enteringFs = Boolean(document.fullscreenElement);
+      setIsFullscreen(enteringFs);
+      if (enteringFs) {
+        setShowNotesInPicker(false);
+      }
+    };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
   const toggleFullscreen = async () => {
     if (!isFullscreen) {
+      setShowNotesInPicker(false);
       if (stageRef.current?.requestFullscreen) {
         try {
           await stageRef.current.requestFullscreen();
@@ -1536,34 +1543,38 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
                 </div>
 
                 {winnerHistoryId && (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-bold">
-                    {(['star', 'ok', 'retry', 'absent'] as const).map((t) => (
-                      <button
-                        key={t}
-                        type="button"
-                        onClick={() => handleTagHistory(winnerHistoryId, t, winnerStudent.id)}
-                        className={`rounded-xl border px-2 py-2 transition ${
-                          winnerTag === t
-                            ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
-                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50'
-                        }`}
-                      >
-                        {TAG_META[t].short} {TAG_META[t].label}
-                      </button>
-                    ))}
+                  <div className="space-y-1.5 text-left">
+                    <p className="text-[10.5px] font-extrabold text-slate-500">
+                      លទ្ធផលឆ្លើយជុំនេះ
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-bold">
+                      {(['star', 'ok', 'retry', 'absent'] as const).map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => handleTagHistory(winnerHistoryId, t, winnerStudent.id)}
+                          className={`rounded-xl border px-2 py-2 transition ${
+                            winnerTag === t
+                              ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
+                              : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50'
+                          }`}
+                        >
+                          {TAG_META[t].short} {TAG_META[t].label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
 
-                {/* Student Assessment Note/Tag (Hidden by default for Projector safety) */}
+                {/* Shared Student Assessment Note/Tag (Auto-OFF in Fullscreen/Projector) */}
                 {(onSaveStudentNote || showNotesInPicker) && (() => {
                   const wSum = noteSummaryMap.get(winnerStudent.id);
-                  const wMeta = wSum ? getNoteTagMeta(wSum.latest.tagKey) : null;
                   return (
                     <div className="no-print rounded-2xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-2 text-left">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1 text-[10.5px] font-extrabold text-slate-700 min-w-0">
                           <StickyNote className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-                          <span className="truncate">វាយតម្លៃសិស្ស (Note/Tag)</span>
+                          <span className="truncate">ការវាយតម្លៃសិស្សរួម (បង្ហាញគ្រប់ទំព័រ)</span>
                         </span>
                         <button
                           type="button"
@@ -1574,15 +1585,14 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
                         </button>
                       </div>
 
-                      {showNotesInPicker && wSum && wMeta && (
+                      {showNotesInPicker && wSum && (
                         <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 space-y-0.5">
                           <div className="flex flex-wrap items-center justify-between gap-1">
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${wMeta.badgeClass}`}
-                            >
-                              <span className={`h-1.5 w-1.5 rounded-full ${wMeta.dotClass}`} />
-                              <span>{getNoteDisplayLabel(wSum.latest)}</span>
-                            </span>
+                            <StudentNoteTagBadge
+                              note={wSum.latest}
+                              count={wSum.count}
+                              maxLabelWidthClass="max-w-[140px]"
+                            />
                             <span className="text-[9.5px] text-slate-400 truncate">
                               {wSum.latest.authorName}
                             </span>
@@ -1598,6 +1608,7 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
                       {onSaveStudentNote && !notesReadOnly && (
                         <div className="flex flex-wrap gap-1">
                           {STUDENT_NOTE_TAGS.filter((t) => t.key !== 'other').map((tag) => {
+                            const isActive = wSum?.latest.tagKey === tag.key;
                             const isSavingThis = quickTagSavingKey === tag.key;
                             return (
                               <button
@@ -1605,10 +1616,16 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
                                 type="button"
                                 disabled={Boolean(quickTagSavingKey)}
                                 onClick={() => void handleQuickAssessmentTag(winnerStudent, tag.key)}
-                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-bold transition hover:opacity-90 disabled:opacity-50 ${tag.badgeClass}`}
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-bold transition hover:opacity-90 disabled:opacity-50 ${
+                                  isActive ? tag.activeClass : tag.badgeClass
+                                }`}
                                 title={`រក្សាទុក Tag៖ ${tag.label}`}
                               >
-                                <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${tag.dotClass}`} />
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                    isActive ? 'bg-white' : tag.dotClass
+                                  }`}
+                                />
                                 <span>{isSavingThis ? '...' : tag.label}</span>
                               </button>
                             );
@@ -1725,14 +1742,13 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
                           {showNotesInPicker && stu && (() => {
                             const hSum = noteSummaryMap.get(stu.id);
                             if (!hSum) return null;
-                            const hMeta = getNoteTagMeta(hSum.latest.tagKey);
                             return (
-                              <span
-                                className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-px text-[9px] font-bold ${hMeta.badgeClass}`}
-                              >
-                                <span className={`h-1.5 w-1.5 rounded-full ${hMeta.dotClass}`} />
-                                <span>{getNoteDisplayLabel(hSum.latest)}</span>
-                              </span>
+                              <StudentNoteTagBadge
+                                note={hSum.latest}
+                                count={hSum.count}
+                                size="xs"
+                                maxLabelWidthClass="max-w-[90px]"
+                              />
                             );
                           })()}
                         </p>

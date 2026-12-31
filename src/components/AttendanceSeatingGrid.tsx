@@ -15,7 +15,13 @@ import {
   AttendanceStatus,
   Classroom,
   Student,
+  StudentNoteTagKey,
 } from '../types';
+import {
+  STUDENT_NOTE_TAGS,
+  StudentNoteSummary,
+} from '../utils/studentNotes';
+import { StudentNoteTagBadge } from './StudentNoteTagBadge';
 import {
   ATTENDANCE_STATUS_MAP,
   getStudentPrimaryContactPhone,
@@ -51,8 +57,10 @@ interface AttendanceSeatingGridProps {
   onCopyGuardianAlert?: (studentName: string, status: AttendanceStatus) => void;
   onOpenSeatingChart?: () => void;
   onSwitchToList?: () => void;
-  noteDotByStudent?: Map<string, { dotClass: string; label: string; count: number }>;
+  noteSummaryByStudent?: Map<string, StudentNoteSummary>;
   onOpenStudentNotes?: (student: Student) => void;
+  onQuickTagStudent?: (student: Student, tagKey: StudentNoteTagKey) => Promise<void>;
+  notesReadOnly?: boolean;
 }
 
 /** One-tap fastest roll-call cycle: present (✓) -> absent (A) -> permission (P) -> present (✓). */
@@ -108,14 +116,17 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
   onCopyGuardianAlert,
   onOpenSeatingChart,
   onSwitchToList,
-  noteDotByStudent,
+  noteSummaryByStudent,
   onOpenStudentNotes,
+  onQuickTagStudent,
+  notesReadOnly = false,
 }) => {
   // Default to student view (board & teacher desk at top, row 1 at top)
   const [perspective, setPerspective] = useState<'teacher' | 'student'>('student');
   // Show student photos by default, matching SeatingChartView
   const [showPhotos, setShowPhotos] = useState<boolean>(true);
   const [detailStudentId, setDetailStudentId] = useState<string | null>(null);
+  const [quickTagSavingKey, setQuickTagSavingKey] = useState<StudentNoteTagKey | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
 
@@ -262,7 +273,7 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
     const hasNote = Boolean(note && note.trim());
     const isLeaderStu =
       stu.role === 'ប្រធានថ្នាក់' || stu.role === 'អនុប្រធានទី១' || stu.role === 'អនុប្រធានទី២';
-    const noteDot = noteDotByStudent?.get(stu.id);
+    const noteSum = noteSummaryByStudent?.get(stu.id);
 
     return (
       <div
@@ -295,13 +306,6 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
           {sty.badgeText}
         </span>
 
-        {noteDot && (
-          <span
-            className={`no-print absolute bottom-1 right-1 h-2 w-2 rounded-full ring-1 ring-white ${noteDot.dotClass}`}
-            title={`${noteDot.label} (${noteDot.count})`}
-          />
-        )}
-
         {showPhotos && (
           <img
             src={resolveStudentAvatarUrl(stu.photoUrl, stu.fullNameKh, stu.gender, seed)}
@@ -314,6 +318,16 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
         <p className="text-[10.5px] font-bold text-slate-900 leading-tight w-full break-words">
           {stu.fullNameKh}
         </p>
+
+        {noteSum && (
+          <StudentNoteTagBadge
+            note={noteSum.latest}
+            count={noteSum.count}
+            size="xs"
+            maxLabelWidthClass="max-w-[64px]"
+            className="mt-0.5"
+          />
+        )}
 
         {isLeaderStu && (
           <span className="text-[8.5px] font-bold text-amber-700 truncate max-w-full">
@@ -745,28 +759,74 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
                 </div>
               )}
 
-            {onOpenStudentNotes && (() => {
-              const nd = noteDotByStudent?.get(detailStudent.id);
+            {(onOpenStudentNotes || onQuickTagStudent) && (() => {
+              const ns = noteSummaryByStudent?.get(detailStudent.id);
+              const handleQuick = async (tagKey: StudentNoteTagKey) => {
+                if (!onQuickTagStudent || notesReadOnly || quickTagSavingKey) return;
+                setQuickTagSavingKey(tagKey);
+                try {
+                  await onQuickTagStudent(detailStudent, tagKey);
+                } finally {
+                  setQuickTagSavingKey(null);
+                }
+              };
               return (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const stu = detailStudent;
-                    setDetailStudentId(null);
-                    onOpenStudentNotes(stu);
-                  }}
-                  className="no-print w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-extrabold text-amber-800 hover:bg-amber-100"
-                >
-                  <StickyNote className="h-3.5 w-3.5 shrink-0" />
-                  <span>Note & Tag វាយតម្លៃ</span>
-                  {nd && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10px] border border-amber-200">
-                      <span className={`h-1.5 w-1.5 rounded-full ${nd.dotClass}`} />
-                      <span>{nd.label}</span>
-                      <span className="opacity-70">({nd.count})</span>
+                <div className="no-print rounded-2xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-slate-700 min-w-0">
+                      <StickyNote className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                      <span className="truncate">ការវាយតម្លៃសិស្សរួម</span>
                     </span>
+                    {onOpenStudentNotes && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const stu = detailStudent;
+                          setDetailStudentId(null);
+                          onOpenStudentNotes(stu);
+                        }}
+                        className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50 shrink-0"
+                      >
+                        បើក Note ({ns?.count || 0})
+                      </button>
+                    )}
+                  </div>
+                  {ns && (
+                    <div>
+                      <StudentNoteTagBadge
+                        note={ns.latest}
+                        count={ns.count}
+                        maxLabelWidthClass="max-w-[140px]"
+                      />
+                    </div>
                   )}
-                </button>
+                  {onQuickTagStudent && !notesReadOnly && (
+                    <div className="flex flex-wrap gap-1">
+                      {STUDENT_NOTE_TAGS.filter((t) => t.key !== 'other').map((tag) => {
+                        const isActive = ns?.latest.tagKey === tag.key;
+                        const isSavingThis = quickTagSavingKey === tag.key;
+                        return (
+                          <button
+                            key={tag.key}
+                            type="button"
+                            disabled={Boolean(quickTagSavingKey)}
+                            onClick={() => void handleQuick(tag.key)}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-bold transition hover:opacity-90 disabled:opacity-50 ${
+                              isActive ? tag.activeClass : tag.badgeClass
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                isActive ? 'bg-white' : tag.dotClass
+                              }`}
+                            />
+                            <span>{isSavingThis ? '...' : tag.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               );
             })()}
 

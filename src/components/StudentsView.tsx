@@ -15,9 +15,7 @@ import {
   MapPin,
   MessageSquarePlus,
   Phone,
-  Printer,
   Search,
-  Shuffle,
   StickyNote,
   Trash2,
   Upload,
@@ -61,15 +59,14 @@ import {
 } from '../utils/excelHelper';
 import { StudentImportConflictModal } from './StudentImportConflictModal';
 import { SaveStudentNoteInput, StudentNotesModal } from './StudentNotesModal';
+import { StudentNoteTagBadge } from './StudentNoteTagBadge';
+import { SeatingChartView } from './SeatingChartView';
 import {
-  getNoteDisplayLabel,
   getNoteSummaryByStudent,
-  getNoteTagMeta,
   STUDENT_NOTE_TAGS,
 } from '../utils/studentNotes';
 import { calculatePeriodResults } from '../utils/grading';
 import { deleteUploadedMediaUrls, processAndUploadImage } from '../utils/imageHelper';
-import { OfficialSchoolHeader } from './OfficialSchoolHeader';
 import { StudentAccessCardsPanel } from './StudentAccessCardsPanel';
 import { StudentPortalView } from './StudentPortalView';
 import { AvatarCropModal } from './ui/AvatarCropModal';
@@ -106,6 +103,7 @@ interface StudentsViewProps {
   editLocked?: boolean;
   editLockedReason?: string;
   onOpenSeatingChart?: () => void;
+  onSelectClass?: (classId: string) => void;
   onSaveStudent: (student: Student) => void;
   onBulkAddStudents: (students: Student[]) => void;
   onBulkImportStudentsAndClasses?: (
@@ -144,6 +142,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   editLocked = false,
   editLockedReason = '',
   onOpenSeatingChart,
+  onSelectClass,
   onSaveStudent,
   onBulkAddStudents,
   onBulkImportStudentsAndClasses,
@@ -164,7 +163,6 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const isStudent = session.role === 'student';
   const isGuest = session.role === 'guest';
   const isLeaderRole = session.role === 'class_leader';
-  const canEditSeating = isHomeroom || isLeaderRole;
   const isPresident = isLeaderRole || isStudent || isGuest;
   const teacherHomeroomId = isTeacher
     ? db.teachers.find((t) => t.id === session.accountId)?.homeroomClassId || ''
@@ -193,11 +191,30 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [showProfileGuardian, setShowProfileGuardian] = useState<boolean>(false);
   const [noteTagFilter, setNoteTagFilter] = useState<'all' | 'has_note' | 'no_note' | StudentNoteTagKey>('all');
   const [notesModalStudent, setNotesModalStudent] = useState<Student | null>(null);
+  const [quickTagSavingKey, setQuickTagSavingKey] = useState<StudentNoteTagKey | null>(null);
 
   const noteSummaryMap = useMemo(
     () => (isHomeroom ? getNoteSummaryByStudent(studentNotes) : new Map()),
     [isHomeroom, studentNotes]
   );
+
+  const handleQuickTag = async (stu: Student, tagKey: StudentNoteTagKey) => {
+    if (!onSaveStudentNote || notesReadOnly || quickTagSavingKey) return;
+    setQuickTagSavingKey(tagKey);
+    try {
+      await onSaveStudentNote({
+        classId: stu.classId,
+        studentId: stu.id,
+        tagKey,
+        customTag: '',
+        subjectId: '',
+        content: '',
+        source: 'students',
+      });
+    } finally {
+      setQuickTagSavingKey(null);
+    }
+  };
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [cropPending, setCropPending] = useState<{ source: File | string; title: string } | null>(null);
   const sessionPhotoUploadsRef = useRef<Set<string>>(new Set());
@@ -233,8 +250,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const excelInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
 
-  // Seating chart selection
-  const [selectedSeatKey, setSelectedSeatKey] = useState<string | null>(null);
+  // Seating chart selection (handled by unified SeatingChartView)
 
   const classMap = useMemo(
     () => new Map(db.classes.map((c) => [c.id, c])),
@@ -330,11 +346,6 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     }
     return activeClass || allowedClasses[0];
   }, [effectiveScopeClassId, classMap, activeClass, allowedClasses]);
-
-  const seatingStudents = useMemo(
-    () => (seatingClass ? db.students.filter((s) => s.classId === seatingClass.id) : []),
-    [db.students, seatingClass]
-  );
 
   const handleStudentSort = (key: StudentSortKey) => {
     setStudentSort((prev) => getNextSortState(prev, key, 'asc'));
@@ -689,127 +700,6 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     setBehForm({ type: 'praise', title: '', description: '' });
   };
 
-  // Seating chart helpers: 4 columns (ជួរឈរ), 2 students per desk (L/R), 6 to 9 rows
-  const DESK_COLS = 4;
-  const getSafeSeatingRows = (cls?: Classroom): number => {
-    const raw = Math.floor(Number(cls?.seatingRows) || 6);
-    return Math.max(6, Math.min(9, raw));
-  };
-  const getSeatOccupantId = (map: Record<string, string>, r: number, c: number, side: 'L' | 'R'): string => {
-    const key = `${r}-${c}-${side}`;
-    if (map[key]) return map[key];
-    // Backwards compatibility with legacy single-seat `${r}-${c}` keys
-    if (side === 'L' && map[`${r}-${c}`]) return map[`${r}-${c}`];
-    return '';
-  };
-  const setSeatMapValue = (map: Record<string, string>, key: string, studentId: string) => {
-    // Also clear matching legacy `${r}-${c}` when writing `${r}-${c}-L`
-    const legacyMatch = key.match(/^(\d+-\d+)-L$/);
-    if (legacyMatch && legacyMatch[1] in map) {
-      delete map[legacyMatch[1]];
-    }
-    if (studentId) map[key] = studentId;
-    else delete map[key];
-  };
-
-  const updateSeatingRowCount = (nextRows: number) => {
-    if (!canEditSeating || !seatingClass) return;
-    const clamped = Math.max(6, Math.min(9, Math.floor(nextRows)));
-    onUpdateClassroom({
-      ...seatingClass,
-      seatingCols: DESK_COLS,
-      seatingRows: clamped,
-    });
-    setSelectedSeatKey(null);
-  };
-
-  const clearAllSeats = () => {
-    if (!canEditSeating || !seatingClass) return;
-    if (!window.confirm(`លុបប្លង់តុថ្នាក់ ${seatingClass.name} ទាំងអស់មែនទេ?`)) return;
-    onUpdateClassroom({
-      ...seatingClass,
-      seatingCols: DESK_COLS,
-      seatingRows: getSafeSeatingRows(seatingClass),
-      seatingMap: {},
-    });
-    setSelectedSeatKey(null);
-  };
-
-  const autoArrangeSeats = () => {
-    if (!canEditSeating || !seatingClass) return;
-    const active = seatingStudents.filter((s) => s.status === 'កំពុងសិក្សា');
-    const rows = Math.max(6, Math.min(9, Math.ceil(active.length / (DESK_COLS * 2))));
-    const map: Record<string, string> = {};
-    active.forEach((stu, idx) => {
-      const deskIdx = Math.floor(idx / 2);
-      const side: 'L' | 'R' = idx % 2 === 0 ? 'L' : 'R';
-      const r = Math.floor(deskIdx / DESK_COLS);
-      if (r >= 9) return;
-      const c = deskIdx % DESK_COLS;
-      map[`${r}-${c}-${side}`] = stu.id;
-    });
-    onUpdateClassroom({
-      ...seatingClass,
-      seatingCols: DESK_COLS,
-      seatingRows: rows,
-      seatingMap: map,
-    });
-    setSelectedSeatKey(null);
-  };
-
-  const handleSeatClick = (seatKey: string) => {
-    if (!canEditSeating || !seatingClass) return;
-    if (!selectedSeatKey) {
-      setSelectedSeatKey(seatKey);
-      return;
-    }
-    if (selectedSeatKey === seatKey) {
-      setSelectedSeatKey(null);
-      return;
-    }
-    const nextMap = { ...(seatingClass.seatingMap || {}) };
-    const resolveKeyVal = (k: string) => {
-      if (nextMap[k]) return nextMap[k];
-      const legacy = k.match(/^(\d+-\d+)-L$/);
-      if (legacy && nextMap[legacy[1]]) return nextMap[legacy[1]];
-      return '';
-    };
-    const firstStu = resolveKeyVal(selectedSeatKey);
-    const secondStu = resolveKeyVal(seatKey);
-    setSeatMapValue(nextMap, selectedSeatKey, secondStu);
-    setSeatMapValue(nextMap, seatKey, firstStu);
-    onUpdateClassroom({
-      ...seatingClass,
-      seatingCols: DESK_COLS,
-      seatingRows: getSafeSeatingRows(seatingClass),
-      seatingMap: nextMap,
-    });
-    setSelectedSeatKey(null);
-  };
-
-  const assignStudentToSelectedSeat = (studentId: string) => {
-    if (!canEditSeating || !selectedSeatKey || !seatingClass) return;
-    const nextMap = { ...(seatingClass.seatingMap || {}) };
-    if (studentId) {
-      Object.keys(nextMap).forEach((k) => {
-        if (nextMap[k] === studentId) delete nextMap[k];
-      });
-    }
-    setSeatMapValue(nextMap, selectedSeatKey, studentId);
-    onUpdateClassroom({
-      ...seatingClass,
-      seatingCols: DESK_COLS,
-      seatingRows: getSafeSeatingRows(seatingClass),
-      seatingMap: nextMap,
-    });
-    setSelectedSeatKey(null);
-  };
-
-  const studentById = useMemo(
-    () => new Map(seatingStudents.map((s) => [s.id, s])),
-    [seatingStudents]
-  );
-
   const viewingInsights = useMemo(() => {
     if (!viewingStudent) return null;
     const studentClass = classMap.get(viewingStudent.classId);
@@ -989,7 +879,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               <button
                 key={cls.id}
                 type="button"
-                onClick={() => setSelectedScopeClassId(cls.id)}
+                onClick={() => {
+                  setSelectedScopeClassId(cls.id);
+                  onSelectClass?.(cls.id);
+                }}
                 className={`rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap transition shrink-0 ${
                   active
                     ? 'bg-slate-900 text-white shadow-xs'
@@ -1248,19 +1141,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         {isHomeroom && (() => {
                           const nSum = noteSummaryMap.get(stu.id);
                           if (!nSum) return null;
-                          const nMeta = getNoteTagMeta(nSum.latest.tagKey);
-                          const nLabel = getNoteDisplayLabel(nSum.latest);
                           return (
-                            <button
-                              type="button"
+                            <StudentNoteTagBadge
+                              note={nSum.latest}
+                              count={nSum.count}
+                              maxLabelWidthClass="max-w-[120px]"
+                              className="mt-1"
                               onClick={() => setNotesModalStudent(stu)}
-                              className={`no-print mt-1 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold max-w-full hover:opacity-90 ${nMeta.badgeClass}`}
                               title="ចុចដើម្បីមើល/កត់ Note វាយតម្លៃ"
-                            >
-                              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${nMeta.dotClass}`} />
-                              <span className="truncate max-w-[120px]">{nLabel}</span>
-                              <span className="opacity-70 shrink-0">({nSum.count})</span>
-                            </button>
+                            />
                           );
                         })()}
                         {isGuest &&
@@ -1507,18 +1396,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                   {isHomeroom && (() => {
                                     const nSum = noteSummaryMap.get(stu.id);
                                     if (!nSum) return null;
-                                    const nMeta = getNoteTagMeta(nSum.latest.tagKey);
-                                    const nLabel = getNoteDisplayLabel(nSum.latest);
                                     return (
-                                      <button
-                                        type="button"
+                                      <StudentNoteTagBadge
+                                        note={nSum.latest}
+                                        count={nSum.count}
+                                        size="xs"
+                                        maxLabelWidthClass="max-w-[120px]"
                                         onClick={() => setNotesModalStudent(stu)}
-                                        className={`no-print inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9.5px] font-bold max-w-[130px] hover:opacity-90 ${nMeta.badgeClass}`}
-                                      >
-                                        <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${nMeta.dotClass}`} />
-                                        <span className="truncate">{nLabel}</span>
-                                        <span className="opacity-70 shrink-0">({nSum.count})</span>
-                                      </button>
+                                        title="ចុចដើម្បីមើល/កត់ Note វាយតម្លៃ"
+                                      />
                                     );
                                   })()}
                                 </div>
@@ -1646,243 +1532,29 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           );
         })()}
 
-      {/* ==================== SEATING CHART SUB-TAB ==================== */}
+      {/* ==================== SEATING CHART SUB-TAB (Unified Single SeatingChartView) ==================== */}
       {subTab === 'seating' && !seatingClass && (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm font-bold text-slate-600">
           មិនទាន់មានថ្នាក់រៀនសម្រាប់រៀបប្លង់តុនៅឡើយទេ។
         </div>
       )}
-      {subTab === 'seating' && seatingClass && (() => {
-        const seatingRows = getSafeSeatingRows(seatingClass);
-        const rawMap = seatingClass.seatingMap || {};
-        const assignedIds = new Set<string>();
-        for (let r = 0; r < seatingRows; r++) {
-          for (let c = 0; c < DESK_COLS; c++) {
-            const l = getSeatOccupantId(rawMap, r, c, 'L');
-            const rr = getSeatOccupantId(rawMap, r, c, 'R');
-            if (l) assignedIds.add(l);
-            if (rr) assignedIds.add(rr);
-          }
-        }
-        const activeSeatingStudents = seatingStudents.filter((s) => s.status === 'កំពុងសិក្សា');
-        const unassignedCount = activeSeatingStudents.filter((s) => !assignedIds.has(s.id)).length;
-        const totalCapacity = DESK_COLS * seatingRows * 2;
-        const selectedSeatValue = selectedSeatKey
-          ? rawMap[selectedSeatKey] ||
-            (selectedSeatKey.match(/^(\d+-\d+)-L$/)
-              ? rawMap[selectedSeatKey.replace(/-L$/, '')] || ''
-              : '')
-          : '';
-
-        return (
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-4 print-area">
-          <div className="print-only hidden">
-            <OfficialSchoolHeader
-              settings={db.settings}
-              title={`ប្លង់តុអង្គុយសិស្ស ${seatingClass.name}`}
-              subtitle={`បន្ទប់ ${seatingClass.roomNumber} • ៤ ជួរឈរ × ${seatingRows} ជួរដេក (១ តុ ២ នាក់) • ឆ្នាំសិក្សា ${seatingClass.academicYear}`}
-            />
-          </div>
-
-          <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between no-print">
-            <div className="space-y-1 min-w-0">
-              <p className="text-xs font-extrabold text-slate-800">
-                {canEditSeating
-                  ? `ប្លង់តុថ្នាក់ ${seatingClass.name}៖ ចុចលើកន្លែងអង្គុយ ២ ដើម្បីប្ដូរគ្នា ឬជ្រើសឈ្មោះសិស្សដាក់តុ`
-                  : `ប្លង់តុអង្គុយក្នុងថ្នាក់ ${seatingClass.name}`}
-              </p>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-                <span className="rounded-lg bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-indigo-800">
-                  ៤ ជួរ • ១ តុ ២ នាក់ • {seatingRows} ជួរដេក ({totalCapacity} កន្លែង)
-                </span>
-                <span className="rounded-lg bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-emerald-800">
-                  បានរៀប {assignedIds.size}/{activeSeatingStudents.length} នាក់
-                </span>
-                {unassignedCount > 0 && (
-                  <span className="rounded-lg bg-amber-50 border border-amber-200 px-2 py-0.5 text-amber-800">
-                    នៅសល់ {unassignedCount} នាក់
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {canEditSeating && (
-                <>
-                  <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
-                    <span className="px-1.5 text-[10.5px] font-bold text-slate-500">Rows:</span>
-                    {[6, 7, 8, 9].map((rowOpt) => (
-                      <button
-                        key={rowOpt}
-                        type="button"
-                        onClick={() => updateSeatingRowCount(rowOpt)}
-                        className={`rounded-lg px-2 py-1 text-[11px] font-extrabold transition ${
-                          seatingRows === rowOpt
-                            ? 'bg-indigo-600 text-white shadow-2xs'
-                            : 'text-slate-600 hover:bg-white'
-                        }`}
-                      >
-                        {rowOpt}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={autoArrangeSeats}
-                    className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
-                  >
-                    <Shuffle className="h-3.5 w-3.5" /> រៀបស្វ័យប្រវត្តិ
-                  </button>
-                  <button
-                    type="button"
-                    onClick={clearAllSeats}
-                    className="inline-flex items-center gap-1 rounded-xl bg-rose-50 border border-rose-200 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" /> សម្អាត
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white"
-              >
-                <Printer className="h-3.5 w-3.5" /> Print
-              </button>
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-indigo-900 py-2 text-center text-xs font-bold text-white">
-            ក្ដារខៀន និងតុគ្រូ (មុខថ្នាក់)
-          </div>
-
-          {selectedSeatKey && canEditSeating && (
-            <div className="flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-xs no-print">
-              <span className="font-bold text-amber-900">ជ្រើសសិស្សដាក់កន្លែងនេះ៖</span>
-              <AppSelect
-                value={selectedSeatValue}
-                onChange={(val) => assignStudentToSelectedSeat(val)}
-                title="ជ្រើសសិស្សដាក់តុ"
-                placeholder="— ទុកទំនេរ —"
-                searchable
-                allowClear
-                options={[
-                  { value: '', label: '— ទុកទំនេរ —' },
-                  ...activeSeatingStudents.map((s) => ({
-                    value: s.id,
-                    label: s.fullNameKh,
-                    subLabel: assignedIds.has(s.id) ? `${s.studentCode} • មានតុរួច` : s.studentCode,
-                  })),
-                ]}
-                className="flex-1 min-w-[180px] rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-bold"
-              />
-              <button
-                type="button"
-                onClick={() => setSelectedSeatKey(null)}
-                className="rounded-lg bg-white px-2.5 py-1.5 font-bold text-slate-600 border border-amber-200"
-              >
-                បិទ
-              </button>
-            </div>
-          )}
-
-          <div className="overflow-x-auto pb-1">
-            <div className="min-w-[680px] space-y-2">
-              {/* 4 Column Headers */}
-              <div className="grid grid-cols-4 gap-3 text-center">
-                {[0, 1, 2, 3].map((colIdx) => (
-                  <div
-                    key={colIdx}
-                    className="rounded-lg bg-slate-100 border border-slate-200 py-1 text-[11px] font-extrabold text-slate-700"
-                  >
-                    ជួរទី {colIdx + 1}
-                  </div>
-                ))}
-              </div>
-
-              {/* Rows 1..seatingRows (6–9), each row has 4 paired desks (2 students per desk) */}
-              {Array.from({ length: seatingRows }).map((_, r) => (
-                <div key={r} className="grid grid-cols-4 gap-3">
-                  {Array.from({ length: DESK_COLS }).map((__, c) => {
-                    const leftKey = `${r}-${c}-L`;
-                    const rightKey = `${r}-${c}-R`;
-                    const leftStu = (() => {
-                      const id = getSeatOccupantId(rawMap, r, c, 'L');
-                      return id ? studentById.get(id) : null;
-                    })();
-                    const rightStu = (() => {
-                      const id = getSeatOccupantId(rawMap, r, c, 'R');
-                      return id ? studentById.get(id) : null;
-                    })();
-                    const renderSeatHalf = (
-                      seatKey: string,
-                      stu: Student | null | undefined,
-                      label: string
-                    ) => {
-                      const isSel = selectedSeatKey === seatKey;
-                      return (
-                        <button
-                          key={seatKey}
-                          type="button"
-                          disabled={!canEditSeating}
-                          onClick={() => handleSeatClick(seatKey)}
-                          className={`flex flex-col items-center justify-center p-1.5 text-center min-h-[66px] min-w-0 transition ${
-                            !canEditSeating ? 'cursor-default' : 'cursor-pointer hover:bg-indigo-50/70'
-                          } ${
-                            isSel
-                              ? 'bg-amber-100 ring-2 ring-inset ring-amber-500'
-                              : stu
-                              ? 'bg-white'
-                              : 'bg-slate-50/60'
-                          }`}
-                        >
-                          {stu ? (
-                            <>
-                              <img
-                                src={resolveStudentAvatarUrl(
-                                  stu.photoUrl,
-                                  stu.fullNameKh,
-                                  stu.gender,
-                                  r * 10 + c
-                                )}
-                                alt={stu.fullNameKh}
-                                className="h-7 w-7 rounded-md object-cover mb-0.5 shrink-0"
-                              />
-                              <p className="text-[10.5px] font-bold text-slate-900 leading-tight line-clamp-1 w-full">
-                                {stu.fullNameKh}
-                              </p>
-                            </>
-                          ) : (
-                            <span className="text-[9.5px] font-semibold text-slate-400">
-                              {label}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    };
-
-                    return (
-                      <div
-                        key={`${r}-${c}`}
-                        className="rounded-xl border border-slate-300 bg-white overflow-hidden shadow-2xs"
-                      >
-                        <div className="border-b border-slate-200 bg-slate-50 px-2 py-0.5 text-center text-[9.5px] font-bold text-slate-500">
-                          តុ {r + 1}
-                        </div>
-                        <div className="grid grid-cols-2 divide-x divide-slate-200">
-                          {renderSeatHalf(leftKey, leftStu, 'ឆ្វេង')}
-                          {renderSeatHalf(rightKey, rightStu, 'ស្ដាំ')}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-        );
-      })()}
+      {subTab === 'seating' && seatingClass && (
+        <SeatingChartView
+          db={db}
+          activeClass={seatingClass}
+          session={session}
+          onSelectClass={(clsId) => {
+            setSelectedScopeClassId(clsId);
+            onSelectClass?.(clsId);
+          }}
+          onUpdateClassroom={onUpdateClassroom}
+          studentNotes={isHomeroom ? studentNotes.filter((n) => n.classId === seatingClass.id) : []}
+          onSaveStudentNote={isHomeroom ? onSaveStudentNote : undefined}
+          onDeleteStudentNote={isHomeroom ? onDeleteStudentNote : undefined}
+          notesMissingTable={isHomeroom ? notesMissingTable : false}
+          notesReadOnly={notesReadOnly}
+        />
+      )}
 
       {/* ==================== MODAL: STUDENT DETAIL & BEHAVIOR LOG ==================== */}
       {viewingStudent && viewingInsights && (
@@ -2173,13 +1845,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             {/* Student Notes & Quick Assessment Tags (Admin & Teacher only) */}
             {isHomeroom && (() => {
               const vSum = noteSummaryMap.get(viewingStudent.id);
-              const vMeta = vSum ? getNoteTagMeta(vSum.latest.tagKey) : null;
               return (
                 <div className="no-print space-y-2 border-t border-slate-100 pt-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5 min-w-0">
                       <StickyNote className="h-4 w-4 text-amber-600 shrink-0" />
-                      <span className="truncate">Note & ការវាយតម្លៃសិស្ស</span>
+                      <span className="truncate">ការវាយតម្លៃសិស្សរួម (Note & Tag)</span>
                     </h4>
                     <button
                       type="button"
@@ -2189,15 +1860,40 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       កត់ Note / មើលទាំងអស់ ({vSum?.count || 0})
                     </button>
                   </div>
-                  {vSum && vMeta ? (
+                  {onSaveStudentNote && !notesReadOnly && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {STUDENT_NOTE_TAGS.filter((t) => t.key !== 'other').map((tag) => {
+                        const isActive = vSum?.latest.tagKey === tag.key;
+                        const isSavingThis = quickTagSavingKey === tag.key;
+                        return (
+                          <button
+                            key={tag.key}
+                            type="button"
+                            disabled={Boolean(quickTagSavingKey)}
+                            onClick={() => void handleQuickTag(viewingStudent, tag.key)}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10.5px] font-bold transition hover:opacity-90 disabled:opacity-50 ${
+                              isActive ? tag.activeClass : tag.badgeClass
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                isActive ? 'bg-white' : tag.dotClass
+                              }`}
+                            />
+                            <span>{isSavingThis ? '...' : tag.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {vSum ? (
                     <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1">
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${vMeta.badgeClass}`}
-                        >
-                          <span className={`h-1.5 w-1.5 rounded-full ${vMeta.dotClass}`} />
-                          <span>{getNoteDisplayLabel(vSum.latest)}</span>
-                        </span>
+                        <StudentNoteTagBadge
+                          note={vSum.latest}
+                          count={vSum.count}
+                          maxLabelWidthClass="max-w-[150px]"
+                        />
                         <span className="text-[10px] text-slate-500 truncate">
                           ដោយ {vSum.latest.authorName || 'គ្រូបង្រៀន'}
                         </span>

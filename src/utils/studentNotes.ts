@@ -112,9 +112,11 @@ export function getNoteSummaryByStudent(notes: StudentNote[]): Map<string, Stude
   const summary = new Map<string, StudentNoteSummary>();
   grouped.forEach((arr, studentId) => {
     const sorted = [...arr].sort((a, b) => {
-      const tDiff = b.createdAt.localeCompare(a.createdAt);
-      if (tDiff !== 0) return tDiff;
-      return b.updatedAt.localeCompare(a.updatedAt);
+      const aStamp = a.updatedAt || a.createdAt;
+      const bStamp = b.updatedAt || b.createdAt;
+      const uDiff = bStamp.localeCompare(aStamp);
+      if (uDiff !== 0) return uDiff;
+      return b.createdAt.localeCompare(a.createdAt);
     });
     summary.set(studentId, {
       latest: sorted[0],

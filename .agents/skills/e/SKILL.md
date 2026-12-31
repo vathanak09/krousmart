@@ -1,9 +1,9 @@
 ---
 name: e
-description: ហៅ Executor Agent (Gemini Helium Medium) មកអនុវត្ត និង verify តាមផែនការដែលបានអនុម័ត
+description: ហៅ Executor Agent (Gemini Helium High) មកអនុវត្ត និង verify តាមផែនការដែលបានអនុម័ត
 ---
 
-# `/e` — Run Executor Subagent (`Gemini Helium (Medium)`)
+# `/e` — Run Executor Subagent (`Gemini Helium (High)`)
 
 When the user invokes `/e` (optionally with extra instructions or tweaks):
 
@@ -13,8 +13,8 @@ When the user invokes `/e` (optionally with extra instructions or tweaks):
    - **Otherwise** (no `executor` exists yet, or the user explicitly asked for a new one): call `invoke_subagent` with:
      - `TypeName`: `"executor"`
      - `Role`: brief 2–5 word task-specific executor role (e.g., `"UI Fix Executor"`)
-     - `Model`: `"Gemini Helium (Medium)"` (unless the user explicitly requested a different model)
+     - `Model`: `"Gemini Helium (High)"` (unless the user explicitly requested a different model)
      - `Prompt`: pass the complete approved plan verbatim (including any user tweaks), target file paths, `AGENTS.md` compliance requirements, and verification steps (e.g., check `package.json` scripts such as `npm run build`, plus `360px`/`390px` mobile checks for overlay/sticky/floating UI edits). Tell `executor` to stop and report back if blocked or if verification fails twice.
    - For either path, include the complete approved plan verbatim, target file paths, `AGENTS.md` compliance requirements, verification steps, and the stop-on-block instruction.
 3. **Wait & report:** Stop calling tools after messaging or invoking `executor` until it responds. Then share a concise summary of changed files, actual verification/build output, and any remaining items.
-4. **Model/quota error guard:** If `Gemini Helium (Medium)` is unavailable or hits a quota limit, report the error and ask the user before switching models.
+4. **Model/quota error guard:** If `Gemini Helium (High)` is unavailable or hits a quota limit, report the error and ask the user before switching models.

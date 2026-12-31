@@ -652,7 +652,8 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const [yearModalOpen, setYearModalOpen] = useState(false);
   const [yearSwitching, setYearSwitching] = useState(false);
   const [yearGuardToast, setYearGuardToast] = useState<string | null>(null);
-  const [studentNotes, setStudentNotes] = useState<StudentNote[]>([]);
+  const [studentNotesByClassId, setStudentNotesByClassId] = useState<Record<string, StudentNote[]>>({});
+  const fetchedNotesKeysRef = useRef<Set<string>>(new Set());
   const [notesMissingTable, setNotesMissingTable] = useState(false);
   const [notesToast, setNotesToast] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
   const notesToastTimerRef = useRef<number | null>(null);
@@ -1695,44 +1696,84 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
   const notesYearId = db?.activeAcademicYearId || '2026-2027';
   const activeNotesClassId = activeClass?.id || '';
 
+  const loadClassNotes = useCallback(
+    (classId: string, force = false) => {
+      if (!isManager || !classId) return;
+      const cacheKey = `${notesOwnerKey}::${notesYearId}::${classId}`;
+      if (!force && fetchedNotesKeysRef.current.has(cacheKey)) return;
+      fetchedNotesKeysRef.current.add(cacheKey);
+
+      const cached = readLocalStudentNotes(notesOwnerKey, notesYearId, classId);
+      setStudentNotesByClassId((prev) =>
+        prev[classId] !== undefined ? prev : { ...prev, [classId]: cached }
+      );
+
+      fetchStudentNotesCloud({
+        isStaffMode,
+        adminUserId: cloudUser?.id,
+        ownerKey: notesOwnerKey,
+        classId,
+        yearId: notesYearId,
+      }).then((result) => {
+        setNotesMissingTable(result.missingTable);
+        if (result.source === 'cloud' || result.notes.length > 0 || cached.length === 0) {
+          setStudentNotesByClassId((prev) => ({ ...prev, [classId]: result.notes }));
+        }
+      });
+    },
+    [isManager, notesOwnerKey, notesYearId, isStaffMode, cloudUser?.id]
+  );
+
   useEffect(() => {
-    if (!isManager || !activeNotesClassId) {
-      setStudentNotes([]);
+    if (!isManager) {
+      setStudentNotesByClassId({});
+      fetchedNotesKeysRef.current.clear();
       setNotesMissingTable(false);
       return;
     }
+    if (activeNotesClassId) {
+      loadClassNotes(activeNotesClassId);
+    }
+  }, [isManager, activeNotesClassId, loadClassNotes]);
 
-    let cancelled = false;
-    const cached = readLocalStudentNotes(notesOwnerKey, notesYearId, activeNotesClassId);
-    setStudentNotes(cached);
+  useEffect(() => {
+    if (!isManager || activeTab !== 'students') return;
+    for (const cls of accessibleClasses) {
+      loadClassNotes(cls.id);
+    }
+  }, [isManager, activeTab, accessibleClasses, loadClassNotes]);
 
-    fetchStudentNotesCloud({
-      isStaffMode,
-      adminUserId: cloudUser?.id,
-      ownerKey: notesOwnerKey,
-      classId: activeNotesClassId,
-      yearId: notesYearId,
-    }).then((result) => {
-      if (cancelled) return;
-      setNotesMissingTable(result.missingTable);
-      if (result.source === 'cloud' || result.notes.length > 0 || cached.length === 0) {
-        setStudentNotes(result.notes);
-      }
-    });
+  const studentNotes = useMemo(
+    () => (isManager && activeNotesClassId ? studentNotesByClassId[activeNotesClassId] || [] : []),
+    [isManager, activeNotesClassId, studentNotesByClassId]
+  );
 
-    return () => {
-      cancelled = true;
-    };
-  }, [isManager, activeNotesClassId, notesOwnerKey, notesYearId, isStaffMode, cloudUser?.id]);
+  const allAccessibleStudentNotes = useMemo(() => {
+    if (!isManager) return [];
+    const merged: StudentNote[] = [];
+    for (const cls of accessibleClasses) {
+      const list = studentNotesByClassId[cls.id];
+      if (list && list.length > 0) merged.push(...list);
+    }
+    return merged;
+  }, [isManager, accessibleClasses, studentNotesByClassId]);
 
   const isNoteReadOnly = isYearLocked || isRoleEditLocked;
 
   const handleSaveStudentNote = useCallback(
     async (input: SaveStudentNoteInput): Promise<boolean> => {
-      if (!isManager || !activeClass) return false;
+      if (!isManager) return false;
       if (!guardEditableYear()) return false;
 
-      const existing = input.id ? studentNotes.find((n) => n.id === input.id) : undefined;
+      const targetClassId =
+        input.classId ||
+        db?.students.find((s) => s.id === input.studentId)?.classId ||
+        activeClass?.id ||
+        '';
+      if (!targetClassId) return false;
+
+      const classList = studentNotesByClassId[targetClassId] || [];
+      const existing = input.id ? classList.find((n) => n.id === input.id) : undefined;
       if (
         existing &&
         session.role === 'teacher' &&
@@ -1755,7 +1796,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
       const optimisticNote: StudentNote = {
         id: existing ? existing.id : createStudentNoteId(),
-        classId: activeClass.id,
+        classId: targetClassId,
         studentId: input.studentId,
         academicYearId: notesYearId,
         tagKey: input.tagKey,
@@ -1778,10 +1819,11 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
       if (res.missingTable) {
         setNotesMissingTable(true);
-        setStudentNotes((prev) => {
-          const next = [optimisticNote, ...prev.filter((n) => n.id !== optimisticNote.id)];
-          writeLocalStudentNotes(notesOwnerKey, notesYearId, activeClass.id, next);
-          return next;
+        setStudentNotesByClassId((prev) => {
+          const cur = prev[targetClassId] || [];
+          const next = [optimisticNote, ...cur.filter((n) => n.id !== optimisticNote.id)];
+          writeLocalStudentNotes(notesOwnerKey, notesYearId, targetClassId, next);
+          return { ...prev, [targetClassId]: next };
         });
         showNotesToast('បានរក្សាទុក Note លើឧបករណ៍នេះ (រង់ចាំ Migration)', 'ok');
         return true;
@@ -1793,21 +1835,23 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
       }
 
       setNotesMissingTable(false);
-      setStudentNotes((prev) => {
-        const next = [res.note, ...prev.filter((n) => n.id !== res.note.id)];
-        writeLocalStudentNotes(notesOwnerKey, notesYearId, activeClass.id, next);
-        return next;
+      setStudentNotesByClassId((prev) => {
+        const cur = prev[targetClassId] || [];
+        const next = [res.note, ...cur.filter((n) => n.id !== res.note.id)];
+        writeLocalStudentNotes(notesOwnerKey, notesYearId, targetClassId, next);
+        return { ...prev, [targetClassId]: next };
       });
       showNotesToast(existing ? 'បានកែប្រែ Note រួចរាល់' : 'បានរក្សាទុក Note រួចរាល់', 'ok');
       return true;
     },
     [
       isManager,
-      activeClass,
-      guardEditableYear,
-      studentNotes,
-      session,
+      activeClass?.id,
+      db?.students,
       db?.settings.teacherName,
+      guardEditableYear,
+      studentNotesByClassId,
+      session,
       notesYearId,
       isStaffMode,
       cloudUser?.id,
@@ -1818,7 +1862,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
 
   const handleDeleteStudentNote = useCallback(
     async (note: StudentNote): Promise<boolean> => {
-      if (!isManager || !activeClass) return false;
+      if (!isManager) return false;
       if (!guardEditableYear()) return false;
       if (session.role === 'teacher' && note.authorAccountId !== session.accountId) {
         showNotesToast('អ្នកអាចលុបបានតែ Note ដែលខ្លួនបានកត់ត្រាប៉ុណ្ណោះ', 'err');
@@ -1841,17 +1885,17 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
         setNotesMissingTable(true);
       }
 
-      setStudentNotes((prev) => {
-        const next = prev.filter((n) => n.id !== note.id);
-        writeLocalStudentNotes(notesOwnerKey, notesYearId, activeClass.id, next);
-        return next;
+      setStudentNotesByClassId((prev) => {
+        const cur = prev[note.classId] || [];
+        const next = cur.filter((n) => n.id !== note.id);
+        writeLocalStudentNotes(notesOwnerKey, notesYearId, note.classId, next);
+        return { ...prev, [note.classId]: next };
       });
       showNotesToast('បានលុប Note រួចរាល់', 'ok');
       return true;
     },
     [
       isManager,
-      activeClass,
       guardEditableYear,
       session,
       isStaffMode,
@@ -4228,6 +4272,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                       : ''
                   }
                   onOpenSeatingChart={() => navigateToTab('seating')}
+                  onSelectClass={selectActiveClass}
                   onSaveStudent={handleSaveStudent}
                   onBulkAddStudents={handleBulkAddStudents}
                   onBulkImportStudentsAndClasses={handleBulkImportStudentsAndClasses}
@@ -4236,7 +4281,7 @@ const AuthenticatedWorkspace: React.FC<WorkspaceProps> = ({ currentPath, onNavig
                   onSaveBehaviorLog={handleSaveBehaviorLog}
                   onDeleteBehaviorLog={handleDeleteBehaviorLog}
                   onBulkUpdateStudentPins={handleBulkUpdateStudentPins}
-                  studentNotes={isManager ? studentNotes : []}
+                  studentNotes={isManager ? allAccessibleStudentNotes : []}
                   onSaveStudentNote={isManager ? handleSaveStudentNote : undefined}
                   onDeleteStudentNote={isManager ? handleDeleteStudentNote : undefined}
                   notesMissingTable={isManager ? notesMissingTable : false}

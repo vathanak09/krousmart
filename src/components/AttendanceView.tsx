@@ -37,6 +37,7 @@ import {
   Classroom,
   Student,
   StudentNote,
+  StudentNoteTagKey,
 } from '../types';
 import {
   ATTENDANCE_STATUS_MAP,
@@ -61,10 +62,9 @@ import { calculateAttendanceSummaries } from '../utils/grading';
 import { AttendanceReportPanel } from './AttendanceReportPanel';
 import { AttendanceSeatingGrid } from './AttendanceSeatingGrid';
 import { SaveStudentNoteInput, StudentNotesModal } from './StudentNotesModal';
+import { StudentNoteTagBadge } from './StudentNoteTagBadge';
 import {
-  getNoteDisplayLabel,
   getNoteSummaryByStudent,
-  getNoteTagMeta,
 } from '../utils/studentNotes';
 
 export interface AttendanceSlotTarget {
@@ -142,19 +142,18 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     [isManager, studentNotes]
   );
 
-  const noteDotByStudent = useMemo(() => {
-    if (!isManager) return undefined;
-    const map = new Map<string, { dotClass: string; label: string; count: number }>();
-    noteSummaryMap.forEach((sum, stuId) => {
-      const meta = getNoteTagMeta(sum.latest.tagKey);
-      map.set(stuId, {
-        dotClass: meta.dotClass,
-        label: getNoteDisplayLabel(sum.latest),
-        count: sum.count,
-      });
+  const handleQuickTagFromAttendance = async (stu: Student, tagKey: StudentNoteTagKey) => {
+    if (!onSaveStudentNote || notesReadOnly) return;
+    await onSaveStudentNote({
+      classId: stu.classId,
+      studentId: stu.id,
+      tagKey,
+      customTag: '',
+      subjectId: '',
+      content: '',
+      source: 'attendance',
     });
-    return map;
-  }, [isManager, noteSummaryMap]);
+  };
   const canRecord = isManager || session.role === 'class_leader';
   const hourlyEnabled = Boolean(db.settings.editLocks?.hourlyAttendanceEnabled);
   const doubleSessionWeekdays = useMemo(
@@ -1141,10 +1140,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               onCopyGuardianAlert={copyGuardianAlert}
               onOpenSeatingChart={onOpenSeatingChart}
               onSwitchToList={() => setTakeViewMode('list')}
-              noteDotByStudent={noteDotByStudent}
+              noteSummaryByStudent={isManager ? noteSummaryMap : undefined}
               onOpenStudentNotes={
                 isManager && onSaveStudentNote ? (stu) => setNotesModalStudent(stu) : undefined
               }
+              onQuickTagStudent={
+                isManager && onSaveStudentNote ? handleQuickTagFromAttendance : undefined
+              }
+              notesReadOnly={notesReadOnly}
             />
           ) : (
           <div className="space-y-1.5">
@@ -1168,23 +1171,21 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         {rollNo}
                       </span>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+                          <p className="text-xs sm:text-sm font-bold text-slate-900 truncate max-w-full">
                             {stu.fullNameKh}
                           </p>
-                          {isManager && noteDotByStudent?.get(stu.id) && (
-                            <button
-                              type="button"
+                          {isManager && noteSummaryMap.get(stu.id) && (
+                            <StudentNoteTagBadge
+                              note={noteSummaryMap.get(stu.id)!.latest}
+                              count={noteSummaryMap.get(stu.id)!.count}
+                              size="xs"
+                              maxLabelWidthClass="max-w-[90px]"
                               onClick={() => setNotesModalStudent(stu)}
-                              className="no-print shrink-0 inline-flex items-center gap-1 rounded-full p-0.5 hover:bg-slate-100"
-                              title={`${noteDotByStudent.get(stu.id)!.label} (${noteDotByStudent.get(stu.id)!.count})`}
-                            >
-                              <span
-                                className={`h-2 w-2 rounded-full ${noteDotByStudent.get(stu.id)!.dotClass}`}
-                              />
-                            </button>
+                              title="ចុចដើម្បីមើល/កត់ Note វាយតម្លៃ"
+                            />
                           )}
-                          {isManager && onSaveStudentNote && !noteDotByStudent?.get(stu.id) && (
+                          {isManager && onSaveStudentNote && !noteSummaryMap.get(stu.id) && (
                             <button
                               type="button"
                               onClick={() => setNotesModalStudent(stu)}

@@ -7,6 +7,7 @@ import {
   List,
   MessageSquare,
   Phone,
+  StickyNote,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -50,6 +51,8 @@ interface AttendanceSeatingGridProps {
   onCopyGuardianAlert?: (studentName: string, status: AttendanceStatus) => void;
   onOpenSeatingChart?: () => void;
   onSwitchToList?: () => void;
+  noteDotByStudent?: Map<string, { dotClass: string; label: string; count: number }>;
+  onOpenStudentNotes?: (student: Student) => void;
 }
 
 /** One-tap fastest roll-call cycle: present (✓) -> absent (A) -> permission (P) -> present (✓). */
@@ -105,6 +108,8 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
   onCopyGuardianAlert,
   onOpenSeatingChart,
   onSwitchToList,
+  noteDotByStudent,
+  onOpenStudentNotes,
 }) => {
   // Default to student view (board & teacher desk at top, row 1 at top)
   const [perspective, setPerspective] = useState<'teacher' | 'student'>('student');
@@ -257,6 +262,7 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
     const hasNote = Boolean(note && note.trim());
     const isLeaderStu =
       stu.role === 'ប្រធានថ្នាក់' || stu.role === 'អនុប្រធានទី១' || stu.role === 'អនុប្រធានទី២';
+    const noteDot = noteDotByStudent?.get(stu.id);
 
     return (
       <div
@@ -288,6 +294,13 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
         >
           {sty.badgeText}
         </span>
+
+        {noteDot && (
+          <span
+            className={`no-print absolute bottom-1 right-1 h-2 w-2 rounded-full ring-1 ring-white ${noteDot.dotClass}`}
+            title={`${noteDot.label} (${noteDot.count})`}
+          />
+        )}
 
         {showPhotos && (
           <img
@@ -731,6 +744,31 @@ export const AttendanceSeatingGrid: React.FC<AttendanceSeatingGridProps> = ({
                   )}
                 </div>
               )}
+
+            {onOpenStudentNotes && (() => {
+              const nd = noteDotByStudent?.get(detailStudent.id);
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const stu = detailStudent;
+                    setDetailStudentId(null);
+                    onOpenStudentNotes(stu);
+                  }}
+                  className="no-print w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-extrabold text-amber-800 hover:bg-amber-100"
+                >
+                  <StickyNote className="h-3.5 w-3.5 shrink-0" />
+                  <span>Note & Tag វាយតម្លៃ</span>
+                  {nd && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10px] border border-amber-200">
+                      <span className={`h-1.5 w-1.5 rounded-full ${nd.dotClass}`} />
+                      <span>{nd.label}</span>
+                      <span className="opacity-70">({nd.count})</span>
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
 
             <button
               type="button"

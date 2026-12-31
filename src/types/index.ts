@@ -510,3 +510,34 @@ export type ActiveTab =
   | 'gradebook'
   | 'reports'
   | 'settings';
+
+export type StudentNoteTagKey =
+  | 'no_idea'
+  | 'basic'
+  | 'average'
+  | 'good'
+  | 'excellent'
+  | 'other';
+
+export type StudentNoteSource =
+  | 'students'
+  | 'seating'
+  | 'picker'
+  | 'attendance';
+
+export interface StudentNote {
+  id: string;
+  classId: string;
+  studentId: string;
+  academicYearId: string;
+  tagKey: StudentNoteTagKey;
+  customTag: string;
+  subjectId: string;
+  content: string;
+  source: StudentNoteSource;
+  authorRole: 'admin' | 'teacher';
+  authorAccountId: string;
+  authorName: string;
+  createdAt: string;
+  updatedAt: string;
+}

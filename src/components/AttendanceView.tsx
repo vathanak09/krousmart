@@ -21,6 +21,7 @@ import {
   Save,
   Search,
   ShieldAlert,
+  StickyNote,
   Sun,
   Sunset,
   Trash2,
@@ -34,6 +35,8 @@ import {
   AttendanceStatus,
   ClassDailyLog,
   Classroom,
+  Student,
+  StudentNote,
 } from '../types';
 import {
   ATTENDANCE_STATUS_MAP,
@@ -57,6 +60,12 @@ import {
 import { calculateAttendanceSummaries } from '../utils/grading';
 import { AttendanceReportPanel } from './AttendanceReportPanel';
 import { AttendanceSeatingGrid } from './AttendanceSeatingGrid';
+import { SaveStudentNoteInput, StudentNotesModal } from './StudentNotesModal';
+import {
+  getNoteDisplayLabel,
+  getNoteSummaryByStudent,
+  getNoteTagMeta,
+} from '../utils/studentNotes';
 
 export interface AttendanceSlotTarget {
   classId?: string;
@@ -84,6 +93,11 @@ interface AttendanceViewProps {
   onDeleteAttendanceRecord: (recordId: string) => void;
   onSaveClassDailyLog: (log: ClassDailyLog) => void;
   onDeleteClassDailyLog: (logId: string) => void;
+  studentNotes?: StudentNote[];
+  onSaveStudentNote?: (input: SaveStudentNoteInput) => Promise<boolean>;
+  onDeleteStudentNote?: (note: StudentNote) => Promise<boolean>;
+  notesMissingTable?: boolean;
+  notesReadOnly?: boolean;
 }
 
 function formatShortTime(iso?: string): string {
@@ -113,9 +127,34 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   onDeleteAttendanceRecord,
   onSaveClassDailyLog,
   onDeleteClassDailyLog,
+  studentNotes = [],
+  onSaveStudentNote,
+  onDeleteStudentNote,
+  notesMissingTable = false,
+  notesReadOnly = false,
 }) => {
   const isAdmin = session.role === 'admin';
   const isManager = isAdmin || session.role === 'teacher';
+  const [notesModalStudent, setNotesModalStudent] = useState<Student | null>(null);
+
+  const noteSummaryMap = useMemo(
+    () => (isManager ? getNoteSummaryByStudent(studentNotes) : new Map()),
+    [isManager, studentNotes]
+  );
+
+  const noteDotByStudent = useMemo(() => {
+    if (!isManager) return undefined;
+    const map = new Map<string, { dotClass: string; label: string; count: number }>();
+    noteSummaryMap.forEach((sum, stuId) => {
+      const meta = getNoteTagMeta(sum.latest.tagKey);
+      map.set(stuId, {
+        dotClass: meta.dotClass,
+        label: getNoteDisplayLabel(sum.latest),
+        count: sum.count,
+      });
+    });
+    return map;
+  }, [isManager, noteSummaryMap]);
   const canRecord = isManager || session.role === 'class_leader';
   const hourlyEnabled = Boolean(db.settings.editLocks?.hourlyAttendanceEnabled);
   const doubleSessionWeekdays = useMemo(
@@ -1102,6 +1141,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               onCopyGuardianAlert={copyGuardianAlert}
               onOpenSeatingChart={onOpenSeatingChart}
               onSwitchToList={() => setTakeViewMode('list')}
+              noteDotByStudent={noteDotByStudent}
+              onOpenStudentNotes={
+                isManager && onSaveStudentNote ? (stu) => setNotesModalStudent(stu) : undefined
+              }
             />
           ) : (
           <div className="space-y-1.5">
@@ -1125,9 +1168,33 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         {rollNo}
                       </span>
                       <div className="min-w-0">
-                        <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                          {stu.fullNameKh}
-                        </p>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                            {stu.fullNameKh}
+                          </p>
+                          {isManager && noteDotByStudent?.get(stu.id) && (
+                            <button
+                              type="button"
+                              onClick={() => setNotesModalStudent(stu)}
+                              className="no-print shrink-0 inline-flex items-center gap-1 rounded-full p-0.5 hover:bg-slate-100"
+                              title={`${noteDotByStudent.get(stu.id)!.label} (${noteDotByStudent.get(stu.id)!.count})`}
+                            >
+                              <span
+                                className={`h-2 w-2 rounded-full ${noteDotByStudent.get(stu.id)!.dotClass}`}
+                              />
+                            </button>
+                          )}
+                          {isManager && onSaveStudentNote && !noteDotByStudent?.get(stu.id) && (
+                            <button
+                              type="button"
+                              onClick={() => setNotesModalStudent(stu)}
+                              className="no-print shrink-0 rounded p-0.5 text-slate-300 hover:bg-amber-50 hover:text-amber-600"
+                              title="កត់ Note វាយតម្លៃ"
+                            >
+                              <StickyNote className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
                         <p className="text-[10px] text-slate-400">
                           {stu.gender} • {stu.studentCode}
                         </p>
@@ -1532,6 +1599,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             ))}
           </div>
         </div>
+      )}
+
+      {isManager && notesModalStudent && onSaveStudentNote && onDeleteStudentNote && (
+        <StudentNotesModal
+          open={Boolean(notesModalStudent)}
+          onClose={() => setNotesModalStudent(null)}
+          student={notesModalStudent}
+          classroom={activeClass}
+          session={session}
+          notes={studentNotes}
+          defaultSource="attendance"
+          onSaveNote={onSaveStudentNote}
+          onDeleteNote={onDeleteStudentNote}
+          readOnly={notesReadOnly}
+          missingTable={notesMissingTable}
+        />
       )}
     </div>
   );

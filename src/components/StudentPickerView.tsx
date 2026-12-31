@@ -7,6 +7,8 @@ import {
   Cloud,
   Copy,
   Dices,
+  Eye,
+  EyeOff,
   Filter,
   Grid,
   History,
@@ -21,6 +23,7 @@ import {
   RotateCcw,
   Shuffle,
   Star,
+  StickyNote,
   Timer,
   Trash2,
   Undo2,
@@ -29,7 +32,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { ActiveSession, AppDatabase, AttendanceStatus, Classroom, Student } from '../types';
+import { ActiveSession, AppDatabase, AttendanceStatus, Classroom, Student, StudentNote, StudentNoteTagKey } from '../types';
 import { resolveStudentAvatarUrl } from '../utils/constants';
 import {
   createEmptyPayload,
@@ -53,6 +56,13 @@ import {
   writeLocalPickerSessions,
 } from '../utils/pickerUtils';
 import { AppSelect } from './ui/SystemControls';
+import { SaveStudentNoteInput, StudentNotesModal } from './StudentNotesModal';
+import {
+  getNoteDisplayLabel,
+  getNoteSummaryByStudent,
+  getNoteTagMeta,
+  STUDENT_NOTE_TAGS,
+} from '../utils/studentNotes';
 
 interface StudentPickerViewProps {
   db: AppDatabase;
@@ -62,6 +72,11 @@ interface StudentPickerViewProps {
   adminUserId?: string;
   onSelectClass?: (classId: string) => void;
   onOpenSeatingChart?: () => void;
+  studentNotes?: StudentNote[];
+  onSaveStudentNote?: (input: SaveStudentNoteInput) => Promise<boolean>;
+  onDeleteStudentNote?: (note: StudentNote) => Promise<boolean>;
+  notesMissingTable?: boolean;
+  notesReadOnly?: boolean;
 }
 
 interface ConfettiPiece {
@@ -109,6 +124,11 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
   adminUserId,
   onSelectClass,
   onOpenSeatingChart,
+  studentNotes = [],
+  onSaveStudentNote,
+  onDeleteStudentNote,
+  notesMissingTable = false,
+  notesReadOnly = false,
 }) => {
   const yearId = db.activeAcademicYearId || '2026-2027';
   const ownerAccountId =
@@ -137,6 +157,40 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
   const [winnerTag, setWinnerTag] = useState<PickerResultTag | undefined>(undefined);
   const [confetti, setConfetti] = useState<ConfettiPiece[]>([]);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  // Projector/Screen-share privacy: OFF by default so negative tags never leak on screen
+  const [showNotesInPicker, setShowNotesInPicker] = useState(false);
+  const [notesModalStudent, setNotesModalStudent] = useState<Student | null>(null);
+  const [quickTagSavingKey, setQuickTagSavingKey] = useState<StudentNoteTagKey | null>(null);
+
+  const noteSummaryMap = useMemo(
+    () => getNoteSummaryByStudent(studentNotes),
+    [studentNotes]
+  );
+
+  const openNotesModalSafely = (stu: Student) => {
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+    setIsFullscreen(false);
+    setNotesModalStudent(stu);
+  };
+
+  const handleQuickAssessmentTag = async (stu: Student, tagKey: StudentNoteTagKey) => {
+    if (!onSaveStudentNote || notesReadOnly || quickTagSavingKey) return;
+    setQuickTagSavingKey(tagKey);
+    try {
+      await onSaveStudentNote({
+        studentId: stu.id,
+        tagKey,
+        customTag: '',
+        subjectId: '',
+        content: '',
+        source: 'picker',
+      });
+    } finally {
+      setQuickTagSavingKey(null);
+    }
+  };
 
   // Countdown timer inside winner spotlight
   const [timerRemaining, setTimerRemaining] = useState(0);
@@ -1077,6 +1131,20 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
             <Filter className="h-3 w-3" />
             ដកឈ្មោះ {excludedSet.size > 0 ? `(${excludedSet.size})` : ''}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setShowNotesInPicker((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 transition ${
+              showNotesInPicker
+                ? 'border-amber-300 bg-amber-50 text-amber-800'
+                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+            }`}
+            title="បិទជាលំនាំដើម ដើម្បីការពារការបង្ហាញលើ Projector / Screen-share"
+          >
+            {showNotesInPicker ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+            បង្ហាញ Note/Tag ពេលហៅ {showNotesInPicker ? '✓' : ''}
+          </button>
         </div>
       </div>
 
@@ -1486,6 +1554,71 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
                   </div>
                 )}
 
+                {/* Student Assessment Note/Tag (Hidden by default for Projector safety) */}
+                {(onSaveStudentNote || showNotesInPicker) && (() => {
+                  const wSum = noteSummaryMap.get(winnerStudent.id);
+                  const wMeta = wSum ? getNoteTagMeta(wSum.latest.tagKey) : null;
+                  return (
+                    <div className="no-print rounded-2xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-2 text-left">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 text-[10.5px] font-extrabold text-slate-700 min-w-0">
+                          <StickyNote className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                          <span className="truncate">វាយតម្លៃសិស្ស (Note/Tag)</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openNotesModalSafely(winnerStudent)}
+                          className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50 shrink-0"
+                        >
+                          បើក Note ({wSum?.count || 0})
+                        </button>
+                      </div>
+
+                      {showNotesInPicker && wSum && wMeta && (
+                        <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 space-y-0.5">
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${wMeta.badgeClass}`}
+                            >
+                              <span className={`h-1.5 w-1.5 rounded-full ${wMeta.dotClass}`} />
+                              <span>{getNoteDisplayLabel(wSum.latest)}</span>
+                            </span>
+                            <span className="text-[9.5px] text-slate-400 truncate">
+                              {wSum.latest.authorName}
+                            </span>
+                          </div>
+                          {wSum.latest.content && (
+                            <p className="text-[10.5px] text-slate-600 line-clamp-2 break-words">
+                              {wSum.latest.content}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {onSaveStudentNote && !notesReadOnly && (
+                        <div className="flex flex-wrap gap-1">
+                          {STUDENT_NOTE_TAGS.filter((t) => t.key !== 'other').map((tag) => {
+                            const isSavingThis = quickTagSavingKey === tag.key;
+                            return (
+                              <button
+                                key={tag.key}
+                                type="button"
+                                disabled={Boolean(quickTagSavingKey)}
+                                onClick={() => void handleQuickAssessmentTag(winnerStudent, tag.key)}
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-bold transition hover:opacity-90 disabled:opacity-50 ${tag.badgeClass}`}
+                                title={`រក្សាទុក Tag៖ ${tag.label}`}
+                              >
+                                <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${tag.dotClass}`} />
+                                <span>{isSavingThis ? '...' : tag.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div className="flex gap-2 pt-1">
                   <button
                     type="button"
@@ -1582,13 +1715,26 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
                         <p className="text-xs font-extrabold text-slate-900 truncate">
                           {item.studentName}
                         </p>
-                        <p className="text-[10px] text-slate-500">
-                          {formatTimeShort(item.calledAt)}
+                        <p className="text-[10px] text-slate-500 flex flex-wrap items-center gap-1">
+                          <span>{formatTimeShort(item.calledAt)}</span>
                           {item.tag && (
-                            <span className={`ml-1.5 rounded border px-1.5 py-px font-bold ${TAG_META[item.tag].badge}`}>
+                            <span className={`rounded border px-1.5 py-px font-bold ${TAG_META[item.tag].badge}`}>
                               {TAG_META[item.tag].short} {TAG_META[item.tag].label}
                             </span>
                           )}
+                          {showNotesInPicker && stu && (() => {
+                            const hSum = noteSummaryMap.get(stu.id);
+                            if (!hSum) return null;
+                            const hMeta = getNoteTagMeta(hSum.latest.tagKey);
+                            return (
+                              <span
+                                className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-px text-[9px] font-bold ${hMeta.badgeClass}`}
+                              >
+                                <span className={`h-1.5 w-1.5 rounded-full ${hMeta.dotClass}`} />
+                                <span>{getNoteDisplayLabel(hSum.latest)}</span>
+                              </span>
+                            );
+                          })()}
                         </p>
                       </div>
                     </div>
@@ -1608,6 +1754,16 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
                           {TAG_META[t].short}
                         </button>
                       ))}
+                      {stu && onSaveStudentNote && (
+                        <button
+                          type="button"
+                          onClick={() => openNotesModalSafely(stu)}
+                          title="Note & Tag វាយតម្លៃ"
+                          className="h-6 w-6 rounded-lg border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 flex items-center justify-center ml-0.5"
+                        >
+                          <StickyNote className="h-3 w-3" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1748,6 +1904,22 @@ export const StudentPickerView: React.FC<StudentPickerViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {notesModalStudent && onSaveStudentNote && onDeleteStudentNote && (
+        <StudentNotesModal
+          open={Boolean(notesModalStudent)}
+          onClose={() => setNotesModalStudent(null)}
+          student={notesModalStudent}
+          classroom={activeClass}
+          session={session}
+          notes={studentNotes}
+          defaultSource="picker"
+          onSaveNote={onSaveStudentNote}
+          onDeleteNote={onDeleteStudentNote}
+          readOnly={notesReadOnly}
+          missingTable={notesMissingTable}
+        />
       )}
     </div>
   );

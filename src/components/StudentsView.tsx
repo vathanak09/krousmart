@@ -18,6 +18,7 @@ import {
   Printer,
   Search,
   Shuffle,
+  StickyNote,
   Trash2,
   Upload,
   UserPlus,
@@ -32,6 +33,8 @@ import {
   Student,
   StudentEnrollmentType,
   StudentGender,
+  StudentNote,
+  StudentNoteTagKey,
   StudentRole,
   StudentSocialStatus,
   StudentStatus,
@@ -57,6 +60,13 @@ import {
   exportStudentsToExcel,
 } from '../utils/excelHelper';
 import { StudentImportConflictModal } from './StudentImportConflictModal';
+import { SaveStudentNoteInput, StudentNotesModal } from './StudentNotesModal';
+import {
+  getNoteDisplayLabel,
+  getNoteSummaryByStudent,
+  getNoteTagMeta,
+  STUDENT_NOTE_TAGS,
+} from '../utils/studentNotes';
 import { calculatePeriodResults } from '../utils/grading';
 import { deleteUploadedMediaUrls, processAndUploadImage } from '../utils/imageHelper';
 import { OfficialSchoolHeader } from './OfficialSchoolHeader';
@@ -108,6 +118,11 @@ interface StudentsViewProps {
   onSaveBehaviorLog: (log: BehaviorLog) => void;
   onDeleteBehaviorLog: (logId: string) => void;
   onBulkUpdateStudentPins?: (updates: Array<{ studentId: string; loginPin: string }>) => void;
+  studentNotes?: StudentNote[];
+  onSaveStudentNote?: (input: SaveStudentNoteInput) => Promise<boolean>;
+  onDeleteStudentNote?: (note: StudentNote) => Promise<boolean>;
+  notesMissingTable?: boolean;
+  notesReadOnly?: boolean;
 }
 
 const ROLES: StudentRole[] = [
@@ -137,6 +152,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   onSaveBehaviorLog,
   onDeleteBehaviorLog,
   onBulkUpdateStudentPins,
+  studentNotes = [],
+  onSaveStudentNote,
+  onDeleteStudentNote,
+  notesMissingTable = false,
+  notesReadOnly = false,
 }) => {
   const isAdmin = session.role === 'admin';
   const isTeacher = session.role === 'teacher';
@@ -171,6 +191,13 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [showGuardianFields, setShowGuardianFields] = useState<boolean>(false);
   const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
   const [showProfileGuardian, setShowProfileGuardian] = useState<boolean>(false);
+  const [noteTagFilter, setNoteTagFilter] = useState<'all' | 'has_note' | 'no_note' | StudentNoteTagKey>('all');
+  const [notesModalStudent, setNotesModalStudent] = useState<Student | null>(null);
+
+  const noteSummaryMap = useMemo(
+    () => (isHomeroom ? getNoteSummaryByStudent(studentNotes) : new Map()),
+    [isHomeroom, studentNotes]
+  );
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [cropPending, setCropPending] = useState<{ source: File | string; title: string } | null>(null);
   const sessionPhotoUploadsRef = useRef<Set<string>>(new Set());
@@ -322,6 +349,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     const matched = classStudents.filter((s) => {
       if (statusFilter !== 'all' && s.status !== statusFilter) return false;
       if (genderFilter !== 'all' && s.gender !== genderFilter) return false;
+      if (isHomeroom && noteTagFilter !== 'all') {
+        const sum = noteSummaryMap.get(s.id);
+        if (noteTagFilter === 'has_note' && !sum) return false;
+        if (noteTagFilter === 'no_note' && sum) return false;
+        if (
+          noteTagFilter !== 'has_note' &&
+          noteTagFilter !== 'no_note' &&
+          sum?.latest.tagKey !== noteTagFilter
+        ) {
+          return false;
+        }
+      }
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase();
       const clsName = (classMap.get(s.classId)?.name || '').toLowerCase();
@@ -397,6 +436,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     genderFilter,
     searchQuery,
     isPresident,
+    isHomeroom,
+    noteTagFilter,
+    noteSummaryMap,
     classMap,
     studentSort,
     studentOrderMap,
@@ -1061,7 +1103,27 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               ))}
               </div>
 
-              <div className="flex items-center gap-1.5 w-full sm:w-auto min-w-0">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 w-full sm:w-auto min-w-0">
+                {isHomeroom && (
+                  <AppSelect
+                    value={noteTagFilter}
+                    onChange={(v) =>
+                      setNoteTagFilter(v as 'all' | 'has_note' | 'no_note' | StudentNoteTagKey)
+                    }
+                    title="តម្រងតាម Tag វាយតម្លៃ"
+                    options={[
+                      { value: 'all', label: 'Tag៖ ទាំងអស់' },
+                      { value: 'has_note', label: 'មាន Note / Tag' },
+                      { value: 'no_note', label: 'មិនទាន់មាន Note' },
+                      ...STUDENT_NOTE_TAGS.map((t) => ({
+                        value: t.key,
+                        label: `Tag៖ ${t.label}`,
+                      })),
+                    ]}
+                    className="w-full sm:w-auto max-w-full min-w-0 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-[11px] font-bold text-indigo-800 no-print"
+                  />
+                )}
+                <div className="flex items-center gap-1.5 w-full sm:w-auto min-w-0">
                 <AppSelect
                   value={studentSort.key}
                   onChange={(v) => setStudentSort({ key: v as StudentSortKey, dir: 'asc' })}
@@ -1099,6 +1161,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 >
                   {studentSort.dir === 'asc' ? '↑ តូច→ធំ' : '↓ ធំ→តូច'}
                 </button>
+                </div>
               </div>
             </div>
           </div>
@@ -1182,6 +1245,24 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                             {stu.socialStatus}
                           </span>
                         )}
+                        {isHomeroom && (() => {
+                          const nSum = noteSummaryMap.get(stu.id);
+                          if (!nSum) return null;
+                          const nMeta = getNoteTagMeta(nSum.latest.tagKey);
+                          const nLabel = getNoteDisplayLabel(nSum.latest);
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => setNotesModalStudent(stu)}
+                              className={`no-print mt-1 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold max-w-full hover:opacity-90 ${nMeta.badgeClass}`}
+                              title="ចុចដើម្បីមើល/កត់ Note វាយតម្លៃ"
+                            >
+                              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${nMeta.dotClass}`} />
+                              <span className="truncate max-w-[120px]">{nLabel}</span>
+                              <span className="opacity-70 shrink-0">({nSum.count})</span>
+                            </button>
+                          );
+                        })()}
                         {isGuest &&
                           composeKhmerLocation(
                             stu.addrVillage,
@@ -1226,6 +1307,19 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
                       {isHomeroom && (
                         <>
+                          <button
+                            type="button"
+                            onClick={() => setNotesModalStudent(stu)}
+                            className="no-print relative rounded-xl border border-amber-200 bg-amber-50 p-2 text-amber-700 hover:bg-amber-100"
+                            title="Note & Tag វាយតម្លៃ"
+                          >
+                            <StickyNote className="h-3.5 w-3.5" />
+                            {(noteSummaryMap.get(stu.id)?.count || 0) > 0 && (
+                              <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[9px] font-bold text-white">
+                                {noteSummaryMap.get(stu.id)?.count}
+                              </span>
+                            )}
+                          </button>
                           <button
                             onClick={() => startEditStudent(stu)}
                             className="rounded-xl border border-indigo-200 bg-indigo-50 p-2 text-indigo-700"
@@ -1406,9 +1500,28 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                 />
                               </button>
                               <div className="min-w-0">
-                                <p className="font-extrabold text-slate-900 truncate">
-                                  {stu.fullNameKh}
-                                </p>
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <p className="font-extrabold text-slate-900 truncate">
+                                    {stu.fullNameKh}
+                                  </p>
+                                  {isHomeroom && (() => {
+                                    const nSum = noteSummaryMap.get(stu.id);
+                                    if (!nSum) return null;
+                                    const nMeta = getNoteTagMeta(nSum.latest.tagKey);
+                                    const nLabel = getNoteDisplayLabel(nSum.latest);
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => setNotesModalStudent(stu)}
+                                        className={`no-print inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9.5px] font-bold max-w-[130px] hover:opacity-90 ${nMeta.badgeClass}`}
+                                      >
+                                        <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${nMeta.dotClass}`} />
+                                        <span className="truncate">{nLabel}</span>
+                                        <span className="opacity-70 shrink-0">({nSum.count})</span>
+                                      </button>
+                                    );
+                                  })()}
+                                </div>
                                 {stu.status !== 'កំពុងសិក្សា' && (
                                   <span className="text-[10px] font-bold text-rose-600">
                                     {stu.status}
@@ -1467,6 +1580,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               </button>
                               {isHomeroom && (
                                 <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setNotesModalStudent(stu)}
+                                    className="no-print rounded-lg bg-amber-50 px-2 py-1 font-bold text-amber-700 hover:bg-amber-100"
+                                    title="Note & Tag វាយតម្លៃ"
+                                  >
+                                    <StickyNote className="h-3.5 w-3.5" />
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => startEditStudent(stu)}
@@ -2048,6 +2169,53 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Student Notes & Quick Assessment Tags (Admin & Teacher only) */}
+            {isHomeroom && (() => {
+              const vSum = noteSummaryMap.get(viewingStudent.id);
+              const vMeta = vSum ? getNoteTagMeta(vSum.latest.tagKey) : null;
+              return (
+                <div className="no-print space-y-2 border-t border-slate-100 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5 min-w-0">
+                      <StickyNote className="h-4 w-4 text-amber-600 shrink-0" />
+                      <span className="truncate">Note & ការវាយតម្លៃសិស្ស</span>
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => setNotesModalStudent(viewingStudent)}
+                      className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 shrink-0"
+                    >
+                      កត់ Note / មើលទាំងអស់ ({vSum?.count || 0})
+                    </button>
+                  </div>
+                  {vSum && vMeta ? (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${vMeta.badgeClass}`}
+                        >
+                          <span className={`h-1.5 w-1.5 rounded-full ${vMeta.dotClass}`} />
+                          <span>{getNoteDisplayLabel(vSum.latest)}</span>
+                        </span>
+                        <span className="text-[10px] text-slate-500 truncate">
+                          ដោយ {vSum.latest.authorName || 'គ្រូបង្រៀន'}
+                        </span>
+                      </div>
+                      {vSum.latest.content && (
+                        <p className="text-xs text-slate-700 line-clamp-2 break-words">
+                          {vSum.latest.content}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-400">
+                      មិនទាន់មាន Note វាយតម្លៃសម្រាប់សិស្សនេះទេ។
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Behavior & Discipline Log */}
             {!isPresident && (
@@ -2897,6 +3065,22 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           }
         }}
       />
+
+      {isHomeroom && notesModalStudent && onSaveStudentNote && onDeleteStudentNote && (
+        <StudentNotesModal
+          open={Boolean(notesModalStudent)}
+          onClose={() => setNotesModalStudent(null)}
+          student={notesModalStudent}
+          classroom={classMap.get(notesModalStudent.classId) || activeClass || db.classes[0]}
+          session={session}
+          notes={studentNotes}
+          defaultSource="students"
+          onSaveNote={onSaveStudentNote}
+          onDeleteNote={onDeleteStudentNote}
+          readOnly={notesReadOnly}
+          missingTable={notesMissingTable}
+        />
+      )}
     </div>
   );
 };

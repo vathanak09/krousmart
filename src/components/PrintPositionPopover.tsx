@@ -126,10 +126,10 @@ export const PrintPositionPopover: React.FC<PrintPositionPopoverProps> = ({
   };
 
   return (
-    <div className="flex flex-col max-h-[75dvh] sm:max-h-[460px]">
+    <div className="flex flex-col max-h-[75dvh] sm:max-h-full min-h-0 flex-1 overflow-hidden">
       {/* Header */}
       <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-100">
-        <span className="text-[12.5px] font-extrabold text-slate-900">Position</span>
+        <span className="text-[12.5px] font-extrabold text-slate-900">ទីតាំង (Position)</span>
         <button
           type="button"
           onClick={onClose}
@@ -144,7 +144,7 @@ export const PrintPositionPopover: React.FC<PrintPositionPopoverProps> = ({
       <div className="shrink-0 grid grid-cols-2 border-b border-slate-100 px-2">
         {(
           [
-            { id: 'arrange', label: 'Arrange' },
+            { id: 'arrange', label: 'រៀបចំ' },
             { id: 'layers', label: `Layers (${sortedLayers.length})` },
           ] as const
         ).map((t) => (
@@ -164,7 +164,7 @@ export const PrintPositionPopover: React.FC<PrintPositionPopoverProps> = ({
       </div>
 
       {subTab === 'arrange' ? (
-        <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-3">
           {/* Layer order (2x2 grid) */}
           <div className="grid grid-cols-2 gap-1.5">
             <button
@@ -174,7 +174,7 @@ export const PrintPositionPopover: React.FC<PrintPositionPopoverProps> = ({
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white h-8 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40"
             >
               <ArrowUp className="h-3.5 w-3.5" />
-              Forward
+              ឡើង ១ ជាន់
             </button>
             <button
               type="button"
@@ -183,7 +183,7 @@ export const PrintPositionPopover: React.FC<PrintPositionPopoverProps> = ({
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white h-8 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40"
             >
               <ArrowDown className="h-3.5 w-3.5" />
-              Backward
+              ចុះ ១ ជាន់
             </button>
             <button
               type="button"
@@ -192,7 +192,7 @@ export const PrintPositionPopover: React.FC<PrintPositionPopoverProps> = ({
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white h-8 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40"
             >
               <ArrowUp className="h-3.5 w-3.5" />
-              To front
+              មកមុខបំផុត
             </button>
             <button
               type="button"
@@ -201,24 +201,24 @@ export const PrintPositionPopover: React.FC<PrintPositionPopoverProps> = ({
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white h-8 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40"
             >
               <ArrowDown className="h-3.5 w-3.5" />
-              To back
+              ទៅក្រោយបំផុត
             </button>
           </div>
 
           {/* Align to page (2x3 grid) */}
           <div className="space-y-1.5">
             <p className="text-[11px] font-extrabold text-slate-800">
-              {multiSelected ? `Align selection (${selectedTextboxIds.length})` : 'Align to page'}
+              {multiSelected ? `តម្រឹមធាតុជ្រើស (${selectedTextboxIds.length})` : 'តម្រឹមធៀបទំព័រ'}
             </p>
             <div className="grid grid-cols-2 gap-1.5">
               {(
                 [
-                  { id: 'top', label: 'Top', icon: <AlignStartHorizontal className="h-3.5 w-3.5" /> },
-                  { id: 'left', label: 'Left', icon: <AlignStartVertical className="h-3.5 w-3.5" /> },
-                  { id: 'middle', label: 'Middle', icon: <AlignCenterHorizontal className="h-3.5 w-3.5" /> },
-                  { id: 'center', label: 'Center', icon: <AlignCenterVertical className="h-3.5 w-3.5" /> },
-                  { id: 'bottom', label: 'Bottom', icon: <AlignEndHorizontal className="h-3.5 w-3.5" /> },
-                  { id: 'right', label: 'Right', icon: <AlignEndVertical className="h-3.5 w-3.5" /> },
+                  { id: 'top', label: 'ខាងលើ', icon: <AlignStartHorizontal className="h-3.5 w-3.5" /> },
+                  { id: 'left', label: 'ឆ្វេង', icon: <AlignStartVertical className="h-3.5 w-3.5" /> },
+                  { id: 'middle', label: 'កណ្ដាលឈរ', icon: <AlignCenterHorizontal className="h-3.5 w-3.5" /> },
+                  { id: 'center', label: 'កណ្ដាលដេក', icon: <AlignCenterVertical className="h-3.5 w-3.5" /> },
+                  { id: 'bottom', label: 'ខាងក្រោម', icon: <AlignEndHorizontal className="h-3.5 w-3.5" /> },
+                  { id: 'right', label: 'ស្ដាំ', icon: <AlignEndVertical className="h-3.5 w-3.5" /> },
                 ] as const
               ).map((al) => (
                 <button
@@ -236,10 +236,10 @@ export const PrintPositionPopover: React.FC<PrintPositionPopoverProps> = ({
 
           {/* Advanced (Width / Height / Ratio / X / Y / Rotate in mm) */}
           <div className="pt-2 border-t border-slate-100 space-y-2">
-            <p className="text-[11px] font-extrabold text-slate-800">Advanced (mm)</p>
+            <p className="text-[11px] font-extrabold text-slate-800">កម្រិតខ្ពស់ (mm)</p>
             <div className="grid grid-cols-3 gap-1.5">
               <label className="space-y-0.5">
-                <span className="text-[9.5px] font-bold text-slate-500">Width</span>
+                <span className="text-[9.5px] font-bold text-slate-500">ទទឹង</span>
                 <input
                   type="number"
                   step={0.5}
@@ -249,18 +249,18 @@ export const PrintPositionPopover: React.FC<PrintPositionPopoverProps> = ({
                 />
               </label>
               <label className="space-y-0.5">
-                <span className="text-[9.5px] font-bold text-slate-500">Height</span>
+                <span className="text-[9.5px] font-bold text-slate-500">កម្ពស់</span>
                 <input
                   type="number"
                   step={0.5}
-                  placeholder="Auto"
+                  placeholder="ស្វ័យ"
                   value={hMm ?? ''}
                   onChange={(e) => handleHeightMm(parseFloat(e.target.value))}
                   className="w-full h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[11px] font-bold tabular-nums focus:outline-none focus:border-indigo-400"
                 />
               </label>
               <div className="space-y-0.5">
-                <span className="text-[9.5px] font-bold text-slate-500 block">Ratio</span>
+                <span className="text-[9.5px] font-bold text-slate-500 block">សមាមាត្រ</span>
                 <button
                   type="button"
                   onClick={() => setLockRatio((v) => !v)}
@@ -305,7 +305,7 @@ export const PrintPositionPopover: React.FC<PrintPositionPopoverProps> = ({
                 />
               </label>
               <label className="space-y-0.5">
-                <span className="text-[9.5px] font-bold text-slate-500">Rotate °</span>
+                <span className="text-[9.5px] font-bold text-slate-500">បង្វិល °</span>
                 <input
                   type="number"
                   step={1}
@@ -325,7 +325,7 @@ export const PrintPositionPopover: React.FC<PrintPositionPopoverProps> = ({
           </div>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2 space-y-1">
           {sortedLayers.length === 0 ? (
             <p className="text-[11px] text-slate-500 text-center py-6">គ្មាន Layer TextBox</p>
           ) : (

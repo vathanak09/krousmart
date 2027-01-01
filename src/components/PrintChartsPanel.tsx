@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   createDefaultChartObject,
+  PrintBorderStyle,
   PrintChartDataSource,
   PrintChartDonutCenterMode,
   PrintChartGenderScope,
@@ -394,12 +395,15 @@ export const PrintChartInspector: React.FC<PrintChartInspectorProps> = ({
   return (
     <div className="space-y-3 text-xs">
       {/* Header */}
-      <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 flex items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <p className="text-[10px] font-bold uppercase text-emerald-700">ក្រាប SVG</p>
-          <p className="font-extrabold text-slate-900 truncate">{chart.title}</p>
-        </div>
-        <div className="flex gap-1 shrink-0">
+      <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 space-y-2">
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="min-w-0 flex-1">
+            <p className="text-[9.5px] font-bold uppercase text-emerald-700">ក្រាប SVG</p>
+            <p className="text-[11.5px] font-extrabold text-slate-900 break-words leading-snug" title={chart.title}>
+              {chart.title}
+            </p>
+          </div>
+          <div className="flex gap-1 shrink-0">
           <button
             type="button"
             onClick={() => onReset(chart.id)}
@@ -426,6 +430,7 @@ export const PrintChartInspector: React.FC<PrintChartInspectorProps> = ({
           >
             {chart.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
           </button>
+          </div>
         </div>
       </div>
 
@@ -565,6 +570,7 @@ export const PrintChartInspector: React.FC<PrintChartInspectorProps> = ({
               value={chart.donutCenterMode}
               options={[
                 { value: 'pass_rate', label: 'អត្រាជាប់ (%)' },
+                { value: 'female_pct', label: 'ភាគរយសិស្សស្រី (%)' },
                 { value: 'total', label: 'ចំនួនសរុប' },
                 { value: 'none', label: 'គ្មាន' },
               ]}
@@ -630,28 +636,107 @@ export const PrintChartInspector: React.FC<PrintChartInspectorProps> = ({
         </label>
       </div>
 
-      {/* Box Style (BG, Border, Opacity) */}
+      {/* Box Style (BG, Border, Stroke Style, Shadow, Opacity) */}
       <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">
-        <p className="text-[11px] font-bold text-slate-700">ផ្ទៃ & ស៊ុមប្រអប់</p>
+        <p className="text-[11px] font-bold text-slate-700">ផ្ទៃ, ស៊ុម & ស្រមោល</p>
         <div className="grid grid-cols-2 gap-2">
-          <label className="flex items-center justify-between gap-1.5 rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-600">
+          <label className="relative flex items-center justify-between gap-1.5 rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-600 cursor-pointer">
             <span>ផ្ទៃ (BG)</span>
-            <input
-              type="color"
-              value={/^#[0-9a-f]{6}$/i.test(chart.bgColor) ? chart.bgColor : '#ffffff'}
-              onChange={(e) => upd({ bgColor: e.target.value }, true)}
-              className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
-            />
+            <span className="relative h-4 w-6 rounded border border-slate-300 overflow-hidden shrink-0">
+              {chart.bgColor === 'transparent' || !chart.bgColor ? (
+                <span className="ks-transparent-swatch block h-full w-full" />
+              ) : (
+                <span className="block h-full w-full" style={{ backgroundColor: chart.bgColor }} />
+              )}
+              <input
+                type="color"
+                value={/^#[0-9a-f]{6}$/i.test(chart.bgColor) ? chart.bgColor : '#ffffff'}
+                onChange={(e) => upd({ bgColor: e.target.value }, true)}
+                className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
+              />
+            </span>
           </label>
-          <label className="flex items-center justify-between gap-1.5 rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-600">
+          <label className="relative flex items-center justify-between gap-1.5 rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-600 cursor-pointer">
             <span>ស៊ុម</span>
-            <input
-              type="color"
-              value={/^#[0-9a-f]{6}$/i.test(chart.borderColor) ? chart.borderColor : '#cbd5e1'}
-              onChange={(e) => upd({ borderColor: e.target.value }, true)}
-              className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
-            />
+            <span className="relative h-4 w-6 rounded border border-slate-300 overflow-hidden shrink-0">
+              {chart.borderColor === 'transparent' || !chart.borderColor ? (
+                <span className="ks-transparent-swatch block h-full w-full" />
+              ) : (
+                <span className="block h-full w-full" style={{ backgroundColor: chart.borderColor }} />
+              )}
+              <input
+                type="color"
+                value={/^#[0-9a-f]{6}$/i.test(chart.borderColor) ? chart.borderColor : '#cbd5e1'}
+                onChange={(e) => upd({ borderColor: e.target.value }, true)}
+                className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
+              />
+            </span>
           </label>
+        </div>
+
+        {/* Stroke Style & Shadow */}
+        <div className="space-y-1">
+          <span className="text-[10px] font-semibold text-slate-500 block">ម៉ូដស៊ុម (Stroke)</span>
+          <div className="grid grid-cols-4 gap-1">
+            {(
+              [
+                { id: 'solid', label: 'ជាប់' },
+                { id: 'dashed', label: 'ដាច់' },
+                { id: 'dotted', label: 'ចុច' },
+                { id: 'double', label: 'ទ្វេ' },
+              ] as Array<{ id: PrintBorderStyle; label: string }>
+            ).map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() =>
+                  upd(
+                    {
+                      strokeStyle: st.id,
+                      borderWidthPx:
+                        st.id === 'double' && chart.borderWidthPx < 2.5
+                          ? 3
+                          : chart.borderWidthPx,
+                    },
+                    true
+                  )
+                }
+                className={`rounded-lg border py-1 text-[9.5px] font-extrabold transition ${
+                  (chart.strokeStyle || 'solid') === st.id
+                    ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <span className="text-[10px] font-semibold text-slate-500 block">ស្រមោល (Shadow)</span>
+          <div className="grid grid-cols-3 gap-1">
+            {(
+              [
+                { id: 'none', label: 'គ្មាន' },
+                { id: 'soft', label: 'ស្រាល' },
+                { id: 'strong', label: 'ខ្លាំង' },
+              ] as const
+            ).map((sh) => (
+              <button
+                key={sh.id}
+                type="button"
+                onClick={() => upd({ shadow: sh.id }, true)}
+                className={`rounded-lg border py-1 text-[9.5px] font-extrabold transition ${
+                  (chart.shadow || 'none') === sh.id
+                    ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {sh.label}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="grid grid-cols-2 gap-2">
           <label className="block space-y-0.5 text-[10px] font-semibold text-slate-500">
@@ -732,6 +817,47 @@ export const PrintChartInspector: React.FC<PrintChartInspectorProps> = ({
           </div>
           <input type="range" min={-180} max={180} step={1} value={chart.rotationDeg} onChange={(e) => upd({ rotationDeg: Number(e.target.value) }, false)} className="w-full accent-emerald-600" />
         </label>
+
+        {/* Align-to-Page Buttons */}
+        <div className="pt-1 border-t border-slate-100 space-y-1">
+          <span className="text-[10px] font-semibold text-slate-500 block">តម្រឹមធៀបទំព័រ</span>
+          <div className="flex flex-wrap gap-1">
+            {(
+              [
+                { id: 'left', label: 'ឆ្វេង' },
+                { id: 'center', label: 'កណ្ដាល' },
+                { id: 'right', label: 'ស្ដាំ' },
+                { id: 'top', label: 'លើ' },
+                { id: 'bottom', label: 'ក្រោម' },
+              ] as const
+            ).map((al) => (
+              <button
+                key={al.id}
+                type="button"
+                onClick={() => {
+                  const patch: Partial<PrintChartObject> = {};
+                  if (al.id === 'left') patch.xPct = 2;
+                  if (al.id === 'center')
+                    patch.xPct = Number(Math.max(0, (100 - chart.widthPct) / 2).toFixed(2));
+                  if (al.id === 'right')
+                    patch.xPct = Number(Math.max(0, 98 - chart.widthPct).toFixed(2));
+                  if (al.id === 'top') {
+                    if (chart.anchor === 'after_table') patch.offsetYPx = 8;
+                    else patch.yPct = 4;
+                  }
+                  if (al.id === 'bottom') {
+                    if (chart.anchor === 'after_table') patch.offsetYPx = 24;
+                    else patch.yPct = Number(Math.max(0, 96 - chart.heightPct).toFixed(2));
+                  }
+                  upd(patch, true);
+                }}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[9.5px] font-extrabold text-slate-700 hover:bg-emerald-50 hover:border-emerald-300"
+              >
+                {al.label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       {/* Manual Data Points Editor (max 20) */}

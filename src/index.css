@@ -189,6 +189,42 @@ main h2:not([data-typo-preview="true"]) {
     margin-right: auto;
     max-width: 28rem;
   }
+
+  /* Print Studio bottom-centered toast so inserting + Text never covers top bar or toolbar */
+  .ks-print-toast {
+    position: fixed;
+    bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 70;
+    width: calc(100% - 1.5rem);
+    max-width: 28rem;
+  }
+
+  @media (min-width: 1024px) {
+    .ks-print-toast {
+      bottom: 1.25rem;
+    }
+  }
+
+  /* Checkerboard + diagonal red slash preview for transparent color swatches */
+  .ks-transparent-swatch {
+    background-color: #ffffff;
+    background-image:
+      linear-gradient(
+        to top right,
+        transparent calc(50% - 1px),
+        #ef4444 calc(50% - 1px),
+        #ef4444 calc(50% + 1px),
+        transparent calc(50% + 1px)
+      ),
+      linear-gradient(45deg, #e2e8f0 25%, transparent 25%),
+      linear-gradient(-45deg, #e2e8f0 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #e2e8f0 75%),
+      linear-gradient(-45deg, transparent 75%, #e2e8f0 75%);
+    background-size: 100% 100%, 8px 8px, 8px 8px, 8px 8px, 8px 8px;
+    background-position: 0 0, 0 0, 0 4px, 4px -4px, -4px 0;
+  }
 }
 
 /* Hide horizontal scrollbar on mobile pill tabs while keeping smooth swipe */

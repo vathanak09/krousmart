@@ -520,12 +520,16 @@ export const PrintChartSvg: React.FC<PrintChartSvgProps> = ({
     const centerTextPrimary =
       isDonut && chart.donutCenterMode === 'pass_rate'
         ? formatNum(dataset?.stats?.passRate ?? slices[0]?.pct ?? 0, '%', chart.khmerDigits)
+        : isDonut && chart.donutCenterMode === 'female_pct'
+        ? formatNum(dataset?.stats?.femalePct ?? 0, '%', chart.khmerDigits)
         : isDonut && chart.donutCenterMode === 'total'
         ? formatNum(total, series.unitSuffix, chart.khmerDigits)
         : '';
     const centerTextSub =
       isDonut && chart.donutCenterMode === 'pass_rate'
         ? 'អត្រាជាប់'
+        : isDonut && chart.donutCenterMode === 'female_pct'
+        ? 'សិស្សស្រី'
         : isDonut && chart.donutCenterMode === 'total'
         ? 'សរុប'
         : '';
@@ -635,9 +639,15 @@ export const PrintChartSvg: React.FC<PrintChartSvgProps> = ({
         backgroundColor: bgCss,
         border:
           chart.borderWidthPx > 0
-            ? `${chart.borderWidthPx}px solid ${strokeColor}`
+            ? `${chart.borderWidthPx}px ${chart.strokeStyle || 'solid'} ${strokeColor}`
             : undefined,
         borderRadius: chart.borderRadiusPx ? `${chart.borderRadiusPx}px` : undefined,
+        boxShadow:
+          chart.shadow === 'strong'
+            ? '0 8px 20px rgba(15,23,42,0.22)'
+            : chart.shadow === 'soft'
+            ? '0 3px 10px rgba(15,23,42,0.12)'
+            : undefined,
         opacity: Math.max(0.1, Math.min(1, chart.opacity ?? 1)),
         boxSizing: 'border-box',
       }}

@@ -601,7 +601,7 @@ export const PrintElementsPanel: React.FC<PrintElementsPanelProps> = ({
             className="w-full pl-7 pr-2 py-1.5 rounded-md border border-slate-200 text-[11px] focus:outline-none focus:border-indigo-500"
           />
         </div>
-        <div className="flex gap-1 overflow-x-auto no-scrollbar pb-0.5">
+        <div className="flex flex-wrap gap-1 pb-0.5">
           {CATEGORIES.map((c) => (
             <button
               key={c.id}

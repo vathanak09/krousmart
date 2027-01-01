@@ -13,20 +13,26 @@ import {
   ChevronRight,
   Cloud,
   CloudOff,
+  Copy,
   Database,
   Download,
   FileDown,
   FileText,
   ImageDown,
+  Keyboard,
+  Layers,
   Loader2,
   Maximize2,
   MoreVertical,
   MousePointerClick,
+  Pencil,
   Plus,
   Printer,
   Redo2,
   RefreshCw,
   RotateCcw,
+  Search,
+  ShieldCheck,
   Sparkles,
   Star,
   Table2,
@@ -41,6 +47,7 @@ import { ensureKhmerFontsLoaded } from '../utils/khmerFonts';
 import {
   estimateKhmerLunarDate,
   formatKhmerSolarDate,
+  toKhmerDigits,
 } from '../utils/khmerDate';
 import {
   areAllVisibleFootersAfterTable,
@@ -72,8 +79,11 @@ import {
   loadPrintPageViewMode,
   loadPrintTemplates,
   loadPrintTemplatesSyncMeta,
+  DEFAULT_PAGE_NUMBER_CONFIG,
   loadSavedPrintConfig,
+  normalizePageNumberConfig,
   normalizePrintChart,
+  normalizePrintElement,
   PAPER_SIZE_DEFS,
   PaperSizeKey,
   PeriodDateKey,
@@ -129,6 +139,13 @@ import { PrintDataPanel } from './PrintDataPanel';
 import { PrintTableToolsPanel } from './PrintTableToolsPanel';
 import { CompactAccordion, CompactSelectMenu } from './PrintCompactUi';
 import type { WordBorderAction } from './PrintBordersPopover';
+import { PrintShapesPanel } from './print/PrintShapesPanel';
+import {
+  HiddenTableItemLabel,
+  PrintLayersPanel,
+} from './print/PrintLayersPanel';
+import { PrintPreflightModal } from './print/PrintPreflightModal';
+import { PrintShortcutsModal } from './print/PrintShortcutsModal';
 import {
   PrintTableContextMenu,
   TableContextMenuState,
@@ -208,7 +225,7 @@ interface GlobalPrintModalProps {
   renderContent: (cfg: GlobalPrintConfig) => React.ReactNode;
 }
 
-type PrintTab = 'data' | 'elements' | 'select' | 'page' | 'font' | 'table' | 'header';
+type PrintTab = 'data' | 'insert' | 'page' | 'table' | 'layers' | 'select';
 
 const TITLE_COLOR_SWATCHES = ['#1d4ed8', '#0f172a', '#b91c1c', '#047857', '#6d28d9'];
 const MAX_HISTORY = 35;
@@ -261,7 +278,18 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
   const [past, setPast] = useState<GlobalPrintConfig[]>([]);
   const [future, setFuture] = useState<GlobalPrintConfig[]>([]);
   const [activeTab, setActiveTab] = useState<PrintTab>('page');
-  const [elementsSubTab, setElementsSubTab] = useState<'r2' | 'charts'>('r2');
+  const [insertSubTab, setInsertSubTab] = useState<'text' | 'shapes' | 'r2' | 'charts'>('r2');
+  const [preflightOpen, setPreflightOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [tplSearch, setTplSearch] = useState('');
+  const [editingTplId, setEditingTplId] = useState<string | null>(null);
+  const [editingTplName, setEditingTplName] = useState('');
+  const deletedTemplateBackupRef = useRef<{
+    tpl: PrintTemplate;
+    wasActive: boolean;
+    defaultDocKeys: string[];
+    wasSynced: boolean;
+  } | null>(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [topMenuOpen, setTopMenuOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
@@ -613,6 +641,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     [cfg.charts]
   );
 
+  const afterTableElements = useMemo(
+    () => (cfg.elements || []).filter((el) => !el.hidden && el.anchor === 'after_table'),
+    [cfg.elements]
+  );
+
   const estimatedAfterTableHeightPx = useMemo(() => {
     let maxH = 0;
     afterTableTextboxes.forEach((tb) => {
@@ -628,8 +661,13 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       const bottom = (ch.offsetYPx ?? 12) + estH + 8;
       if (bottom > maxH) maxH = bottom;
     });
+    afterTableElements.forEach((el) => {
+      const estH = Math.max(24, Math.round((paperHpx * Math.max(2, el.heightPct)) / 100));
+      const bottom = (el.offsetYPx ?? 12) + estH + 8;
+      if (bottom > maxH) maxH = bottom;
+    });
     return maxH;
-  }, [afterTableTextboxes, afterTableCharts, paperMinHeightMm]);
+  }, [afterTableTextboxes, afterTableCharts, afterTableElements, paperMinHeightMm]);
 
   const allFootersCollapsed = useMemo(() => areAllVisibleFootersAfterTable(cfg), [cfg]);
 
@@ -659,6 +697,19 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     );
   }, [pageMetrics.count, cfg.charts]);
 
+  const riskyPageAnchoredElements = useMemo(() => {
+    if (pageMetrics.count <= 1) return [];
+    const page1RatioPct = 100 / Math.max(pageMetrics.count, 1);
+    const threshold = Math.min(page1RatioPct, 70);
+    return (cfg.elements || []).filter(
+      (el) =>
+        !el.hidden &&
+        el.anchor !== 'after_table' &&
+        el.wrapLayer !== 'behind' &&
+        el.yPct >= threshold
+    );
+  }, [pageMetrics.count, cfg.elements]);
+
   const buildDynamicPageCss = useCallback(
     (overlayHeightMm: number) => {
       const manualBreakCss = (cfg.manualPageBreaks || [])
@@ -673,16 +724,22 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           .filter((tb) => !tb.hidden && !tb.autoHideInPrint && tb.anchor !== 'after_table')
           .map((tb) => Math.max(0, tb.yPct) + (typeof tb.heightPct === 'number' ? tb.heightPct : 12)),
         ...(cfg.elements || [])
-          .filter((el) => !el.hidden && !el.autoHideInPrint)
+          .filter((el) => !el.hidden && !el.autoHideInPrint && el.anchor !== 'after_table')
           .map((el) => Math.max(0, el.yPct) + Math.max(0, el.heightPct || 0)),
         ...(cfg.charts || [])
           .filter((ch) => !ch.hidden && !ch.autoHideInPrint && ch.anchor !== 'after_table')
           .map((ch) => Math.max(0, ch.yPct) + Math.max(0, ch.heightPct || 0))
       );
       const clipBottomMm = overlayHeightMm * Math.min(1.6, Math.max(1, maxOverlayYPct / 100));
+      const pn = cfg.pageNumberConfig?.enabled
+        ? normalizePageNumberConfig(cfg.pageNumberConfig)
+        : null;
+      const pageNumPrintCss = pn
+        ? `body.ks-printing-modal .ks-print-page-num-fixed { display: block !important; position: fixed !important; bottom: ${Math.max(2, Math.min(8, cfg.marginBottomMm * 0.35)).toFixed(1)}mm !important; left: ${cfg.marginLeftMm}mm !important; right: ${cfg.marginRightMm}mm !important; text-align: ${pn.align} !important; font-size: ${pn.fontSizePt}pt !important; font-family: "${cfg.bodyFont.replace(/"/g, '')}", "Kantumruy Pro", sans-serif !important; color: #475569 !important; z-index: 40 !important; pointer-events: none !important; line-height: 1.2 !important; } body.ks-printing-modal .ks-print-page-num-fixed::after { content: "${pn.format === 'full' ? 'ទំព័រ ' : ''}" counter(page${pn.khmerDigits ? ', khmer' : ''}) " / " counter(pages${pn.khmerDigits ? ', khmer' : ''}); }`
+        : '';
       // Use @page { margin: 0mm } (no !important so browsers honor descriptor cleanly) + top:0/left:0 overlay
       // so Chrome Print Preview & Save-as-PDF stay 1:1 with the preview box model.
-      return `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: 0mm; } body.ks-printing-modal .ks-a4-paper { width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; padding: 0 !important; margin: 0 !important; } body.ks-printing-modal .ks-a4-content-shell { width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; padding: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm !important; box-sizing: border-box !important; box-decoration-break: clone !important; -webkit-box-decoration-break: clone !important; } body.ks-printing-modal .ks-after-table-anchor { position: relative !important; width: 100% !important; break-inside: avoid !important; page-break-inside: avoid !important; } body.ks-printing-modal .ks-print-overlay-layer { top: 0 !important; left: 0 !important; right: auto !important; bottom: auto !important; width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; height: 0 !important; overflow-x: clip !important; overflow-y: visible !important; clip-path: inset(0 0 -${clipBottomMm.toFixed(2)}mm 0) !important; --ks-overlay-h: ${overlayHeightMm.toFixed(2)}mm !important; }\n${manualBreakCss}\n}`;
+      return `@media print { @page { size: ${paperWidthMm}mm ${paperMinHeightMm}mm; margin: 0mm; } body.ks-printing-modal .ks-a4-paper { width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; padding: 0 !important; margin: 0 !important; } body.ks-printing-modal .ks-a4-content-shell { width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; padding: ${cfg.marginTopMm}mm ${cfg.marginRightMm}mm ${cfg.marginBottomMm}mm ${cfg.marginLeftMm}mm !important; box-sizing: border-box !important; box-decoration-break: clone !important; -webkit-box-decoration-break: clone !important; } body.ks-printing-modal .ks-after-table-anchor { position: relative !important; width: 100% !important; break-inside: avoid !important; page-break-inside: avoid !important; } body.ks-printing-modal .ks-print-overlay-layer { top: 0 !important; left: 0 !important; right: auto !important; bottom: auto !important; width: ${paperWidthMm}mm !important; max-width: ${paperWidthMm}mm !important; height: 0 !important; overflow-x: clip !important; overflow-y: visible !important; clip-path: inset(0 0 -${clipBottomMm.toFixed(2)}mm 0) !important; --ks-overlay-h: ${overlayHeightMm.toFixed(2)}mm !important; }\n${pageNumPrintCss}\n${manualBreakCss}\n}`;
     },
     [
       paperWidthMm,
@@ -695,6 +752,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       cfg.textboxes,
       cfg.elements,
       cfg.charts,
+      cfg.pageNumberConfig,
+      cfg.bodyFont,
     ]
   );
 
@@ -1357,7 +1416,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         (selection && 'tableIdx' in selection ? selection.tableIdx ?? 0 : 0);
       const cIdx =
         ctx?.colIndex ??
-        (selection?.kind === 'col'
+        (selection?.kind === 'col' || selection?.kind === 'cell'
           ? selection.colIndex ?? 0
           : selection?.kind === 'row'
           ? selection.colIndexFallback ?? 0
@@ -1366,7 +1425,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         ctx?.colId ??
         (selection?.kind === 'col'
           ? selection.colId
-          : selection?.kind === 'row'
+          : selection?.kind === 'cell' || selection?.kind === 'row'
           ? selection.colIdFallback || `t${tIdx}_c${cIdx}`
           : `t${tIdx}_c${cIdx}`);
       const mm = measureColumnFitWidthMm(paperRef.current, tIdx, cIdx);
@@ -1536,8 +1595,39 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       }
       if (isEditingText) return;
 
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (topMenuOpen || exportMenuOpen) {
+          e.preventDefault();
+          setTopMenuOpen(false);
+          setExportMenuOpen(false);
+          return;
+        }
+        if (shortcutsOpen) {
+          e.preventDefault();
+          setShortcutsOpen(false);
+          return;
+        }
+        if (preflightOpen) {
+          e.preventDefault();
+          setPreflightOpen(false);
+          return;
+        }
+        if (templatesOpen) {
+          e.preventDefault();
+          setTemplatesOpen(false);
+          return;
+        }
+      }
+
       const isObjMode = selection?.kind === 'textbox';
       const isChartMode = selection?.kind === 'chart';
+      const isElementMode = selection?.kind === 'element';
       const activeIds =
         selectedTextboxIds.length > 0
           ? selectedTextboxIds
@@ -1627,6 +1717,61 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           setSelectedTextboxIds(copies.map((c) => c.id));
           return { ...prev, textboxes: [...prev.textboxes, ...copies] };
         });
+      } else if (isElementMode && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        const elId = selection.id;
+        updateCfg((prev) => {
+          const src = (prev.elements || []).find((el) => el.id === elId);
+          if (!src) return prev;
+          const copy: PrintElementObject = normalizePrintElement({
+            ...src,
+            id: `pel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            xPct: Math.min(90, src.xPct + 3),
+            yPct: src.anchor === 'after_table' ? src.yPct : Math.min(140, src.yPct + 3),
+            ...(src.anchor === 'after_table' ? { offsetYPx: (src.offsetYPx ?? 12) + 14 } : {}),
+            zIndex: (src.zIndex || 25) + 1,
+          });
+          setSelection({ kind: 'element', id: copy.id, label: copy.label });
+          return { ...prev, elements: [...(prev.elements || []), copy] };
+        });
+      } else if (isElementMode && e.key === 'Escape') {
+        e.preventDefault();
+        setSelection(null);
+      } else if (isElementMode && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault();
+        const elId = selection.id;
+        updateCfg((prev) => ({
+          ...prev,
+          elements: (prev.elements || []).filter((el) => el.id !== elId),
+        }));
+        setSelection(null);
+      } else if (
+        isElementMode &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown')
+      ) {
+        e.preventDefault();
+        const elId = selection.id;
+        const step = e.shiftKey ? 1.5 : 0.4;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        updateCfg((prev) => ({
+          ...prev,
+          elements: (prev.elements || []).map((el) => {
+            if (el.id !== elId || el.locked) return el;
+            if (el.anchor === 'after_table') {
+              return {
+                ...el,
+                xPct: Number(Math.max(-20, Math.min(96, el.xPct + dx)).toFixed(2)),
+                offsetYPx: Number(Math.max(0, Math.min(2000, (el.offsetYPx ?? 12) + dy * 4)).toFixed(1)),
+              };
+            }
+            return {
+              ...el,
+              xPct: Number(Math.max(-50, Math.min(120, el.xPct + dx)).toFixed(2)),
+              yPct: Number(Math.max(-50, Math.min(150, el.yPct + dy)).toFixed(2)),
+            };
+          }),
+        }));
       } else if (isObjMode && e.key === 'Enter') {
         e.preventDefault();
         setEnterEditSignal((s) => s + 1);
@@ -1655,21 +1800,27 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
         updateCfg((prev) => ({
           ...prev,
-          textboxes: prev.textboxes.map((t) =>
-            activeIds.includes(t.id) && !t.locked
-              ? {
-                  ...t,
-                  xPct: Number(Math.max(0, Math.min(96, t.xPct + dx)).toFixed(2)),
-                  yPct: Number(Math.max(0, Math.min(96, t.yPct + dy)).toFixed(2)),
-                }
-              : t
-          ),
+          textboxes: prev.textboxes.map((t) => {
+            if (!activeIds.includes(t.id) || t.locked) return t;
+            if (t.anchor === 'after_table') {
+              return {
+                ...t,
+                xPct: Number(Math.max(0, Math.min(96, t.xPct + dx)).toFixed(2)),
+                offsetYPx: Number(Math.max(0, Math.min(2000, (t.offsetYPx ?? 0) + dy * 4)).toFixed(1)),
+              };
+            }
+            return {
+              ...t,
+              xPct: Number(Math.max(0, Math.min(96, t.xPct + dx)).toFixed(2)),
+              yPct: Number(Math.max(0, Math.min(96, t.yPct + dy)).toFixed(2)),
+            };
+          }),
         }));
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, activeEditingTbId, selectedTextboxIds, handleUndo, handleRedo, handleConvertToTable, selection, updateCfg]);
+  }, [open, activeEditingTbId, selectedTextboxIds, handleUndo, handleRedo, handleConvertToTable, selection, updateCfg, copiedStyle, topMenuOpen, shortcutsOpen, preflightOpen, exportMenuOpen, templatesOpen]);
 
   // Update per-cell (single OR full multi-cell cellRange!), per-column, per-row, per-table, or per-region style override
   const handleUpdateElementStyle = useCallback(
@@ -2036,6 +2187,49 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           el.id === id
             ? { ...el, wrapLayer: el.wrapLayer === 'behind' ? 'front' : 'behind' }
             : el
+        ),
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleReorderElement = useCallback(
+    (id: string, dir: 'forward' | 'backward') => {
+      updateCfg((prev) => ({
+        ...prev,
+        elements: (prev.elements || []).map((el) =>
+          el.id === id
+            ? { ...el, zIndex: Math.max(1, Math.min(200, (el.zIndex ?? 25) + (dir === 'forward' ? 2 : -2))) }
+            : el
+        ),
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleAnchorElementsToAfterTable = useCallback(
+    (ids: string[]) => {
+      const idSet = new Set(ids);
+      updateCfg((prev) => ({
+        ...prev,
+        elements: (prev.elements || []).map((el) =>
+          idSet.has(el.id) && el.anchor !== 'after_table'
+            ? { ...el, anchor: 'after_table', offsetYPx: el.offsetYPx ?? 12 }
+            : el
+        ),
+      }));
+    },
+    [updateCfg]
+  );
+
+  const handleReorderChart = useCallback(
+    (id: string, dir: 'forward' | 'backward') => {
+      updateCfg((prev) => ({
+        ...prev,
+        charts: (prev.charts || []).map((ch) =>
+          ch.id === id
+            ? { ...ch, zIndex: Math.max(1, Math.min(200, (ch.zIndex ?? 16) + (dir === 'forward' ? 2 : -2))) }
+            : ch
         ),
       }));
     },
@@ -3129,6 +3323,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           paperSize: cfg.paperSize,
           orientation: cfg.orientation,
           autoFitWidth: cfg.autoFitWidth,
+          fitMode: cfg.fitMode,
+          transparentReportBg: cfg.transparentReportBg,
+          tableSheet: cfg.tableSheet,
           marginTopMm: cfg.marginTopMm,
           marginRightMm: cfg.marginRightMm,
           marginBottomMm: cfg.marginBottomMm,
@@ -3674,8 +3871,103 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     }
   };
 
+  const handleRenameTemplate = (id: string, newName: string) => {
+    const clean = newName.trim().slice(0, 120);
+    if (!clean) {
+      setEditingTplId(null);
+      return;
+    }
+    const now = new Date().toISOString();
+    const next = templates.map((t) =>
+      t.id === id ? { ...t, name: clean, updatedAt: now } : t
+    );
+    setTemplates(next);
+    savePrintTemplates(next);
+    setEditingTplId(null);
+    showNotice(`បានប្ដូរឈ្មោះគំរូទៅ «${clean}»`);
+
+    if (canEdit && cloudSyncState !== 'missing_table' && syncedIdSet.has(id)) {
+      void updateCloudPrintTemplate(id, { name: clean }).then((res) => {
+        if (res.ok && res.template) recordSyncedTemplate(res.template);
+        else if (res.missingTable) setCloudSyncState('missing_table');
+        else if (res.offline) setCloudSyncState('offline');
+      });
+    }
+  };
+
+  const handleDuplicateTemplate = (tpl: PrintTemplate) => {
+    const copyName = `${tpl.name} (ច្បាប់ចម្លង)`.slice(0, 120);
+    const now = new Date().toISOString();
+    const copy: PrintTemplate = {
+      id: `tpl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: copyName,
+      docType: tpl.docType,
+      snapshot: JSON.parse(JSON.stringify(tpl.snapshot)) as Partial<GlobalPrintConfig>,
+      updatedAt: now,
+    };
+    const next = [copy, ...templates];
+    setTemplates(next);
+    savePrintTemplates(next);
+    showNotice(`បានចម្លងគំរូ «${copyName}»`);
+
+    if (canEdit && cloudSyncState !== 'missing_table') {
+      void upsertCloudPrintTemplate({
+        id: copy.id,
+        name: copy.name,
+        docType: copy.docType,
+        snapshot: copy.snapshot,
+        updatedAt: copy.updatedAt,
+      }).then((res) => {
+        if (res.ok && res.template) recordSyncedTemplate(res.template);
+        else if (res.missingTable) setCloudSyncState('missing_table');
+        else if (res.offline) setCloudSyncState('offline');
+      });
+    }
+  };
+
+  const handleUndoDeleteTemplate = useCallback(() => {
+    const bak = deletedTemplateBackupRef.current;
+    if (!bak) return;
+    deletedTemplateBackupRef.current = null;
+    const restored = [bak.tpl, ...loadPrintTemplates().filter((t) => t.id !== bak.tpl.id)];
+    setTemplates(restored);
+    savePrintTemplates(restored);
+    if (bak.wasActive) {
+      setActiveTemplateId(bak.tpl.id);
+      setActiveTemplateIdForScope(activeTplScopeKey, bak.tpl.id);
+    }
+    bak.defaultDocKeys.forEach((k) => setDefaultTemplateForDoc(k, bak.tpl.id));
+    setDefaultTemplateMap(getDefaultTemplateMap());
+    showNotice(`បានស្ដារគំរូ «${bak.tpl.name}» មកវិញ`);
+
+    if (canEdit && bak.wasSynced && cloudSyncState !== 'missing_table') {
+      void upsertCloudPrintTemplate({
+        id: bak.tpl.id,
+        name: bak.tpl.name,
+        docType: bak.tpl.docType,
+        snapshot: bak.tpl.snapshot,
+        updatedAt: new Date().toISOString(),
+      }).then((res) => {
+        if (res.ok && res.template) recordSyncedTemplate(res.template);
+      });
+    }
+  }, [activeTplScopeKey, canEdit, cloudSyncState, recordSyncedTemplate, showNotice]);
+
   const handleDeleteTemplate = (id: string) => {
+    const target = templates.find((t) => t.id === id);
+    if (!target) return;
     const wasSynced = syncedIdSet.has(id);
+    const curMap = getDefaultTemplateMap();
+    const defaultDocKeys = Object.entries(curMap)
+      .filter(([, v]) => v === id)
+      .map(([k]) => k);
+    deletedTemplateBackupRef.current = {
+      tpl: target,
+      wasActive: activeTemplateId === id,
+      defaultDocKeys,
+      wasSynced,
+    };
+
     const next = templates.filter((t) => t.id !== id);
     setTemplates(next);
     savePrintTemplates(next);
@@ -3686,10 +3978,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     if (lastUpdatedTemplateBackupRef.current?.id === id) {
       lastUpdatedTemplateBackupRef.current = null;
     }
-    const curMap = getDefaultTemplateMap();
-    Object.entries(curMap).forEach(([k, v]) => {
-      if (v === id) setDefaultTemplateForDoc(k, null);
-    });
+    defaultDocKeys.forEach((k) => setDefaultTemplateForDoc(k, null));
     setDefaultTemplateMap(getDefaultTemplateMap());
 
     const curMeta = loadPrintTemplatesSyncMeta();
@@ -3699,7 +3988,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
     };
     savePrintTemplatesSyncMeta(nextMeta);
     setTemplateSyncMeta(nextMeta);
-    showNotice('បានលុបគំរូ');
+    showNotice(
+      `បានលុបគំរូ «${target.name}»`,
+      { label: 'Undo', onClick: handleUndoDeleteTemplate },
+      8000
+    );
 
     if (canEdit && wasSynced && cloudSyncState !== 'missing_table') {
       void deleteCloudPrintTemplate(id).then((res) => {
@@ -4368,12 +4661,119 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
   const TABS: Array<{ id: PrintTab; label: string; icon: React.ReactNode }> = [
     { id: 'data', label: 'ទិន្នន័យ', icon: <Database className="h-3.5 w-3.5" /> },
-    { id: 'elements', label: 'ធាតុ', icon: <Sparkles className="h-3.5 w-3.5" /> },
-    { id: 'select', label: 'ជ្រើស', icon: <MousePointerClick className="h-3.5 w-3.5" /> },
+    { id: 'insert', label: 'បញ្ចូល', icon: <Sparkles className="h-3.5 w-3.5" /> },
     { id: 'page', label: 'ទំព័រ', icon: <FileText className="h-3.5 w-3.5" /> },
-    { id: 'font', label: 'អក្សរ', icon: <Type className="h-3.5 w-3.5" /> },
     { id: 'table', label: 'តារាង', icon: <Table2 className="h-3.5 w-3.5" /> },
+    { id: 'layers', label: 'Layers', icon: <Layers className="h-3.5 w-3.5" /> },
+    { id: 'select', label: 'ជ្រើស', icon: <MousePointerClick className="h-3.5 w-3.5" /> },
   ];
+
+  // Build human-readable hidden table row/col labels (NEVER expose raw keys like `t0_c3`!)
+  const hiddenTableItems: HiddenTableItemLabel[] = (() => {
+    const items: HiddenTableItemLabel[] = [];
+    const root = contentRef.current;
+    const getColLabel = (colKey: string) => {
+      const m = /^t(\d+)_c(\d+)$/.exec(colKey);
+      if (m && root) {
+        const tbl = root.querySelectorAll('table')[Number(m[1])];
+        const ths = tbl?.querySelectorAll('thead tr:last-child th, tr:first-child th');
+        const txt = ths?.[Number(m[2])]?.textContent?.replace(/\s+/g, ' ').trim();
+        if (txt) return txt.slice(0, 36);
+      }
+      return m ? `ជួរឈរទី ${Number(m[2]) + 1}` : 'ជួរឈរ';
+    };
+    const getRowLabel = (rowKey: string) => {
+      const m = /^t(\d+)_r(\d+)$/.exec(rowKey);
+      if (m && root) {
+        const tbl = root.querySelectorAll('table')[Number(m[1])];
+        const tr = tbl?.querySelector(`tr[data-ks-auto-row="${m[2]}"]`);
+        const firstCells = tr?.querySelectorAll('td, th');
+        const nameTxt = Array.from(firstCells || [])
+          .slice(0, 3)
+          .map((c) => c.textContent?.replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+          .join(' • ');
+        if (nameTxt) return `ជួរ ${Number(m[2]) + 1} (${nameTxt.slice(0, 28)})`;
+      }
+      return m ? `ជួរដេកទី ${Number(m[2]) + 1}` : 'ជួរដេក';
+    };
+
+    const hiddenCols = new Set<string>();
+    Object.entries(cfg.colStyles || {}).forEach(([k, st]) => {
+      if (st?.hidden) hiddenCols.add(k);
+    });
+    (cfg.tableSheet?.clearedCols || []).forEach((k) => hiddenCols.add(k));
+    hiddenCols.forEach((k) => items.push({ key: k, kind: 'col', label: getColLabel(k) }));
+
+    const hiddenRows = new Set<string>();
+    Object.entries(cfg.rowStyles || {}).forEach(([k, st]) => {
+      if (st?.hidden) hiddenRows.add(k);
+    });
+    (cfg.tableSheet?.clearedRows || []).forEach((k) => hiddenRows.add(k));
+    hiddenRows.forEach((k) => items.push({ key: k, kind: 'row', label: getRowLabel(k) }));
+
+    return items;
+  })();
+
+  const handleRestoreHiddenTableItem = (kind: 'row' | 'col', key: string) => {
+    updateCfg((prev) => {
+      const ts = prev.tableSheet || {};
+      if (kind === 'col') {
+        const nextColStyles = { ...(prev.colStyles || {}) };
+        if (nextColStyles[key]) nextColStyles[key] = { ...nextColStyles[key], hidden: false };
+        return {
+          ...prev,
+          colStyles: nextColStyles,
+          tableSheet: {
+            ...ts,
+            clearedCols: (ts.clearedCols || []).filter((x) => x !== key),
+          },
+        };
+      }
+      const nextRowStyles = { ...(prev.rowStyles || {}) };
+      if (nextRowStyles[key]) nextRowStyles[key] = { ...nextRowStyles[key], hidden: false };
+      return {
+        ...prev,
+        rowStyles: nextRowStyles,
+        tableSheet: {
+          ...ts,
+          clearedRows: (ts.clearedRows || []).filter((x) => x !== key),
+        },
+      };
+    });
+    showNotice(`បានបង្ហាញ${kind === 'col' ? 'ជួរឈរ' : 'ជួរដេក'}ឡើងវិញ`);
+  };
+
+  const handleRestoreAllHiddenTableItems = () => {
+    updateCfg((prev) => {
+      const nextColStyles = { ...(prev.colStyles || {}) };
+      Object.keys(nextColStyles).forEach((k) => {
+        if (nextColStyles[k]?.hidden) nextColStyles[k] = { ...nextColStyles[k], hidden: false };
+      });
+      const nextRowStyles = { ...(prev.rowStyles || {}) };
+      Object.keys(nextRowStyles).forEach((k) => {
+        if (nextRowStyles[k]?.hidden) nextRowStyles[k] = { ...nextRowStyles[k], hidden: false };
+      });
+      return {
+        ...prev,
+        colStyles: nextColStyles,
+        rowStyles: nextRowStyles,
+        tableSheet: {
+          ...(prev.tableSheet || {}),
+          clearedCols: [],
+          clearedRows: [],
+        },
+      };
+    });
+    showNotice('បានបង្ហាញជួរដេក និងជួរឈរទាំងអស់ឡើងវិញ');
+  };
+
+  const formatPageNumPreview = (pageNum: number, total: number): string => {
+    const pn = normalizePageNumberConfig(cfg.pageNumberConfig);
+    const pStr = pn.khmerDigits ? toKhmerDigits(pageNum) : String(pageNum);
+    const tStr = pn.khmerDigits ? toKhmerDigits(total) : String(total);
+    return pn.format === 'full' ? `ទំព័រ ${pStr} / ${tStr}` : `${pStr} / ${tStr}`;
+  };
 
   // Merged Header, Titles, Khmer Dates & Signatures controls (rendered inside Tab `ទិន្នន័យ`)
   const mergedHeaderControls = (
@@ -4605,7 +5005,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         </div>
       )}
 
-      {/* TAB: LIVE DATA INJECTION, LAYERS & DETACH */}
+      {/* TAB 1: LIVE DATA INJECTION, TOKENS & CUSTOM VARS (Headers moved to ទំព័រ, Layers moved to Layers!) */}
       {activeTab === 'data' && (
         <PrintDataPanel
           cfg={cfg}
@@ -4629,39 +5029,86 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onDeleteTextbox={handleDeleteTextbox}
           onReorderTextbox={handleReorderTextbox}
           onChangeCustomVars={handleChangeCustomVars}
-          headerControls={mergedHeaderControls}
+          hideLayersSection
         />
       )}
 
-      {/* TAB: R2 ELEMENTS LIBRARY & INLINE SVG CHARTS */}
-      {activeTab === 'elements' && (
+      {/* TAB 2: INSERT (4 clean pills: អក្សរ | រាង/ត្រា | R2 | ក្រាប) */}
+      {activeTab === 'insert' && (
         <div className="space-y-2.5">
-          <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
-            <button
-              type="button"
-              onClick={() => setElementsSubTab('r2')}
-              className={`rounded-lg py-1.5 text-[11px] font-extrabold transition ${
-                elementsSubTab === 'r2'
-                  ? 'bg-white text-indigo-800 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              R2 Elements
-            </button>
-            <button
-              type="button"
-              onClick={() => setElementsSubTab('charts')}
-              className={`rounded-lg py-1.5 text-[11px] font-extrabold transition ${
-                elementsSubTab === 'charts'
-                  ? 'bg-white text-emerald-800 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              ក្រាប SVG{(cfg.charts || []).length > 0 ? ` (${(cfg.charts || []).length})` : ''}
-            </button>
+          <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1">
+            {(
+              [
+                { id: 'text', label: 'អក្សរ' },
+                { id: 'shapes', label: 'រាង/ត្រា' },
+                { id: 'r2', label: 'R2' },
+                { id: 'charts', label: `ក្រាប${(cfg.charts || []).length > 0 ? `(${(cfg.charts || []).length})` : ''}` },
+              ] as const
+            ).map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setInsertSubTab(sub.id)}
+                className={`rounded-lg py-1.5 text-[10px] font-extrabold transition truncate px-0.5 ${
+                  insertSubTab === sub.id
+                    ? 'bg-white text-indigo-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {sub.label}
+              </button>
+            ))}
           </div>
 
-          {elementsSubTab === 'r2' ? (
+          {insertSubTab === 'text' && (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={handleAddTextbox}
+                className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-extrabold text-white shadow-xs hover:bg-indigo-700"
+              >
+                <Plus className="h-4 w-4" />
+                បន្ថែមប្រអប់អក្សរ (TextBox)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleInjectSummaryPreset(false)}
+                className="w-full flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-left hover:bg-emerald-50"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] font-extrabold text-emerald-950 truncate">បញ្ចូលសង្ខេប A–F រស់</p>
+                  <p className="text-[9.5px] text-emerald-800 truncate">ភ្ជាប់ក្រោមតារាងស្វ័យប្រវត្តិ</p>
+                </div>
+                <Plus className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('data')}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+              >
+                បើក Live Tokens {'{{}}'} →
+              </button>
+            </div>
+          )}
+
+          {insertSubTab === 'shapes' && (
+            <PrintShapesPanel
+              existingCount={(cfg.textboxes || []).length}
+              maxZIndex={(cfg.textboxes || []).reduce((m, t) => Math.max(m, t.zIndex || 10), 10)}
+              onInsertTextbox={(box) => {
+                updateCfg((prev) => ({
+                  ...prev,
+                  textboxes: [...(prev.textboxes || []), box],
+                }));
+                setSelection({ kind: 'textbox', id: box.id });
+                setSelectedTextboxIds([box.id]);
+                setActiveTab('select');
+                showNotice(`បានបញ្ចូល «${box.label || 'រាង/ត្រា'}»`);
+              }}
+            />
+          )}
+
+          {insertSubTab === 'r2' && (
             <PrintElementsPanel
               elements={cfg.elements || []}
               selectedElementId={selection?.kind === 'element' ? selection.id : null}
@@ -4679,7 +5126,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               onDuplicateElement={handleDuplicateElement}
               onDeleteElement={handleDeleteElement}
             />
-          ) : (
+          )}
+
+          {insertSubTab === 'charts' && (
             <PrintChartsPanel
               charts={cfg.charts || []}
               selectedChartId={selection?.kind === 'chart' ? selection.id : null}
@@ -4701,7 +5150,51 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         </div>
       )}
 
-      {/* TAB 0: SELECTION / TEXTBOX INSPECTOR */}
+      {/* TAB 5: UNIFIED LAYERS PANEL */}
+      {activeTab === 'layers' && (
+        <PrintLayersPanel
+          cfg={cfg}
+          selection={selection}
+          hiddenTableItems={hiddenTableItems}
+          onSelectTextbox={(id) => {
+            setSelection({ kind: 'textbox', id });
+            setSelectedTextboxIds([id]);
+            setActiveTab('select');
+          }}
+          onToggleHideTextbox={handleToggleHideTextbox}
+          onToggleLockTextbox={handleToggleLockTextbox}
+          onReorderTextbox={(id, dir) => handleReorderTextbox(id, dir)}
+          onDuplicateTextbox={handleDuplicateTextbox}
+          onDeleteTextbox={handleDeleteTextbox}
+          onSelectElement={(id) => {
+            const found = (cfg.elements || []).find((x) => x.id === id);
+            setSelection({ kind: 'element', id, label: found?.label });
+            setSelectedTextboxIds([]);
+            setActiveTab('select');
+          }}
+          onToggleHideElement={handleToggleHideElement}
+          onToggleLockElement={handleToggleLockElement}
+          onReorderElement={handleReorderElement}
+          onDuplicateElement={handleDuplicateElement}
+          onDeleteElement={handleDeleteElement}
+          onSelectChart={(id) => {
+            const found = (cfg.charts || []).find((x) => x.id === id);
+            setSelection({ kind: 'chart', id, label: found?.title });
+            setSelectedTextboxIds([]);
+            setActiveTab('select');
+          }}
+          onToggleHideChart={handleToggleHideChart}
+          onToggleLockChart={handleToggleLockChart}
+          onReorderChart={handleReorderChart}
+          onDuplicateChart={handleDuplicateChart}
+          onDeleteChart={handleDeleteChart}
+          onRestoreRegion={handleRestoreRegion}
+          onRestoreHiddenTableItem={handleRestoreHiddenTableItem}
+          onRestoreAllHiddenTableItems={handleRestoreAllHiddenTableItems}
+        />
+      )}
+
+      {/* TAB 6: SELECTION / TEXTBOX INSPECTOR */}
       {activeTab === 'select' && (
         <SelectionInspectorPanel
           cfg={cfg}
@@ -4711,6 +5204,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onPatchCfg={patchCfg}
           onUpdateElementStyle={handleUpdateElementStyle}
           onEditCellText={handleTableCellEdit}
+          onFitColumnToData={() => handleFitColumnToData()}
           onAddTextbox={handleAddTextbox}
           onUpdateTextbox={handleUpdateTextbox}
           onDuplicateTextbox={handleDuplicateTextbox}
@@ -4736,8 +5230,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onToggleHideElement={handleToggleHideElement}
           onToggleLayerElement={handleToggleLayerElement}
           onOpenElementsTab={() => {
-            setElementsSubTab('r2');
-            setActiveTab('elements');
+            setInsertSubTab('r2');
+            setActiveTab('insert');
           }}
           onUpdateChart={handleUpdateChart}
           onDuplicateChart={handleDuplicateChart}
@@ -4748,8 +5242,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onToggleAnchorChart={handleToggleChartAnchor}
           onResetChart={handleResetChart}
           onOpenChartsTab={() => {
-            setElementsSubTab('charts');
-            setActiveTab('elements');
+            setInsertSubTab('charts');
+            setActiveTab('insert');
           }}
         />
       )}
@@ -4820,6 +5314,39 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 រក្សា
               </button>
             </form>
+          )}
+          {customPresets.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {customPresets.map((pst) => (
+                <span
+                  key={pst.id}
+                  className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50/70 pl-2 pr-1 py-0.5 text-[9.5px] font-bold text-indigo-900 max-w-full"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      patchCfg(pst.patch);
+                      showNotice(`បានអនុវត្ត «${pst.name}»`);
+                    }}
+                    className="truncate max-w-[140px]"
+                  >
+                    {pst.name}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleDeletePreset(pst.id);
+                      showNotice(`បានលុប Preset «${pst.name}»`);
+                    }}
+                    title="លុប Preset"
+                    aria-label={`លុប ${pst.name}`}
+                    className="rounded-full p-0.5 text-slate-400 hover:bg-rose-100 hover:text-rose-600"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
           )}
 
           <CompactAccordion
@@ -5001,189 +5528,275 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               )}
             </CompactAccordion>
           )}
-        </div>
-      )}
 
-      {/* TAB 2: FONT & SPACING (Compact Accordions) */}
-      {activeTab === 'font' && (
-        <div className="space-y-2">
-          <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5">
-            <button
-              type="button"
-              onClick={() => patchCfg({ colorMode: 'color' })}
-              className={`rounded-md py-1 text-[10.5px] font-extrabold ${
-                cfg.colorMode === 'color' ? 'bg-white text-indigo-800 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              🎨 ពណ៌ផ្លូវការ
-            </button>
-            <button
-              type="button"
-              onClick={() => patchCfg({ colorMode: 'bw' })}
-              className={`rounded-md py-1 text-[10.5px] font-extrabold ${
-                cfg.colorMode === 'bw' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              ⬛ ខ្មៅ-ស
-            </button>
-          </div>
-
+          {/* Merged Fonts & Color/B&W inside ទំព័រ */}
           <CompactAccordion
-            title="តួតារាង (ឈ្មោះ & ពិន្ទុ)"
-            summary={`${cfg.bodyFont} • ${cfg.bodySizePt}pt`}
-            defaultOpen
+            title="ពុម្ពអក្សរ & ពណ៌/B&W"
+            summary={`${cfg.bodyFont} • ${cfg.colorMode === 'bw' ? 'B&W' : 'ពណ៌'}`}
           >
-            <KhmerFontPicker
-              value={cfg.bodyFont}
-              onChange={(v) => patchCfg({ bodyFont: v })}
-              title="ជ្រើស Font តួតារាង"
-            />
-            <div className="flex items-center gap-2">
-              <span className="text-[10.5px] font-bold text-slate-600 shrink-0 tabular-nums w-9">
-                {cfg.bodySizePt}pt
-              </span>
-              <input
-                type="range"
-                min={6}
-                max={13}
-                step={0.5}
-                value={cfg.bodySizePt}
-                onChange={(e) => patchCfg({ bodySizePt: Number(e.target.value) })}
-                className="flex-1 min-w-0 accent-indigo-600"
-              />
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => patchCfg({ bodyBold: !cfg.bodyBold })}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 h-7 text-[10.5px] font-extrabold ${
-                  cfg.bodyBold
-                    ? 'border-indigo-500 bg-indigo-600 text-white'
-                    : 'border-slate-200 bg-white text-slate-700'
-                }`}
-              >
-                <Bold className="h-3 w-3" /> B
-              </button>
-              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 ml-auto">
-                {(
-                  [
-                    { id: 'left', icon: <AlignLeft className="h-3 w-3" /> },
-                    { id: 'center', icon: <AlignCenter className="h-3 w-3" /> },
-                    { id: 'right', icon: <AlignRight className="h-3 w-3" /> },
-                  ] as const
-                ).map((al) => (
-                  <button
-                    key={al.id}
-                    type="button"
-                    onClick={() => patchCfg({ textAlign: al.id })}
-                    className={`rounded-md p-1 ${
-                      cfg.textAlign === al.id ? 'bg-white text-indigo-800 shadow-xs' : 'text-slate-500'
-                    }`}
-                    aria-label={al.id}
-                  >
-                    {al.icon}
-                  </button>
-                ))}
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => patchCfg({ colorMode: 'color' })}
+                  className={`rounded-md py-1 text-[10.5px] font-extrabold ${
+                    cfg.colorMode === 'color' ? 'bg-white text-indigo-800 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  🎨 ពណ៌ផ្លូវការ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => patchCfg({ colorMode: 'bw' })}
+                  className={`rounded-md py-1 text-[10.5px] font-extrabold ${
+                    cfg.colorMode === 'bw' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  ⬛ ខ្មៅ-ស (B&W)
+                </button>
               </div>
-            </div>
-          </CompactAccordion>
 
-          <CompactAccordion
-            title="ចំណងជើង"
-            summary={`${cfg.titleFont} • ${cfg.titleSizePt}pt`}
-          >
-            <KhmerFontPicker
-              value={cfg.titleFont}
-              onChange={(v) => patchCfg({ titleFont: v })}
-              title="ជ្រើស Font ចំណងជើង"
-            />
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="text-[10.5px] font-bold text-slate-500 tabular-nums">{cfg.titleSizePt}pt</span>
-              <div className="flex items-center gap-1">
-                {TITLE_COLOR_SWATCHES.map((col) => (
-                  <button
-                    key={col}
-                    type="button"
-                    onClick={() => patchCfg({ titleColor: col, colorMode: 'color' })}
-                    className={`h-4.5 w-4.5 rounded-full border-2 ${
-                      cfg.titleColor === col ? 'border-slate-900 scale-110' : 'border-white shadow-xs'
-                    }`}
-                    style={{ backgroundColor: col }}
-                    aria-label={col}
+              <div className="space-y-1">
+                <span className="text-[10px] font-bold text-slate-600 block">តួតារាង ({cfg.bodySizePt}pt)</span>
+                <KhmerFontPicker
+                  value={cfg.bodyFont}
+                  onChange={(v) => patchCfg({ bodyFont: v })}
+                  title="ជ្រើស Font តួតារាង"
+                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="range"
+                    min={6}
+                    max={13}
+                    step={0.5}
+                    value={cfg.bodySizePt}
+                    onChange={(e) => patchCfg({ bodySizePt: Number(e.target.value) })}
+                    className="flex-1 min-w-0 accent-indigo-600"
                   />
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => patchCfg({ bodyBold: !cfg.bodyBold })}
+                    className={`inline-flex items-center gap-0.5 rounded-lg border px-2 h-6 text-[10px] font-extrabold ${
+                      cfg.bodyBold
+                        ? 'border-indigo-500 bg-indigo-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    <Bold className="h-3 w-3" /> B
+                  </button>
+                </div>
+                <div className="flex items-center gap-1 justify-end">
+                  {(
+                    [
+                      { id: 'left', icon: <AlignLeft className="h-3 w-3" /> },
+                      { id: 'center', icon: <AlignCenter className="h-3 w-3" /> },
+                      { id: 'right', icon: <AlignRight className="h-3 w-3" /> },
+                    ] as const
+                  ).map((al) => (
+                    <button
+                      key={al.id}
+                      type="button"
+                      onClick={() => patchCfg({ textAlign: al.id })}
+                      className={`rounded-md border p-1 ${
+                        cfg.textAlign === al.id
+                          ? 'border-indigo-400 bg-indigo-50 text-indigo-800'
+                          : 'border-slate-200 bg-white text-slate-500'
+                      }`}
+                      aria-label={al.id}
+                    >
+                      {al.icon}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1 pt-1.5 border-t border-slate-100">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10px] font-bold text-slate-600">ចំណងជើង ({cfg.titleSizePt}pt)</span>
+                  <div className="flex items-center gap-1">
+                    {TITLE_COLOR_SWATCHES.map((col) => (
+                      <button
+                        key={col}
+                        type="button"
+                        onClick={() => patchCfg({ titleColor: col, colorMode: 'color' })}
+                        className={`h-4 w-4 rounded-full border-2 ${
+                          cfg.titleColor === col ? 'border-slate-900 scale-110' : 'border-white shadow-xs'
+                        }`}
+                        style={{ backgroundColor: col }}
+                        aria-label={col}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <KhmerFontPicker
+                  value={cfg.titleFont}
+                  onChange={(v) => patchCfg({ titleFont: v })}
+                  title="ជ្រើស Font ចំណងជើង"
+                />
+                <input
+                  type="range"
+                  min={11}
+                  max={24}
+                  step={0.5}
+                  value={cfg.titleSizePt}
+                  onChange={(e) => patchCfg({ titleSizePt: Number(e.target.value) })}
+                  className="w-full accent-indigo-600"
+                />
+              </div>
+
+              <div className="space-y-1 pt-1.5 border-t border-slate-100">
+                <span className="text-[10px] font-bold text-slate-600 block">ក្បាលតារាង ({cfg.headerSizePt}pt)</span>
+                <KhmerFontPicker
+                  value={cfg.headerFont}
+                  onChange={(v) => patchCfg({ headerFont: v })}
+                  title="ជ្រើស Font ក្បាលតារាង"
+                />
+                <input
+                  type="range"
+                  min={6}
+                  max={13}
+                  step={0.5}
+                  value={cfg.headerSizePt}
+                  onChange={(e) => patchCfg({ headerSizePt: Number(e.target.value) })}
+                  className="w-full accent-indigo-600"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-slate-100">
+                <div>
+                  <div className="flex justify-between text-[9.5px] mb-0.5">
+                    <span className="font-bold text-slate-600">កម្ពស់ជួរ</span>
+                    <span className="font-extrabold text-indigo-700">{cfg.lineHeight.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1.05}
+                    max={2.0}
+                    step={0.05}
+                    value={cfg.lineHeight}
+                    onChange={(e) => patchCfg({ lineHeight: Number(e.target.value) })}
+                    className="w-full accent-indigo-600"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between text-[9.5px] mb-0.5">
+                    <span className="font-bold text-slate-600">គម្លាតអក្សរ</span>
+                    <span className="font-extrabold text-indigo-700">{cfg.letterSpacingPx}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-0.5}
+                    max={2}
+                    step={0.1}
+                    value={cfg.letterSpacingPx}
+                    onChange={(e) => patchCfg({ letterSpacingPx: Number(e.target.value) })}
+                    className="w-full accent-indigo-600"
+                  />
+                </div>
               </div>
             </div>
-            <input
-              type="range"
-              min={11}
-              max={24}
-              step={0.5}
-              value={cfg.titleSizePt}
-              onChange={(e) => patchCfg({ titleSizePt: Number(e.target.value) })}
-              className="w-full accent-indigo-600"
-            />
           </CompactAccordion>
 
-          <CompactAccordion
-            title="ក្បាលតារាង"
-            summary={`${cfg.headerFont} • ${cfg.headerSizePt}pt`}
-          >
-            <KhmerFontPicker
-              value={cfg.headerFont}
-              onChange={(v) => patchCfg({ headerFont: v })}
-              title="ជ្រើស Font ក្បាលតារាង"
-            />
-            <div className="flex items-center gap-2">
-              <span className="text-[10.5px] font-bold text-slate-500 tabular-nums w-9">
-                {cfg.headerSizePt}pt
-              </span>
-              <input
-                type="range"
-                min={6}
-                max={13}
-                step={0.5}
-                value={cfg.headerSizePt}
-                onChange={(e) => patchCfg({ headerSizePt: Number(e.target.value) })}
-                className="flex-1 min-w-0 accent-indigo-600"
-              />
-            </div>
+          {/* Moved Khmer Official Header, Dates & Signatures */}
+          <CompactAccordion title="ក្បាល & ហត្ថលេខាខ្មែរ">
+            {mergedHeaderControls}
           </CompactAccordion>
 
+          {/* Running Page Numbers Footer */}
           <CompactAccordion
-            title="គម្លាត (Spacing)"
-            summary={`${cfg.lineHeight.toFixed(2)} • ${cfg.letterSpacingPx}px`}
+            title="លេខទំព័រ (Page Numbers)"
+            summary={cfg.pageNumberConfig?.enabled ? 'បើក' : 'បិទ'}
+            rightSlot={
+              <input
+                type="checkbox"
+                checked={Boolean(cfg.pageNumberConfig?.enabled)}
+                onChange={(e) => {
+                  const cur = normalizePageNumberConfig(cfg.pageNumberConfig);
+                  patchCfg({ pageNumberConfig: { ...cur, enabled: e.target.checked } });
+                }}
+                className="h-3.5 w-3.5 accent-indigo-600 rounded"
+              />
+            }
           >
-            <div>
-              <div className="flex justify-between text-[10.5px] mb-0.5">
-                <span className="font-bold text-slate-600">Line Height</span>
-                <span className="font-extrabold text-indigo-700">{cfg.lineHeight.toFixed(2)}</span>
-              </div>
-              <input
-                type="range"
-                min={1.05}
-                max={2.0}
-                step={0.05}
-                value={cfg.lineHeight}
-                onChange={(e) => patchCfg({ lineHeight: Number(e.target.value) })}
-                className="w-full accent-indigo-600"
-              />
-            </div>
-            <div>
-              <div className="flex justify-between text-[10.5px] mb-0.5">
-                <span className="font-bold text-slate-600">Letter Spacing</span>
-                <span className="font-extrabold text-indigo-700">{cfg.letterSpacingPx}px</span>
-              </div>
-              <input
-                type="range"
-                min={-0.5}
-                max={2}
-                step={0.1}
-                value={cfg.letterSpacingPx}
-                onChange={(e) => patchCfg({ letterSpacingPx: Number(e.target.value) })}
-                className="w-full accent-indigo-600"
-              />
-            </div>
+            {(() => {
+              const pn = normalizePageNumberConfig(cfg.pageNumberConfig || DEFAULT_PAGE_NUMBER_CONFIG);
+              const setPn = (p: Partial<typeof pn>) =>
+                patchCfg({ pageNumberConfig: normalizePageNumberConfig({ ...pn, ...p }) });
+              return (
+                <div className="space-y-2 text-[10.5px]">
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setPn({ format: 'full' })}
+                      className={`rounded-lg border py-1 font-extrabold ${
+                        pn.format === 'full'
+                          ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      ទំព័រ 1 / 2
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPn({ format: 'short' })}
+                      className={`rounded-lg border py-1 font-extrabold ${
+                        pn.format === 'short'
+                          ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      1 / 2
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'left', label: 'ឆ្វេង' },
+                        { id: 'center', label: 'កណ្ដាល' },
+                        { id: 'right', label: 'ស្ដាំ' },
+                      ] as const
+                    ).map((al) => (
+                      <button
+                        key={al.id}
+                        type="button"
+                        onClick={() => setPn({ align: al.id })}
+                        className={`rounded-lg border py-1 font-extrabold ${
+                          pn.align === al.id
+                            ? 'border-indigo-500 bg-indigo-600 text-white'
+                            : 'border-slate-200 bg-white text-slate-600'
+                        }`}
+                      >
+                        {al.label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="font-bold text-slate-700">លេខខ្មែរ (១ / ២)</span>
+                    <input
+                      type="checkbox"
+                      checked={pn.khmerDigits}
+                      onChange={(e) => setPn({ khmerDigits: e.target.checked })}
+                      className="h-3.5 w-3.5 accent-indigo-600 rounded"
+                    />
+                  </label>
+                  <label className="block space-y-0.5">
+                    <div className="flex justify-between text-[10px] font-bold text-slate-600">
+                      <span>ទំហំអក្សរលេខទំព័រ</span>
+                      <span>{pn.fontSizePt}pt</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={6}
+                      max={14}
+                      step={0.5}
+                      value={pn.fontSizePt}
+                      onChange={(e) => setPn({ fontSizePt: Number(e.target.value) })}
+                      className="w-full accent-indigo-600"
+                    />
+                  </label>
+                </div>
+              );
+            })()}
           </CompactAccordion>
         </div>
       )}
@@ -5214,6 +5827,9 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
           onApplyBorderAction={handleApplyBorderAction}
           onApplyBorderRulesCombo={handleApplyBorderRulesCombo}
           onToggleGridlines={handleToggleGridlines}
+          hiddenTableItems={hiddenTableItems}
+          onRestoreHiddenTableItem={handleRestoreHiddenTableItem}
+          onRestoreAllHiddenTableItems={handleRestoreAllHiddenTableItems}
         />
       )}
     </div>
@@ -5229,54 +5845,54 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
       <div className="ks-modal-card ks-print-modal-card !w-screen !max-w-none !h-[100dvh] !max-h-[100dvh] !rounded-none bg-white shadow-none">
         {/* Compact Fullscreen Studio Top Bar (~44px single row) */}
         <div className="shrink-0 flex items-center justify-between gap-1.5 border-b border-slate-200 bg-white px-2 py-1.5 sm:px-3 no-print">
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1 min-w-0 flex-1">
             {backLabel && (
               <button
                 type="button"
                 onClick={onClose}
                 className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 h-7 text-[10.5px] font-extrabold text-slate-700 hover:bg-slate-100"
+                aria-label="ត្រឡប់ក្រោយ"
               >
                 <span>←</span>
-                <span className="hidden sm:inline">{backLabel}</span>
+                <span className="hidden lg:inline">{backLabel}</span>
               </button>
             )}
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 shrink-0">
+            <div className="hidden sm:flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 shrink-0">
               <Printer className="h-3.5 w-3.5" />
             </div>
-            <div className="flex items-center gap-1.5 min-w-0">
-              <h3
-                title={`${cfg.paperSize} (${paperWidthMm}×${paperMinHeightMm}mm) ${cfg.orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'}`}
-                className="text-xs font-extrabold text-slate-900 truncate"
-              >
-                {cfg.paperSize} <span className="hidden sm:inline">Studio</span>
-              </h3>
+            <div className="flex items-center gap-1 min-w-0">
               <span
-                className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-extrabold border tabular-nums ${
-                  pageMetrics.count > 1
-                    ? 'bg-amber-50 text-amber-900 border-amber-300'
-                    : 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                }`}
+                title={`${cfg.paperSize} (${paperWidthMm}×${paperMinHeightMm}mm) ${cfg.orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'}`}
+                className="shrink-0 inline-flex items-center gap-1 rounded-full bg-slate-100 border border-slate-200 px-2 h-6 text-[10px] font-extrabold text-slate-800 tabular-nums whitespace-nowrap"
               >
-                {pageMetrics.count} ទំព័រ
+                <span>{cfg.paperSize}</span>
+                <span className="hidden min-[400px]:inline text-slate-400">·</span>
+                <span
+                  className={`hidden min-[400px]:inline ${
+                    pageMetrics.count > 1 ? 'text-amber-800' : 'text-emerald-700'
+                  }`}
+                >
+                  {pageMetrics.count}ទ
+                </span>
               </span>
               {!canEdit && (
-                <span className="shrink-0 rounded-full bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[9.5px] font-bold text-slate-600">
+                <span className="hidden sm:inline shrink-0 rounded-full bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[9.5px] font-bold text-slate-600">
                   មើលប៉ុណ្ណោះ
                 </span>
               )}
-              {headerExtra && <div className="hidden md:flex items-center gap-1 min-w-0">{headerExtra}</div>}
+              {headerExtra && <div className="hidden lg:flex items-center gap-1 min-w-0">{headerExtra}</div>}
             </div>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {/* Compact Zoom Dropdown */}
+            {/* Compact Zoom Dropdown (desktop/tablet — never truncates Auto!) */}
             <CompactSelectMenu
               title="Zoom Preview"
               value={String(viewZoom)}
-              className="w-[70px] sm:w-[80px]"
-              buttonClassName="h-7 px-1.5 text-[10.5px] bg-slate-50"
+              className="hidden sm:block w-auto min-w-[78px]"
+              buttonClassName="h-7 px-2 text-[10.5px] bg-slate-50 w-auto whitespace-nowrap"
               options={[
-                { value: 'fit', label: `Auto (${Math.round(effectivePreviewScale * 100)}%)` },
+                { value: 'fit', label: `Auto ${Math.round(effectivePreviewScale * 100)}%` },
                 { value: '60', label: '60%' },
                 { value: '80', label: '80%' },
                 { value: '100', label: '100%' },
@@ -5287,7 +5903,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
             {canEdit && (
               <>
-                {/* Templates Save & Default Button (dirty dot indicates unsaved changes vs active template) */}
+                {/* Templates Save & Default Button (desktop/tablet; mobile accesses in ⋮) */}
                 <button
                   type="button"
                   onClick={() => {
@@ -5301,14 +5917,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       ? `គំរូ «${activeTemplate.name}» មានការកែមិនទាន់ Update`
                       : 'គំរូ (Save & Set Default Template)'
                   }
-                  className={`relative inline-flex items-center gap-1 rounded-lg border px-2 h-7 text-[10.5px] font-extrabold transition ${
+                  className={`relative hidden sm:inline-flex items-center gap-1 rounded-lg border px-2 h-7 text-[10.5px] font-extrabold transition ${
                     activeDefaultTplId
                       ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
                       : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                   }`}
                 >
                   <Star className={`h-3 w-3 ${activeDefaultTplId ? 'fill-amber-400 text-amber-600' : ''}`} />
-                  <span className="hidden sm:inline">គំរូ</span>
+                  <span className="hidden md:inline">គំរូ</span>
                   {activeTemplate && isTemplateDirty && (
                     <span
                       aria-label="មានការកែមិនទាន់ Update"
@@ -5345,19 +5961,20 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                   disabled={future.length === 0}
                   onClick={handleRedo}
                   title="Redo (Ctrl+Y)"
-                  className="rounded-lg border border-slate-200 bg-slate-50 h-7 w-7 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                  className="hidden sm:flex rounded-lg border border-slate-200 bg-slate-50 h-7 w-7 items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-35"
                 >
                   <Redo2 className="h-3.5 w-3.5" />
                 </button>
 
+                {/* Show + Text in top bar ONLY on desktop (lg+) so mobile never duplicates bottom dock! */}
                 <button
                   type="button"
                   onClick={handleAddTextbox}
                   title="បន្ថែម TextBox"
-                  className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 h-7 text-[11px] font-extrabold text-indigo-800 hover:bg-indigo-100"
+                  className="hidden lg:inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 h-7 text-[11px] font-extrabold text-indigo-800 hover:bg-indigo-100"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  <span>Text</span>
+                  <span>អក្សរ</span>
                 </button>
               </>
             )}
@@ -5422,13 +6039,26 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
               <span>PDF</span>
             </button>
 
+            {/* Preflight Check Button (Desktop) */}
+            <button
+              type="button"
+              onClick={() => setPreflightOpen(true)}
+              title="ត្រួតពិនិត្យមុន Print (Preflight)"
+              aria-label="ត្រួតពិនិត្យមុន Print"
+              className="hidden lg:inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 h-7 text-[10.5px] font-extrabold text-slate-700 hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-700"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>ពិនិត្យ</span>
+            </button>
+
             <button
               type="button"
               onClick={() => handlePrint(false)}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 h-7 text-[11px] font-extrabold text-white shadow-xs hover:bg-indigo-700"
+              title="បោះពុម្ព (Print)"
+              className="hidden sm:inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 h-7 text-[11px] font-extrabold text-white shadow-xs hover:bg-indigo-700"
             >
               <Printer className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Print</span>
+              <span>បោះពុម្ព</span>
             </button>
             <button
               type="button"
@@ -5543,10 +6173,50 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 if (e.target === e.currentTarget) setTopMenuOpen(false);
               }}
             >
-              <div className="ks-modal-sheet max-w-xs w-full sm:w-56 rounded-t-3xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200 p-2 space-y-1">
-                <p className="px-2 py-1 text-[10.5px] font-extrabold text-slate-500 uppercase">
-                  សកម្មភាពបន្ថែម
+              <div className="ks-modal-sheet max-w-xs w-full sm:w-60 rounded-t-3xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200 p-2 space-y-1">
+                <p className="px-2 py-1 text-[10.5px] font-extrabold text-slate-500">
+                  {cfg.paperSize} • {pageMetrics.count} ទំព័រ • សកម្មភាពបន្ថែម
                 </p>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTopMenuOpen(false);
+                      setTemplates(loadPrintTemplates());
+                      setDefaultTemplateMap(getDefaultTemplateMap());
+                      setTemplateSyncMeta(loadPrintTemplatesSyncMeta());
+                      setTemplatesOpen(true);
+                    }}
+                    className="sm:hidden w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-50"
+                  >
+                    <Star className="h-3.5 w-3.5 text-amber-500" />
+                    គំរូ (Templates)
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setTopMenuOpen(false);
+                    setPreflightOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-50"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  ត្រួតពិនិត្យមុន Print
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTopMenuOpen(false);
+                    handlePrint(false);
+                  }}
+                  className="sm:hidden w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-50"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  បោះពុម្ព (Print)
+                </button>
+                <div className="border-t border-slate-100 my-1" />
                 <button
                   type="button"
                   onClick={() => {
@@ -5555,10 +6225,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     );
                     setTopMenuOpen(false);
                   }}
-                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-50"
+                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
                 >
                   <FileText className="h-3.5 w-3.5" />
-                  {pageViewMode === 'lines' ? 'ប្ដូរទៅ Full Page View' : 'ប្ដូរទៅ ខ្សែផ្តាច់ទំព័រ'}
+                  {pageViewMode === 'lines' ? 'ប្ដូរទៅ មើលពេញទំព័រ' : 'ប្ដូរទៅ ខ្សែផ្តាច់ទំព័រ'}
                 </button>
                 <button
                   type="button"
@@ -5590,15 +6260,20 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={exportingPdf || exportingPng}
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
                     setTopMenuOpen(false);
-                    void handleDownloadPdf();
+                    setShortcutsOpen(true);
                   }}
-                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                  className="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
                 >
-                  <FileDown className="h-3.5 w-3.5" />
-                  PDF អក្សរពិត (Vector)
+                  <span className="inline-flex items-center gap-2">
+                    <Keyboard className="h-3.5 w-3.5" />
+                    ផ្លូវកាត់ក្ដារចុច
+                  </span>
+                  <kbd className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[9.5px] font-mono">
+                    ?
+                  </kbd>
                 </button>
                 {(cfg.manualPageBreaks?.length || 0) > 0 && (
                   <button
@@ -5619,7 +6294,7 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     handleResetDefault();
                     setTopMenuOpen(false);
                   }}
-                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 border-t border-slate-100"
+                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50 border-t border-slate-100"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   កំណត់ឡើងវិញ (Reset)
@@ -5814,20 +6489,47 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
 
                 {/* Saved Templates List (ONLY templates for this exact report!) */}
                 <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+                  {docTemplates.length > 0 && (
+                    <div className="relative">
+                      <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={tplSearch}
+                        onChange={(e) => setTplSearch(e.target.value)}
+                        placeholder="ស្វែងរកគំរូ..."
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 focus:bg-white pl-8 pr-2.5 py-1.5 text-[11px] font-bold focus:outline-none focus:border-indigo-400"
+                      />
+                    </div>
+                  )}
                   {docTemplates.length === 0 ? (
                     <p className="text-[11px] text-slate-500 text-center py-5">
                       មិនទាន់មានគំរូសម្រាប់ <b>{resolvedDocLabel}</b> នៅឡើយទេ — រៀបចំទម្រង់ (TextBox {'{{token}}'}, Font, ពណ៌, គែម) រួចចុច <b>Save</b>!
                     </p>
                   ) : (
                     <div className="space-y-1.5">
-                      {docTemplates.map((tpl) => {
+                      {docTemplates
+                        .filter((tpl) =>
+                          tplSearch.trim()
+                            ? tpl.name.toLowerCase().includes(tplSearch.trim().toLowerCase())
+                            : true
+                        )
+                        .map((tpl) => {
                         const isDef = defaultTemplateMap[resolvedDocTypeKey] === tpl.id;
                         const isActive = activeTemplateId === tpl.id;
                         const isSynced = syncedIdSet.has(tpl.id);
+                        const isRenaming = editingTplId === tpl.id;
+                        const snapPaper = tpl.snapshot.paperSize || 'A4';
+                        const snapOrient = tpl.snapshot.orientation === 'landscape' ? 'ផ្ដេក' : 'បញ្ឈរ';
+                        const snapTbCount = tpl.snapshot.textboxes?.length || 0;
+                        const snapChCount = tpl.snapshot.charts?.length || 0;
+                        const snapBw = tpl.snapshot.colorMode === 'bw' ? ' • B&W' : '';
+                        const snapDate = tpl.updatedAt
+                          ? ` • ${tpl.updatedAt.slice(0, 10)}`
+                          : '';
                         return (
                           <div
                             key={tpl.id}
-                            className={`flex items-center justify-between gap-2 rounded-xl border p-2 transition min-w-0 ${
+                            className={`flex flex-col gap-1.5 rounded-xl border p-2 transition min-w-0 ${
                               isDef
                                 ? 'border-amber-300 bg-amber-50/70'
                                 : isActive
@@ -5835,6 +6537,38 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                                 : 'border-slate-200 bg-white hover:bg-slate-50'
                             }`}
                           >
+                            {isRenaming ? (
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  handleRenameTemplate(tpl.id, editingTplName);
+                                }}
+                                className="flex items-center gap-1"
+                              >
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingTplName}
+                                  maxLength={120}
+                                  onChange={(e) => setEditingTplName(e.target.value)}
+                                  className="flex-1 min-w-0 rounded-lg border border-indigo-400 bg-white px-2 py-1 text-xs font-bold focus:outline-none"
+                                />
+                                <button
+                                  type="submit"
+                                  className="rounded-lg bg-indigo-600 px-2 py-1 text-[10px] font-extrabold text-white shrink-0"
+                                >
+                                  រក្សា
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingTplId(null)}
+                                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-600 shrink-0"
+                                >
+                                  បិទ
+                                </button>
+                              </form>
+                            ) : (
+                            <div className="flex items-center justify-between gap-2 min-w-0">
                             <button
                               type="button"
                               onClick={() => handleApplyTemplate(tpl)}
@@ -5861,7 +6595,10 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                                 )}
                               </div>
                               <p className="text-[9.5px] text-slate-500 truncate mt-0.5">
-                                {resolvedDocLabel} • {(tpl.snapshot.textboxes?.length || 0)} TextBox
+                                {snapPaper} {snapOrient} • {snapTbCount} TextBox
+                                {snapChCount > 0 ? ` • ${snapChCount} ក្រាប` : ''}
+                                {snapBw}
+                                {snapDate}
                                 {isSynced ? ' • Cloud' : ''}
                               </p>
                             </button>
@@ -5891,6 +6628,25 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                               )}
                               <button
                                 type="button"
+                                onClick={() => {
+                                  setEditingTplId(tpl.id);
+                                  setEditingTplName(tpl.name);
+                                }}
+                                title="ប្ដូរឈ្មោះគំរូ"
+                                className="h-7 w-7 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-slate-500 hover:text-indigo-600 hover:bg-indigo-50"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDuplicateTemplate(tpl)}
+                                title="ចម្លងគំរូ"
+                                className="h-7 w-7 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-slate-500 hover:text-indigo-600 hover:bg-indigo-50"
+                              >
+                                <Copy className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => handleToggleDefaultTemplate(tpl)}
                                 title={isDef ? 'ដក Default' : 'ដាក់ជា Default សម្រាប់របាយការណ៍នេះ'}
                                 className={`h-7 w-7 rounded-lg border flex items-center justify-center transition ${
@@ -5910,6 +6666,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             </div>
+                            </div>
+                            )}
                           </div>
                         );
                       })}
@@ -6138,21 +6896,38 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                 onDeleteElement={handleDeleteElement}
                 onToggleLockElement={handleToggleLockElement}
                 onToggleLayerElement={handleToggleLayerElement}
+                onUpdateChart={handleUpdateChart}
+                onToggleAnchorChart={handleToggleChartAnchor}
+                onToggleLayerChart={handleToggleLayerChart}
+                onToggleLockChart={handleToggleLockChart}
+                onDuplicateChart={handleDuplicateChart}
+                onDeleteChart={handleDeleteChart}
+                onOpenInspector={() => {
+                  setActiveTab('select');
+                  if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                    setMobileSheetOpen(true);
+                  }
+                }}
                 onToggleCopyStyle={handleToggleCopyStyle}
               />
             )}
 
-            {/* Guard Banner: warns when a multi-page report has page-anchored footer textboxes or charts that can overlap rows */}
+            {/* Guard Banner: warns when a multi-page report has page-anchored textboxes, charts, or elements that can overlap rows */}
             {canEdit &&
               !exportingPng &&
               pageMetrics.count > 1 &&
-              (riskyPageAnchoredTextboxes.length > 0 || riskyPageAnchoredCharts.length > 0) && (
+              (riskyPageAnchoredTextboxes.length > 0 ||
+                riskyPageAnchoredCharts.length > 0 ||
+                riskyPageAnchoredElements.length > 0) && (
                 <div className="print:hidden no-print shrink-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-2.5 py-1.5 bg-amber-50 border-b border-amber-200 text-amber-950 text-[11px]">
                   <span className="min-w-0 flex items-start sm:items-center gap-1.5 font-bold break-words leading-snug">
                     <span className="shrink-0" aria-hidden="true">⚠️</span>
                     <span className="min-w-0">
                       ឯកសារមាន {pageMetrics.count} ទំព័រ — មាន{' '}
-                      {riskyPageAnchoredTextboxes.length + riskyPageAnchoredCharts.length} ធាតុភ្ជាប់លើទំព័រ (អាចជាន់តារាងពេល Print)
+                      {riskyPageAnchoredTextboxes.length +
+                        riskyPageAnchoredCharts.length +
+                        riskyPageAnchoredElements.length}{' '}
+                      ធាតុភ្ជាប់លើទំព័រ (អាចជាន់តារាងពេល Print)
                     </span>
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -6174,6 +6949,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                         if (riskyPageAnchoredCharts.length > 0) {
                           handleAnchorChartsToAfterTable(
                             riskyPageAnchoredCharts.map((ch) => ch.id)
+                          );
+                        }
+                        if (riskyPageAnchoredElements.length > 0) {
+                          handleAnchorElementsToAfterTable(
+                            riskyPageAnchoredElements.map((el) => el.id)
                           );
                         }
                       }}
@@ -6470,6 +7250,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     />
                     <PrintElementsOverlay
                       layerFilter="behind"
+                      anchorMode="page"
+                      paperHeightMm={paperMinHeightMm}
                       elements={cfg.elements || []}
                       selectedId={selection?.kind === 'element' ? selection.id : null}
                       paperRef={paperRef}
@@ -6533,8 +7315,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       {renderContent(resolvedCfg)}
                     </div>
 
-                    {/* Flow-anchored footer/textbox/chart slot: stays pinned directly below the report table across multi-page breaks! */}
-                    {(afterTableTextboxes.length > 0 || afterTableCharts.length > 0) && (
+                    {/* Flow-anchored footer/textbox/chart/element slot: stays pinned directly below the report table across multi-page breaks! */}
+                    {(afterTableTextboxes.length > 0 || afterTableCharts.length > 0 || afterTableElements.length > 0) && (
                       <div
                         ref={afterTableRef}
                         className="ks-after-table-anchor pointer-events-none"
@@ -6589,6 +7371,32 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                           }}
                           onRichSelectionChange={handleRichSelectionChange}
                           onEditingChange={setActiveEditingTbId}
+                          onCommitDrag={commitPendingDrag}
+                        />
+                        <PrintElementsOverlay
+                          anchorMode="after_table"
+                          paperHeightMm={paperMinHeightMm}
+                          elements={cfg.elements || []}
+                          selectedId={selection?.kind === 'element' ? selection.id : null}
+                          paperRef={paperRef}
+                          bw={cfg.colorMode === 'bw'}
+                          hideChrome={exportingPng || !canEdit}
+                          preferProxy={exportingPng}
+                          onSelect={(id) => {
+                            const found = (cfg.elements || []).find((x) => x.id === id);
+                            setSelection({ kind: 'element', id, label: found?.label });
+                            setSelectedTextboxIds([]);
+                            setActiveTab('select');
+                            if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                              setMobileSheetOpen(true);
+                            }
+                          }}
+                          onUpdate={handleUpdateElement}
+                          onReset={handleResetElement}
+                          onDuplicate={handleDuplicateElement}
+                          onDelete={handleDeleteElement}
+                          onToggleLock={handleToggleLockElement}
+                          onToggleLayer={handleToggleLayerElement}
                           onCommitDrag={commitPendingDrag}
                         />
                         <PrintChartsOverlay
@@ -6871,6 +7679,8 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     />
                     <PrintElementsOverlay
                       layerFilter="front"
+                      anchorMode="page"
+                      paperHeightMm={paperMinHeightMm}
                       elements={cfg.elements || []}
                       selectedId={selection?.kind === 'element' ? selection.id : null}
                       paperRef={paperRef}
@@ -6954,6 +7764,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Running Page Numbers: hidden on screen (replaced by preview badge below), fixed on every printed page via @media print CSS */}
+                  {cfg.pageNumberConfig?.enabled && (
+                    <div aria-hidden="true" className="ks-print-page-num-fixed hidden" />
+                  )}
+
                   {/* White top/bottom margin masks for clean A4 slice edges in Full Page View */}
                   {isPageViewActive && liveSlice.topMaskPx > 0 && (
                     <div
@@ -6968,6 +7783,23 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
                       className="ks-page-slice-mask pointer-events-none no-print ks-editor-chrome bg-white absolute inset-x-0 bottom-0 z-[45]"
                       style={{ top: `${liveSlice.bottomMaskTopPx * effectivePreviewScale}px` }}
                     />
+                  )}
+                  {/* On-screen preview badge for running page numbers (prints via .ks-print-page-num-fixed) */}
+                  {cfg.pageNumberConfig?.enabled && (
+                    <div
+                      aria-hidden="true"
+                      className="no-print ks-editor-chrome pointer-events-none absolute z-[46]"
+                      style={{
+                        bottom: `${Math.max(4, Math.min(18, cfg.marginBottomMm * 0.35 * 3.7795)) * effectivePreviewScale}px`,
+                        left: `${cfg.marginLeftMm * 3.7795 * effectivePreviewScale}px`,
+                        right: `${cfg.marginRightMm * 3.7795 * effectivePreviewScale}px`,
+                        textAlign: cfg.pageNumberConfig.align,
+                        fontSize: `${Math.max(8, cfg.pageNumberConfig.fontSizePt * 1.333 * effectivePreviewScale)}px`,
+                        color: '#475569',
+                      }}
+                    >
+                      {formatPageNumPreview(activeLivePage, pageMetrics.count)}
+                    </div>
                   )}
                 </div>
 
@@ -7039,11 +7871,11 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
             </div>
           </div>
 
-          {/* Mobile Canva-Style Half-Height Inspector Sheet (hidden for read-only viewers!) */}
+          {/* Mobile Canva-Style Half-Height Inspector Sheet (z-[60] per AGENTS.md!) */}
           {canEdit && mobileSheetOpen && (
             <div
               data-ks-keep-edit="1"
-              className="lg:hidden absolute inset-x-0 bottom-[48px] max-h-[46dvh] bg-white border-t-2 border-indigo-500 rounded-t-3xl shadow-2xl flex flex-col z-[65] no-print overflow-hidden"
+              className="lg:hidden absolute inset-x-0 bottom-[48px] max-h-[46dvh] bg-white border-t-2 border-indigo-500 rounded-t-3xl shadow-2xl flex flex-col z-[60] no-print overflow-hidden"
             >
               <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-1.5 bg-slate-50">
                 <span className="text-[11px] font-extrabold text-slate-900 truncate">
@@ -7112,14 +7944,14 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         </div>
       </div>
 
-      {/* Mobile-Safe Toast Notification (z-[70], visible across all viewports with optional Undo action) */}
+      {/* Mobile-Safe Bottom-Centered Toast Notification (z-[70], never covers Top Bar or Canva Toolbar!) */}
       {notice &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
             role="status"
             aria-live="polite"
-            className="ks-toast no-print ks-editor-chrome pointer-events-auto flex items-center justify-between gap-2 rounded-xl bg-slate-900/95 text-white px-3 py-2 text-xs font-bold shadow-2xl border border-slate-700/80"
+            className="ks-print-toast no-print ks-editor-chrome pointer-events-auto flex items-center justify-between gap-2 rounded-xl bg-slate-900/95 text-white px-3 py-2 text-xs font-bold shadow-2xl border border-slate-700/80"
           >
             <span className="min-w-0 flex-1 break-words leading-snug">{notice}</span>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -7169,6 +8001,54 @@ export const GlobalPrintModal: React.FC<GlobalPrintModalProps> = ({
         )}
         onClose={() => setTableCtxMenu(null)}
         onAction={handleTableContextAction}
+      />
+
+      {/* Print Preflight Checker Modal (z-[60]) */}
+      <PrintPreflightModal
+        open={preflightOpen}
+        cfg={cfg}
+        liveMap={liveMap}
+        effectiveContentZoom={effectiveContentZoom}
+        pageCount={pageMetrics.count}
+        onClose={() => setPreflightOpen(false)}
+        onProceedPrint={() => handlePrint(false)}
+        onAttachAllRiskyAfterTable={() => {
+          const tbs = (cfg.textboxes || [])
+            .filter((t) => !t.hidden && t.anchor !== 'after_table' && t.yPct >= 52)
+            .map((t) => t.id);
+          const chs = (cfg.charts || [])
+            .filter((c) => !c.hidden && c.anchor === 'page' && c.yPct >= 52)
+            .map((c) => c.id);
+          const els = (cfg.elements || [])
+            .filter((e) => !e.hidden && e.anchor !== 'after_table' && e.wrapLayer !== 'behind' && e.yPct >= 52)
+            .map((e) => e.id);
+          if (tbs.length > 0) handleAnchorTextboxesToAfterTable(tbs);
+          if (chs.length > 0) handleAnchorChartsToAfterTable(chs);
+          if (els.length > 0) handleAnchorElementsToAfterTable(els);
+          showNotice('បានភ្ជាប់ធាតុទាំងអស់ទៅក្រោមតារាងស្វ័យប្រវត្តិ');
+        }}
+        onSelectObject={(kind, id) => {
+          if (kind === 'textbox') {
+            setSelection({ kind: 'textbox', id });
+            setSelectedTextboxIds([id]);
+          } else if (kind === 'element') {
+            const found = (cfg.elements || []).find((x) => x.id === id);
+            setSelection({ kind: 'element', id, label: found?.label });
+          } else {
+            const found = (cfg.charts || []).find((x) => x.id === id);
+            setSelection({ kind: 'chart', id, label: found?.title });
+          }
+          setActiveTab('select');
+          if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+            setMobileSheetOpen(true);
+          }
+        }}
+      />
+
+      {/* Keyboard Shortcuts Cheatsheet Modal (z-[60], triggered by ? key or ⋮ menu) */}
+      <PrintShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
       />
     </div>,
     document.body

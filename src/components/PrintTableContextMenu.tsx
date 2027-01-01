@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Columns,
@@ -11,6 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useIsMobile } from './PrintCompactUi';
 
 export interface TableContextMenuState {
   x: number;
@@ -56,14 +57,14 @@ const ITEMS: Array<{
   { id: 'insert_row_below', label: 'បន្ថែម ១ ជួរដេកខាងក្រោម', icon: <Rows className="h-3.5 w-3.5" /> },
   { id: 'insert_col_left', label: 'បន្ថែម ១ ជួរឈរខាងឆ្វេង', icon: <Plus className="h-3.5 w-3.5" /> },
   { id: 'insert_col_right', label: 'បន្ថែម ១ ជួរឈរខាងស្ដាំ', icon: <Columns className="h-3.5 w-3.5" /> },
-  { id: 'fit_col', label: 'Fit Column to Data (ទទឹងសមអក្សរ)', icon: <Maximize2 className="h-3.5 w-3.5" /> },
-  { id: 'merge_cells', label: 'Merge Cells (បញ្ចូលប្រអប់)', icon: <Merge className="h-3.5 w-3.5" />, requiresMerge: true },
-  { id: 'clear_row', label: 'លុបទិន្នន័យជួរដេក (Clear Row)', icon: <Eraser className="h-3.5 w-3.5" /> },
-  { id: 'clear_col', label: 'លុបទិន្នន័យជួរឈរ (Clear Col)', icon: <Eraser className="h-3.5 w-3.5" /> },
-  { id: 'hide_row', label: 'លាក់ជួរដេក (Hide Row)', icon: <EyeOff className="h-3.5 w-3.5" /> },
-  { id: 'hide_col', label: 'លាក់ជួរឈរ (Hide Column)', icon: <EyeOff className="h-3.5 w-3.5" /> },
-  { id: 'delete_row', label: 'លុបជួរដេក (Delete Row)', icon: <Trash2 className="h-3.5 w-3.5" />, danger: true },
-  { id: 'delete_col', label: 'លុបជួរឈរ (Delete Column)', icon: <Trash2 className="h-3.5 w-3.5" />, danger: true },
+  { id: 'fit_col', label: 'សមទិន្នន័យ (Fit Column)', icon: <Maximize2 className="h-3.5 w-3.5" /> },
+  { id: 'merge_cells', label: 'បញ្ចូលប្រអប់ (Merge Cells)', icon: <Merge className="h-3.5 w-3.5" />, requiresMerge: true },
+  { id: 'clear_row', label: 'សម្អាតអត្ថបទជួរដេក', icon: <Eraser className="h-3.5 w-3.5" /> },
+  { id: 'clear_col', label: 'សម្អាតអត្ថបទជួរឈរ', icon: <Eraser className="h-3.5 w-3.5" /> },
+  { id: 'hide_row', label: 'លាក់ជួរដេក (អាចបង្ហាញវិញ)', icon: <EyeOff className="h-3.5 w-3.5" /> },
+  { id: 'hide_col', label: 'លាក់ជួរឈរ (អាចបង្ហាញវិញ)', icon: <EyeOff className="h-3.5 w-3.5" /> },
+  { id: 'delete_row', label: 'លុបជួរដេក (លាក់ចេញ)', icon: <Trash2 className="h-3.5 w-3.5" />, danger: true },
+  { id: 'delete_col', label: 'លុបជួរឈរ (លាក់ចេញ)', icon: <Trash2 className="h-3.5 w-3.5" />, danger: true },
 ];
 
 /**
@@ -76,13 +77,29 @@ export const PrintTableContextMenu: React.FC<PrintTableContextMenuProps> = ({
   onClose,
   onAction,
 }) => {
+  const isMobile = useIsMobile(640);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [menu, onClose]);
+
   if (!menu || typeof document === 'undefined') return null;
 
-  const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
-  const menuW = 248;
-  const menuH = 420;
-  const clampedX = typeof window !== 'undefined' ? Math.max(8, Math.min(window.innerWidth - menuW - 8, menu.x)) : menu.x;
-  const clampedY = typeof window !== 'undefined' ? Math.max(8, Math.min(window.innerHeight - menuH - 8, menu.y)) : menu.y;
+  const menuW = 256;
+  const maxMenuH = Math.max(220, Math.min(440, window.innerHeight - 24));
+  const clampedX = Math.max(12, Math.min(window.innerWidth - menuW - 12, menu.x));
+  const fitsBelow = menu.y + maxMenuH <= window.innerHeight - 12;
+  const clampedY = fitsBelow
+    ? Math.max(12, menu.y)
+    : Math.max(12, Math.min(window.innerHeight - maxMenuH - 12, menu.y - maxMenuH));
 
   const content = (
     <div className="divide-y divide-slate-100">
@@ -104,7 +121,7 @@ export const PrintTableContextMenu: React.FC<PrintTableContextMenuProps> = ({
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
-      <div className="p-1.5 space-y-0.5 max-h-[65dvh] overflow-y-auto">
+      <div className="p-1.5 space-y-0.5 max-h-[65dvh] sm:max-h-[calc(100dvh-88px)] overflow-y-auto">
         {ITEMS.map((item) => {
           const disabled = Boolean(item.requiresMerge && !canMerge);
           return (
@@ -158,8 +175,13 @@ export const PrintTableContextMenu: React.FC<PrintTableContextMenuProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        style={{ left: `${clampedX}px`, top: `${clampedY}px`, width: `${menuW}px` }}
-        className="fixed rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+        style={{
+          left: `${clampedX}px`,
+          top: `${clampedY}px`,
+          width: `${menuW}px`,
+          maxHeight: 'calc(100dvh - 24px)',
+        }}
+        className="fixed rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden flex flex-col"
       >
         {content}
       </div>

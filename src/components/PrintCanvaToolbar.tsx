@@ -1,10 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlignCenter,
   AlignJustify,
   AlignLeft,
   AlignRight,
+  Anchor,
   Bold,
   Check,
   ChevronDown,
@@ -22,6 +23,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Strikethrough,
   Trash2,
   Underline,
@@ -33,6 +35,9 @@ import {
   GlobalPrintConfig,
   PrintBorderSideRule,
   PrintBorderStyle,
+  PrintChartDataSource,
+  PrintChartObject,
+  PrintChartType,
   PrintElementObject,
   PrintElementStyle,
   PrintListStyle,
@@ -46,6 +51,7 @@ import {
 import type { RichTextStylePatch } from '../utils/printRichText';
 import { PrintPositionPopover } from './PrintPositionPopover';
 import { PrintBordersPanel, WordBorderAction } from './PrintBordersPopover';
+import { useIsMobile } from './PrintCompactUi';
 
 const COLOR_SWATCHES = [
   '#047857', '#0a03a3', '#581c87', '#c82829', '#dc2626',
@@ -149,6 +155,13 @@ interface PrintCanvaToolbarProps {
   onDeleteElement?: (id: string) => void;
   onToggleLockElement?: (id: string) => void;
   onToggleLayerElement?: (id: string) => void;
+  onUpdateChart?: (id: string, patch: Partial<PrintChartObject>, commit?: boolean) => void;
+  onToggleAnchorChart?: (id: string, nextAnchor: 'page' | 'after_table') => void;
+  onToggleLayerChart?: (id: string) => void;
+  onToggleLockChart?: (id: string) => void;
+  onDuplicateChart?: (id: string) => void;
+  onDeleteChart?: (id: string) => void;
+  onOpenInspector?: () => void;
   onToggleCopyStyle: () => void;
 }
 
@@ -177,13 +190,37 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
   onDeleteElement,
   onToggleLockElement,
   onToggleLayerElement,
+  onUpdateChart,
+  onToggleAnchorChart,
+  onToggleLayerChart,
+  onToggleLockChart,
+  onDuplicateChart,
+  onDeleteChart,
+  onOpenInspector,
   onToggleCopyStyle,
 }) => {
   const [popover, setPopover] = useState<PopoverKind>(null);
-  const [popoverAnchor, setPopoverAnchor] = useState<{ left: number; top: number }>({ left: 16, top: 120 });
+  const [popoverAnchor, setPopoverAnchor] = useState<{ left: number; top: number; maxHeight: number }>({
+    left: 16,
+    top: 120,
+    maxHeight: 520,
+  });
   const [fontQuery, setFontQuery] = useState('');
   const toolbarRef = useRef<HTMLDivElement>(null);
   const customColorInputRef = useRef<HTMLInputElement>(null);
+  const isMobile = useIsMobile(640);
+
+  useEffect(() => {
+    if (!popover) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setPopover(null);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [popover]);
 
   const filteredFonts = useMemo(() => {
     const q = fontQuery.trim().toLowerCase();
@@ -254,8 +291,161 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
 
   if (!selection) return null;
 
-  // Charts use their dedicated floating quick pill & Inspector panel
-  if (selection.kind === 'chart') return null;
+  // Dedicated compact floating quick pill toolbar for SVG Charts
+  if (selection.kind === 'chart') {
+    const chObj = (cfg.charts || []).find((x) => x.id === selection.id);
+    if (!chObj) return null;
+    const isBehind = chObj.wrapLayer === 'behind';
+    const typeOptions: Array<{ id: PrintChartType; label: string }> = [
+      { id: 'bar', label: 'សសរ' },
+      { id: 'grouped_bar', label: 'គូ' },
+      { id: 'hbar', label: 'ផ្ដេក' },
+      { id: 'pie', label: 'មូល' },
+      { id: 'donut', label: 'Donut' },
+    ];
+    const nextDataSourceMap: Record<PrintChartDataSource, PrintChartDataSource> = {
+      grades: 'grades_percent',
+      grades_percent: 'pass_fail',
+      pass_fail: 'gender',
+      gender: 'subject_avg',
+      subject_avg: 'manual',
+      manual: 'grades',
+    };
+    const dataSourceShort: Record<PrintChartDataSource, string> = {
+      grades: 'A–F',
+      grades_percent: 'A–F%',
+      pass_fail: 'ជាប់/ធ្លាក់',
+      gender: 'ប្រុស/ស្រី',
+      subject_avg: 'មុខវិជ្ជា',
+      manual: 'Manual',
+    };
+    return (
+      <div className="ks-editor-chrome shrink-0 px-2 pt-1.5 pb-1 flex justify-center z-20 no-print">
+        <div className="flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2 py-1 shadow-md max-w-full overflow-x-auto no-scrollbar text-[10.5px]">
+          <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full truncate max-w-[100px] shrink-0">
+            {chObj.title}
+          </span>
+          <div className="h-4 w-px bg-slate-200 shrink-0" />
+          {typeOptions.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => onUpdateChart?.(chObj.id, { type: t.id }, true)}
+              className={`shrink-0 rounded-full px-1.5 py-0.5 font-bold transition ${
+                chObj.type === t.id
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+              title={`ប្ដូរប្រភេទក្រាប៖ ${t.label}`}
+            >
+              {t.label}
+            </button>
+          ))}
+          <div className="h-4 w-px bg-slate-200 shrink-0" />
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateChart?.(
+                chObj.id,
+                { dataSource: nextDataSourceMap[chObj.dataSource] },
+                true
+              )
+            }
+            className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-bold text-slate-700 hover:bg-emerald-50"
+            title="ប្ដូរប្រភពទិន្នន័យក្រាប"
+          >
+            {dataSourceShort[chObj.dataSource]}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateChart?.(
+                chObj.id,
+                {
+                  paletteId:
+                    chObj.paletteId === 'bw_pattern' ? 'official' : 'bw_pattern',
+                },
+                true
+              )
+            }
+            className={`shrink-0 rounded-full border px-2 py-0.5 font-bold ${
+              chObj.paletteId === 'bw_pattern'
+                ? 'border-slate-800 bg-slate-800 text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+            title="ប្ដូរពណ៌ / B&W"
+          >
+            {chObj.paletteId === 'bw_pattern' ? 'B&W' : 'ពណ៌'}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onToggleAnchorChart?.(
+                chObj.id,
+                chObj.anchor === 'after_table' ? 'page' : 'after_table'
+              )
+            }
+            className={`shrink-0 p-1 rounded-full hover:bg-slate-100 ${
+              chObj.anchor === 'after_table' ? 'text-emerald-700' : 'text-amber-600'
+            }`}
+            title={
+              chObj.anchor === 'after_table'
+                ? 'កំពុងភ្ជាប់ក្រោមតារាង (ចុចដើម្បីដោះ)'
+                : 'កំពុងភ្ជាប់លើទំព័រ (ចុចដើម្បីភ្ជាប់ក្រោមតារាង)'
+            }
+          >
+            <Anchor className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleLayerChart?.(chObj.id)}
+            className={`shrink-0 p-1 rounded-full hover:bg-slate-100 ${
+              isBehind ? 'text-amber-600' : 'text-sky-700'
+            }`}
+            title={isBehind ? 'ដាក់មុខតារាង' : 'ដាក់ក្រោយតារាង'}
+          >
+            <Layers className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleLockChart?.(chObj.id)}
+            className={`shrink-0 p-1 rounded-full hover:bg-slate-100 ${
+              chObj.locked ? 'text-amber-600' : 'text-slate-600'
+            }`}
+            title={chObj.locked ? 'ដោះសោ' : 'ចាក់សោ'}
+          >
+            {chObj.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+          </button>
+          {onOpenInspector && (
+            <button
+              type="button"
+              onClick={onOpenInspector}
+              className="shrink-0 p-1 rounded-full hover:bg-slate-100 text-indigo-700"
+              title="បើកការកំណត់ក្រាបលម្អិត"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onDuplicateChart?.(chObj.id)}
+            className="shrink-0 p-1 rounded-full hover:bg-slate-100 text-slate-600"
+            title="ចម្លង (Ctrl+D)"
+          >
+            <Copy className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onDeleteChart?.(chObj.id)}
+            className="shrink-0 p-1 rounded-full hover:bg-rose-50 text-rose-600"
+            title="លុប (Delete)"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // Dedicated compact toolbar pill for R2 image/SVG Elements (no text-only controls!)
   if (selection.kind === 'element') {
@@ -422,11 +612,22 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
       return;
     }
     const r = e.currentTarget.getBoundingClientRect();
-    const popW = kind === 'font' ? 300 : kind === 'color' || kind === 'spacing' ? 284 : 256;
-    const estH = kind === 'spacing' ? 420 : kind === 'color' ? 310 : 280;
+    const popW = kind === 'font' || kind === 'position' || kind === 'borders' ? 284 : kind === 'color' || kind === 'spacing' ? 268 : 244;
+    const estH = kind === 'spacing' ? 560 : kind === 'position' ? 500 : kind === 'color' || kind === 'borders' ? 380 : 320;
     const left = Math.max(8, Math.min(window.innerWidth - popW - 8, r.left));
-    const top = Math.max(8, Math.min(window.innerHeight - estH, r.bottom + 8));
-    setPopoverAnchor({ left, top });
+    const spaceBelow = window.innerHeight - r.bottom - 16;
+    const spaceAbove = r.top - 16;
+    let top: number;
+    let maxHeight: number;
+    if (spaceBelow >= Math.min(estH, 340) || spaceBelow >= spaceAbove) {
+      top = Math.max(8, Math.min(window.innerHeight - 200, r.bottom + 8));
+      maxHeight = Math.max(200, Math.min(window.innerHeight - 24, window.innerHeight - top - 12));
+    } else {
+      const clampedH = Math.max(200, Math.min(estH, spaceAbove, window.innerHeight - 24));
+      top = Math.max(8, r.top - clampedH - 8);
+      maxHeight = clampedH;
+    }
+    setPopoverAnchor({ left, top, maxHeight });
     if (kind === 'font') setFontQuery('');
     setPopover(kind);
   };
@@ -488,8 +689,6 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
     const next = order[(order.indexOf(textCase) + 1) % order.length];
     onUpdateTextbox(tb.id, { textCase: next });
   };
-
-  const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
 
   const renderPopoverBody = () => {
     if (!popover) return null;
@@ -637,7 +836,7 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
           {/* Colors in this design */}
           {designColors.length > 0 && (
             <div className="pt-2 border-t border-slate-100 space-y-2">
-              <p className="text-[11px] font-semibold text-slate-500">Colors in this design</p>
+              <p className="text-[11px] font-semibold text-slate-500">ពណ៌ដែលប្រើក្នុងរបាយការណ៍</p>
               <div className="flex flex-wrap items-center gap-2">
                 {designColors.map((c) => {
                   const active = normalizedColor === c.toLowerCase();
@@ -690,12 +889,14 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
                   onClick={() => applyHighlight(c)}
                   style={{ backgroundColor: c === 'transparent' ? '#ffffff' : c }}
                   className={`h-6 w-6 rounded-full border text-[9px] font-extrabold transition ${
+                    c === 'transparent' ? 'ks-transparent-swatch' : ''
+                  } ${
                     highlightColor.toLowerCase() === c.toLowerCase()
                       ? 'ring-2 ring-violet-500 ring-offset-1 border-violet-500'
                       : 'border-slate-200 hover:scale-105'
                   }`}
                 >
-                  {c === 'transparent' ? '∅' : ''}
+                  {c === 'transparent' ? '' : ''}
                 </button>
               ))}
             </div>
@@ -738,10 +939,10 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
 
     if (popover === 'spacing') {
       return (
-        <div className="p-3.5 space-y-3.5 max-h-[75dvh] overflow-y-auto">
-          {/* Header: Advanced settings */}
-          <div className="flex items-center justify-between gap-2 pb-1">
-            <span className="text-[13.5px] font-extrabold text-slate-900">Advanced settings</span>
+        <div className="flex flex-col max-h-[75dvh] sm:max-h-full min-h-0 flex-1 overflow-hidden">
+          {/* Header */}
+          <div className="shrink-0 flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-100">
+            <span className="text-[13px] font-extrabold text-slate-900">ការកំណត់កម្រិតខ្ពស់</span>
             <button
               type="button"
               onClick={() => setPopover(null)}
@@ -751,14 +952,15 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
               <X className="h-4 w-4" />
             </button>
           </div>
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-3.5">
 
-          {/* Section 1: Spacing */}
+          {/* Section 1: គម្លាត */}
           <div className="space-y-3">
-            <p className="text-[12px] font-extrabold text-slate-900">Spacing</p>
+            <p className="text-[12px] font-extrabold text-slate-900">គម្លាតអក្សរ & បន្ទាត់</p>
 
             {/* Letter spacing */}
             <div className="space-y-1">
-              <span className="text-[11.5px] font-medium text-slate-700 block">Letter spacing</span>
+              <span className="text-[11.5px] font-medium text-slate-700 block">គម្លាតតួអក្សរ (px)</span>
               <div className="flex items-center gap-2.5">
                 <input
                   type="range"
@@ -793,7 +995,7 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
 
             {/* Line spacing */}
             <div className="space-y-1">
-              <span className="text-[11.5px] font-medium text-slate-700 block">Line spacing</span>
+              <span className="text-[11.5px] font-medium text-slate-700 block">គម្លាតបន្ទាត់</span>
               <div className="flex items-center gap-2.5">
                 <input
                   type="range"
@@ -828,7 +1030,7 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
 
             {/* Anchor text box */}
             <div className="space-y-1.5">
-              <span className="text-[11.5px] font-medium text-slate-700 block">Anchor text box</span>
+              <span className="text-[11.5px] font-medium text-slate-700 block">តម្រឹមបញ្ឈរក្នុងប្រអប់</span>
               <div className="grid grid-cols-3 rounded-xl bg-slate-100 p-1 gap-1">
                 {(
                   [
@@ -865,12 +1067,12 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
             </div>
           </div>
 
-          {/* Section 2: Formatting (Text position: Normal / Superscript / Subscript) */}
+          {/* Section 2: ទម្រង់អក្សរ */}
           {isTextbox && tb && (
             <div className="pt-2 border-t border-slate-100 space-y-2">
-              <p className="text-[12px] font-extrabold text-slate-900">Formatting</p>
+              <p className="text-[12px] font-extrabold text-slate-900">ទម្រង់តួអក្សរ</p>
               <div className="space-y-1.5">
-                <span className="text-[11.5px] font-medium text-slate-700 block">Text position</span>
+                <span className="text-[11.5px] font-medium text-slate-700 block">ទីតាំងអក្សរ (ធម្មតា / ស្វ័យគុណ / សន្ទស្សន៍)</span>
                 <div className="grid grid-cols-3 rounded-xl bg-slate-100 p-1 gap-1">
                   {(
                     [
@@ -927,12 +1129,12 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
           {/* Section 3: Typography (Kerning & Ligatures) */}
           {isTextbox && tb && (
             <div className="pt-2 border-t border-slate-100 space-y-2.5">
-              <p className="text-[12px] font-extrabold text-slate-900">Typography</p>
+              <p className="text-[12px] font-extrabold text-slate-900">រចនាអក្សរកម្រិតខ្ពស់</p>
 
               {/* Kerning */}
               <div className="space-y-1">
-                <span className="text-[11.5px] font-medium text-slate-800 block">Kerning</span>
-                <p className="text-[10px] text-slate-500">Refine letter spacing for visual balance</p>
+                <span className="text-[11.5px] font-medium text-slate-800 block">តុល្យភាពចន្លោះអក្សរ</span>
+                <p className="text-[10px] text-slate-500">សារ៉េគម្លាតគូអក្សរឱ្យសមតុល្យស្អាត</p>
                 <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 gap-1 mt-1">
                   <button
                     type="button"
@@ -968,8 +1170,8 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
 
               {/* Ligatures */}
               <div className="space-y-1">
-                <span className="text-[11.5px] font-medium text-slate-800 block">Ligatures</span>
-                <p className="text-[10px] text-slate-500">Combine specific characters elegantly</p>
+                <span className="text-[11.5px] font-medium text-slate-800 block">អក្សរភ្ជាប់</span>
+                <p className="text-[10px] text-slate-500">ផ្សំជើងអក្សរ និងស្រៈខ្មែរឱ្យស្អាតតាមពុម្ព</p>
                 <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 gap-1 mt-1">
                   <button
                     type="button"
@@ -1003,6 +1205,7 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
               </div>
             </div>
           )}
+          </div>
         </div>
       );
     }
@@ -1255,7 +1458,7 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
           </div>
           {/* Stroke weight slider + numeric box */}
           <div className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-700 block">Stroke weight</span>
+            <span className="text-[11px] font-medium text-slate-700 block">កម្រាស់ស៊ុម (px)</span>
             <div className="flex items-center gap-2">
               <input
                 type="range"
@@ -1362,14 +1565,15 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
       data-ks-keep-edit="1"
       className="ks-editor-chrome no-print shrink-0 flex items-center justify-center px-2 py-1 bg-slate-200/85 border-b border-slate-300/60"
     >
-      {/* Compact Canva-style Floating White Pill Toolbar (h-7, 10 clean items) */}
+      {/* Compact Canva-style Floating White Pill Toolbar (with mobile scroll cue) */}
+      <div className="relative max-w-full min-w-0">
       <div
         onMouseDown={(e) => {
           if ((e.target as HTMLElement).tagName !== 'INPUT') {
             e.preventDefault();
           }
         }}
-        className="max-w-full overflow-x-auto no-scrollbar flex items-center gap-0.5 rounded-full bg-white border border-slate-200/90 shadow-sm px-1.5 py-0.5"
+        className="max-w-full overflow-x-auto no-scrollbar flex items-center gap-0.5 rounded-full bg-white border border-slate-200/90 shadow-sm px-1.5 pr-4 sm:pr-1.5 py-0.5"
       >
         {/* 1. Font Family Dropdown */}
         <button
@@ -1570,14 +1774,14 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
           <button
             type="button"
             onClick={(e) => openPopover('position', e)}
-            title="Position (Arrange, Align to page, Advanced, Layers)"
+            title="ទីតាំង (រៀបចំ, តម្រឹម, កម្រិតខ្ពស់, Layers)"
             className={`shrink-0 h-7 px-2 rounded-lg flex items-center justify-center text-[10.5px] font-extrabold transition ${
               popover === 'position'
                 ? 'bg-violet-100 text-violet-800'
                 : 'text-slate-700 hover:bg-slate-100'
             }`}
           >
-            Position
+            ទីតាំង
           </button>
         )}
 
@@ -1601,6 +1805,12 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
         >
           <PaintRoller className="h-3.5 w-3.5" />
         </button>
+      </div>
+      {/* Subtle right-edge scroll cue on narrow mobile screens */}
+      <span
+        aria-hidden="true"
+        className="sm:hidden pointer-events-none absolute right-0 top-0 bottom-0 w-5 rounded-r-full bg-gradient-to-l from-white via-white/80 to-transparent"
+      />
       </div>
 
       {/* Popovers (Mobile: bottom sheet z-[65]; Desktop: clamped fixed popover z-[65]) */}
@@ -1634,14 +1844,15 @@ export const PrintCanvaToolbar: React.FC<PrintCanvaToolbarProps> = ({
                 style={{
                   left: `${popoverAnchor.left}px`,
                   top: `${popoverAnchor.top}px`,
+                  maxHeight: `min(calc(100dvh - 24px), ${popoverAnchor.maxHeight}px)`,
                   width:
                     popover === 'font' || popover === 'position' || popover === 'borders'
-                      ? '272px'
+                      ? '276px'
                       : popover === 'color' || popover === 'spacing' || popover === 'stroke'
-                      ? '256px'
+                      ? '260px'
                       : '232px',
                 }}
-                className="fixed rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+                className="fixed flex flex-col rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
               >
                 {renderPopoverBody()}
               </div>

@@ -23,7 +23,6 @@ import {
   GlobalPrintConfig,
   PrintBorderPreset,
   PrintBorderSideRule,
-  PrintBorderStyle,
   PrintNumberFormat,
   PrintSelection,
   PrintTableBorderRules,
@@ -35,8 +34,7 @@ import {
 import type { CellRangeRef } from '../utils/printTableDom';
 import { CompactAccordion, CompactSelectMenu } from './PrintCompactUi';
 import { PrintBordersPanel, WordBorderAction } from './PrintBordersPopover';
-
-const BORDER_COLORS = ['#000000', '#334155', '#64748b', '#1d4ed8', '#047857', '#b91c1c'];
+import type { HiddenTableItemLabel } from './print/PrintLayersPanel';
 
 const BORDER_PRESETS: Array<{ id: PrintBorderPreset; label: string; short: string }> = [
   { id: 'all', label: 'ស៊ុមទាំងអស់', short: '⊞' },
@@ -44,13 +42,6 @@ const BORDER_PRESETS: Array<{ id: PrintBorderPreset; label: string; short: strin
   { id: 'horizontal', label: 'បន្ទាត់ដេក', short: '≡' },
   { id: 'vertical', label: 'បន្ទាត់ឈរ', short: '∥' },
   { id: 'none', label: 'គ្មានស៊ុម', short: '∅' },
-];
-
-const BORDER_STYLES: Array<{ id: PrintBorderStyle; label: string }> = [
-  { id: 'solid', label: 'ជាប់' },
-  { id: 'dashed', label: 'ដាច់' },
-  { id: 'dotted', label: 'ចុច' },
-  { id: 'double', label: 'ពីរ' },
 ];
 
 const NUMBER_FORMATS: Array<{ id: PrintNumberFormat; label: string }> = [
@@ -87,6 +78,9 @@ interface PrintTableToolsPanelProps {
   onApplyBorderAction?: (action: WordBorderAction, rule: PrintBorderSideRule) => void;
   onApplyBorderRulesCombo?: (rules: Partial<PrintTableBorderRules>) => void;
   onToggleGridlines?: (next: boolean) => void;
+  hiddenTableItems?: HiddenTableItemLabel[];
+  onRestoreHiddenTableItem?: (kind: 'row' | 'col', key: string) => void;
+  onRestoreAllHiddenTableItems?: () => void;
 }
 
 export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
@@ -113,6 +107,9 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
   onApplyBorderAction,
   onApplyBorderRulesCombo,
   onToggleGridlines,
+  hiddenTableItems = [],
+  onRestoreHiddenTableItem,
+  onRestoreAllHiddenTableItems,
 }) => {
   const ts = cfg.tableSheet || {};
   const [insertCount, setInsertCount] = useState(1);
@@ -143,7 +140,7 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
       <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
         {(
           [
-            { id: 'format', label: 'Format' },
+            { id: 'format', label: 'ទម្រង់' },
             { id: 'manage', label: 'ជួរ / Merge' },
             { id: 'layout', label: 'ទំហំ / ដើម' },
           ] as const
@@ -164,9 +161,9 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
       {/* SECTION 1: FORMAT (Compact Collapsible Accordions) */}
       {section === 'format' && (
         <div className="space-y-1.5">
-          {/* 1. Convert to Table (Ctrl+Alt+T) */}
+          {/* 1. Table Style Theme (Ctrl+Alt+T) */}
           <CompactAccordion
-            title="Convert to Table"
+            title="រចនាប័ទ្មតារាង"
             summary={ts.converted ? 'បានបើក' : 'Ctrl+Alt+T'}
             icon={<Sparkles className="h-3.5 w-3.5" />}
             defaultOpen
@@ -214,25 +211,38 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
             <div className="grid grid-cols-4 gap-1">
               {(
                 [
-                  { key: 'headerBg', label: 'Header', fallback: '#1e3a8a' },
-                  { key: 'evenRowBg', label: 'គូ', fallback: '#ffffff' },
+                  { key: 'headerBg', label: 'ក្បាល', fallback: '#1e3a8a' },
+                  { key: 'evenRowBg', label: 'គូ', fallback: 'transparent' },
                   { key: 'oddRowBg', label: 'សេស', fallback: '#eff6ff' },
-                  { key: 'footerBg', label: 'Footer', fallback: '#dbeafe' },
+                  { key: 'footerBg', label: 'បាត', fallback: '#dbeafe' },
                 ] as const
-              ).map((item) => (
-                <label
-                  key={item.key}
-                  className="flex flex-col items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-1 cursor-pointer"
-                >
-                  <input
-                    type="color"
-                    value={ts[item.key] || item.fallback}
-                    onChange={(e) => onPatchTableSheet({ [item.key]: e.target.value })}
-                    className="h-4 w-full rounded border-0 bg-transparent p-0 cursor-pointer"
-                  />
-                  <span className="text-[9px] font-bold text-slate-600">{item.label}</span>
-                </label>
-              ))}
+              ).map((item) => {
+                const rawVal = ts[item.key] ?? item.fallback;
+                const isTransparent = !rawVal || rawVal === 'transparent';
+                const pickerHex = /^#[0-9a-f]{6}$/i.test(rawVal) ? rawVal : '#ffffff';
+                return (
+                  <label
+                    key={item.key}
+                    className="relative flex flex-col items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-1 cursor-pointer"
+                    title={isTransparent ? `${item.label}: ថ្លា (Transparent) — ចុចដើម្បីជ្រើសពណ៌` : `${item.label}: ${rawVal}`}
+                  >
+                    <span className="relative h-4 w-full rounded border border-slate-300 overflow-hidden block">
+                      {isTransparent ? (
+                        <span className="ks-transparent-swatch block h-full w-full" />
+                      ) : (
+                        <span className="block h-full w-full" style={{ backgroundColor: rawVal }} />
+                      )}
+                      <input
+                        type="color"
+                        value={pickerHex}
+                        onChange={(e) => onPatchTableSheet({ [item.key]: e.target.value })}
+                        className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
+                      />
+                    </span>
+                    <span className="text-[9px] font-bold text-slate-600">{item.label}</span>
+                  </label>
+                );
+              })}
             </div>
           </CompactAccordion>
 
@@ -334,9 +344,9 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
             <div className="grid grid-cols-3 gap-1">
               {(
                 [
-                  { id: 'wrap', label: 'Wrap' },
-                  { id: 'overflow', label: 'Overflow' },
-                  { id: 'clip', label: 'Clip' },
+                  { id: 'wrap', label: 'ចុះបន្ទាត់' },
+                  { id: 'overflow', label: 'លៀនក្រៅ' },
+                  { id: 'clip', label: 'កាត់ត្រឹម' },
                 ] as Array<{ id: PrintTextWrapMode; label: string }>
               ).map((wm) => (
                 <button
@@ -517,11 +527,11 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
           <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">
             <button
               type="button"
-              disabled={!selection || (selection.kind !== 'col' && selection.kind !== 'row')}
+              disabled={!selection || (selection.kind !== 'col' && selection.kind !== 'row' && selection.kind !== 'cell')}
               onClick={onFitColumnToData}
               className="w-full rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-2 text-[11px] font-extrabold text-emerald-900 hover:bg-emerald-100 disabled:opacity-40"
             >
-              ↔ Fit Column to Data (សារ៉េទទឹងតាមអក្សរ)
+              ↔ សមទិន្នន័យ (Fit Column to Data)
             </button>
 
             <div className="pt-1 border-t border-slate-100 space-y-1.5">
@@ -620,6 +630,47 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
             )}
           </div>
 
+          {hiddenTableItems.length > 0 && onRestoreHiddenTableItem && (
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-extrabold text-sky-950">
+                  ជួរដេក/ឈរដែលបានលាក់ ({hiddenTableItems.length})
+                </span>
+                {onRestoreAllHiddenTableItems && (
+                  <button
+                    type="button"
+                    onClick={onRestoreAllHiddenTableItems}
+                    className="text-[9.5px] font-extrabold text-sky-700 hover:underline"
+                  >
+                    បង្ហាញទាំងអស់
+                  </button>
+                )}
+              </div>
+              <div className="space-y-1 max-h-36 overflow-y-auto">
+                {hiddenTableItems.map((item) => (
+                  <div
+                    key={`${item.kind}_${item.key}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-white px-2 py-1"
+                  >
+                    <span className="text-[10.5px] font-bold text-slate-800 truncate min-w-0 flex-1">
+                      {item.label}{' '}
+                      <span className="text-[9px] text-slate-400">
+                        ({item.kind === 'col' ? 'ឈរ' : 'ដេក'})
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onRestoreHiddenTableItem(item.kind, item.key)}
+                      className="rounded-md bg-sky-600 px-2 py-0.5 text-[9.5px] font-extrabold text-white hover:bg-sky-700 shrink-0"
+                    >
+                      បង្ហាញ
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {hasCustomData && (
             <button
               type="button"
@@ -627,7 +678,7 @@ export const PrintTableToolsPanel: React.FC<PrintTableToolsPanelProps> = ({
               className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-extrabold text-rose-800 hover:bg-rose-100"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              សម្អាតការកែ Google Sheets ទាំងអស់
+              សម្អាតការកែតារាងទាំងអស់
             </button>
           )}
         </div>

@@ -72,6 +72,7 @@ export const TEMPLATE_SNAPSHOT_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   'customVars',
   'manualPageBreaks',
   'honorRollConfig',
+  'pageNumberConfig',
 ]);
 
 const ALLOWED_RICH_TAGS: ReadonlySet<string> = new Set([
@@ -154,7 +155,9 @@ const CHART_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   'bgOpacity',
   'borderColor',
   'borderWidthPx',
+  'strokeStyle',
   'borderRadiusPx',
+  'shadow',
   'opacity',
   'xPct',
   'yPct',
@@ -202,7 +205,9 @@ const CHART_PALETTE_ALLOWLIST: ReadonlySet<string> = new Set([
   'bw_pattern',
 ]);
 const CHART_LEGEND_POS_ALLOWLIST: ReadonlySet<string> = new Set(['bottom', 'top', 'right']);
-const CHART_DONUT_MODE_ALLOWLIST: ReadonlySet<string> = new Set(['pass_rate', 'total', 'none']);
+const CHART_DONUT_MODE_ALLOWLIST: ReadonlySet<string> = new Set(['pass_rate', 'total', 'female_pct', 'none']);
+const CHART_STROKE_STYLE_ALLOWLIST: ReadonlySet<string> = new Set(['solid', 'dashed', 'dotted', 'double']);
+const CHART_SHADOW_ALLOWLIST: ReadonlySet<string> = new Set(['none', 'soft', 'strong']);
 const CHART_COLOR_RE = /^(transparent|#[0-9a-f]{3,8})$/i;
 
 function sanitizeChartText(raw: unknown, maxLen = 120): string {
@@ -295,7 +300,13 @@ function sanitizePrintChartItem(raw: Record<string, unknown>, idx: number): Reco
     bgOpacity: Math.round(clampChartNumber(out.bgOpacity, 0, 100, 96)),
     borderColor: sanitizeChartColor(out.borderColor, '#cbd5e1'),
     borderWidthPx: Number(clampChartNumber(out.borderWidthPx, 0, 6, 1).toFixed(1)),
+    strokeStyle: CHART_STROKE_STYLE_ALLOWLIST.has(String(out.strokeStyle))
+      ? String(out.strokeStyle)
+      : 'solid',
     borderRadiusPx: Math.round(clampChartNumber(out.borderRadiusPx, 0, 32, 8)),
+    shadow: CHART_SHADOW_ALLOWLIST.has(String(out.shadow))
+      ? String(out.shadow)
+      : 'none',
     opacity: Number(clampChartNumber(out.opacity, 0.1, 1, 1).toFixed(2)),
     xPct: Number(clampChartNumber(out.xPct, -20, 98, 2).toFixed(2)),
     yPct: Number(clampChartNumber(out.yPct, -20, 145, 70).toFixed(2)),
@@ -578,8 +589,32 @@ export function sanitizeTemplateSnapshot(raw: unknown): SanitizeSnapshotResult {
       .map((el) => {
         const next: Record<string, unknown> = { ...el };
         delete next.proxyUrl;
+        if (next.anchor !== undefined) {
+          next.anchor = next.anchor === 'after_table' ? 'after_table' : 'page';
+        }
+        if (next.offsetYPx !== undefined) {
+          next.offsetYPx = Number(clampChartNumber(next.offsetYPx, 0, 2000, 12).toFixed(1));
+        } else if (next.anchor === 'after_table') {
+          next.offsetYPx = 12;
+        }
         return next;
       });
+  }
+
+  if (cleaned.pageNumberConfig !== undefined) {
+    const rawPn = cleaned.pageNumberConfig;
+    if (!rawPn || typeof rawPn !== 'object' || Array.isArray(rawPn)) {
+      delete cleaned.pageNumberConfig;
+    } else {
+      const pn = rawPn as Record<string, unknown>;
+      cleaned.pageNumberConfig = {
+        enabled: Boolean(pn.enabled),
+        format: pn.format === 'short' ? 'short' : 'full',
+        align: pn.align === 'left' || pn.align === 'center' ? pn.align : 'right',
+        khmerDigits: Boolean(pn.khmerDigits),
+        fontSizePt: Number(clampChartNumber(pn.fontSizePt, 6, 16, 8).toFixed(1)),
+      };
+    }
   }
 
   if (Array.isArray(cleaned.charts)) {

@@ -398,10 +398,29 @@ export interface PrintElementObject {
   shadow?: 'none' | 'soft' | 'strong';
   zIndex: number;
   wrapLayer?: 'front' | 'behind';
+  /** 'page' = fixed to page coordinate space (default); 'after_table' = flows directly beneath main table. */
+  anchor?: 'page' | 'after_table';
+  /** Vertical offset in px below the main table when anchor === 'after_table'. */
+  offsetYPx?: number;
   groupId?: string;
   locked?: boolean;
   hidden?: boolean;
   autoHideInPrint?: boolean;
+}
+
+export function normalizePrintElement(raw: PrintElementObject): PrintElementObject {
+  const anchor: 'page' | 'after_table' = raw.anchor === 'after_table' ? 'after_table' : 'page';
+  const offsetYPx =
+    raw.offsetYPx !== undefined && Number.isFinite(Number(raw.offsetYPx))
+      ? Number(Math.max(0, Math.min(2000, Number(raw.offsetYPx))).toFixed(1))
+      : anchor === 'after_table'
+      ? 12
+      : undefined;
+  return {
+    ...raw,
+    anchor,
+    ...(offsetYPx !== undefined ? { offsetYPx } : {}),
+  };
 }
 
 export function createElementObjectFromAsset(
@@ -662,7 +681,7 @@ export type PrintChartPaletteId =
   | 'violet'
   | 'bw_pattern';
 export type PrintChartLegendPosition = 'bottom' | 'top' | 'right';
-export type PrintChartDonutCenterMode = 'pass_rate' | 'total' | 'none';
+export type PrintChartDonutCenterMode = 'pass_rate' | 'total' | 'female_pct' | 'none';
 
 export interface PrintChartManualPoint {
   label: string;
@@ -697,7 +716,9 @@ export interface PrintChartObject {
   bgOpacity: number;
   borderColor: string;
   borderWidthPx: number;
+  strokeStyle?: PrintBorderStyle;
   borderRadiusPx: number;
+  shadow?: 'none' | 'soft' | 'strong';
   opacity: number;
   xPct: number;
   yPct: number;
@@ -745,7 +766,9 @@ const VALID_CHART_PALETTES: ReadonlySet<string> = new Set([
   'bw_pattern',
 ]);
 const VALID_CHART_LEGEND_POS: ReadonlySet<string> = new Set(['bottom', 'top', 'right']);
-const VALID_CHART_DONUT_MODES: ReadonlySet<string> = new Set(['pass_rate', 'total', 'none']);
+const VALID_CHART_DONUT_MODES: ReadonlySet<string> = new Set(['pass_rate', 'total', 'female_pct', 'none']);
+const VALID_CHART_STROKE_STYLES: ReadonlySet<string> = new Set(['solid', 'dashed', 'dotted', 'double']);
+const VALID_CHART_SHADOWS: ReadonlySet<string> = new Set(['none', 'soft', 'strong']);
 const SAFE_CHART_COLOR_RE = /^(transparent|#[0-9a-f]{3,8})$/i;
 
 function clampFinite(val: unknown, min: number, max: number, fallback: number): number {
@@ -836,7 +859,13 @@ export function normalizePrintChart(raw: Partial<PrintChartObject>): PrintChartO
     bgOpacity: Math.round(clampFinite(raw.bgOpacity, 0, 100, 96)),
     borderColor: safeChartColor(raw.borderColor, '#cbd5e1'),
     borderWidthPx: Number(clampFinite(raw.borderWidthPx, 0, 6, 1).toFixed(1)),
+    strokeStyle: VALID_CHART_STROKE_STYLES.has(String(raw.strokeStyle))
+      ? (raw.strokeStyle as PrintBorderStyle)
+      : 'solid',
     borderRadiusPx: Math.round(clampFinite(raw.borderRadiusPx, 0, 32, 8)),
+    shadow: VALID_CHART_SHADOWS.has(String(raw.shadow))
+      ? (raw.shadow as 'none' | 'soft' | 'strong')
+      : 'none',
     opacity: Number(clampFinite(raw.opacity, 0.1, 1, 1).toFixed(2)),
     xPct: Number(clampFinite(raw.xPct, -20, 98, 2).toFixed(2)),
     yPct: Number(clampFinite(raw.yPct, -20, 145, 70).toFixed(2)),
@@ -981,6 +1010,41 @@ export function normalizeHonorRollConfig(
   };
 }
 
+export interface PrintPageNumberConfig {
+  enabled: boolean;
+  format: 'full' | 'short';
+  align: 'left' | 'center' | 'right';
+  khmerDigits: boolean;
+  fontSizePt: number;
+}
+
+export const DEFAULT_PAGE_NUMBER_CONFIG: PrintPageNumberConfig = {
+  enabled: false,
+  format: 'full',
+  align: 'right',
+  khmerDigits: false,
+  fontSizePt: 8,
+};
+
+export function normalizePageNumberConfig(
+  raw?: Partial<PrintPageNumberConfig> | null
+): PrintPageNumberConfig {
+  const format: 'full' | 'short' = raw?.format === 'short' ? 'short' : 'full';
+  const align: 'left' | 'center' | 'right' =
+    raw?.align === 'left' || raw?.align === 'center' ? raw.align : 'right';
+  const rawPt = Number(raw?.fontSizePt);
+  const fontSizePt = Number.isFinite(rawPt)
+    ? Math.max(6, Math.min(16, Number(rawPt.toFixed(1))))
+    : DEFAULT_PAGE_NUMBER_CONFIG.fontSizePt;
+  return {
+    enabled: Boolean(raw?.enabled),
+    format,
+    align,
+    khmerDigits: Boolean(raw?.khmerDigits),
+    fontSizePt,
+  };
+}
+
 export interface GlobalPrintConfig {
   // Page setup
   paperSize: PaperSizeKey;
@@ -1040,6 +1104,8 @@ export interface GlobalPrintConfig {
   charts?: PrintChartObject[];
   customVars: PrintCustomVar[];
   honorRollConfig?: HonorRollConfig;
+  /** Optional running page numbers footer (`ទំព័រ 1 / N` or `1 / N`) */
+  pageNumberConfig?: PrintPageNumberConfig;
 
   // Official Khmer header / footer & dates
   deptLine1: string;
@@ -1515,9 +1581,12 @@ export function loadSavedPrintConfig(
       tableStyles: eff.tableStyles && typeof eff.tableStyles === 'object' ? eff.tableStyles : {},
       regionStyles: eff.regionStyles && typeof eff.regionStyles === 'object' ? eff.regionStyles : {},
       textboxes: Array.isArray(eff.textboxes) ? eff.textboxes.map(normalizePrintTextbox) : [],
-      elements: Array.isArray(eff.elements) ? eff.elements : [],
+      elements: Array.isArray(eff.elements) ? eff.elements.map(normalizePrintElement) : [],
       charts: Array.isArray(eff.charts) ? eff.charts.slice(0, 20).map(normalizePrintChart) : [],
       customVars: Array.isArray(eff.customVars) ? eff.customVars : [],
+      ...(eff.pageNumberConfig
+        ? { pageNumberConfig: normalizePageNumberConfig(eff.pageNumberConfig) }
+        : {}),
     };
   } catch {
     return {
@@ -1656,10 +1725,13 @@ export function serializeTemplateSnapshot(snapshot: Partial<GlobalPrintConfig>):
     regionStyles: snapshot.regionStyles && typeof snapshot.regionStyles === 'object' ? snapshot.regionStyles : {},
     tableSheet: snapshot.tableSheet && typeof snapshot.tableSheet === 'object' ? snapshot.tableSheet : {},
     textboxes: Array.isArray(snapshot.textboxes) ? snapshot.textboxes.map(normalizePrintTextbox) : [],
-    elements: Array.isArray(snapshot.elements) ? snapshot.elements : [],
+    elements: Array.isArray(snapshot.elements) ? snapshot.elements.map(normalizePrintElement) : [],
     charts: Array.isArray(snapshot.charts) ? snapshot.charts.slice(0, 20).map(normalizePrintChart) : [],
     customVars: Array.isArray(snapshot.customVars) ? snapshot.customVars : [],
     manualPageBreaks: Array.isArray(snapshot.manualPageBreaks) ? snapshot.manualPageBreaks : [],
+    ...(snapshot.pageNumberConfig
+      ? { pageNumberConfig: normalizePageNumberConfig(snapshot.pageNumberConfig) }
+      : {}),
   };
   return JSON.stringify(canonicalizeSnapshotValue(normalized));
 }
@@ -1751,12 +1823,15 @@ export function extractTemplateSnapshot(cfg: GlobalPrintConfig): Partial<GlobalP
     regionStyles: cfg.regionStyles,
     tableSheet: cfg.tableSheet,
     textboxes: Array.isArray(cfg.textboxes) ? cfg.textboxes.map(normalizePrintTextbox) : [],
-    elements: Array.isArray(cfg.elements) ? cfg.elements : [],
+    elements: Array.isArray(cfg.elements) ? cfg.elements.map(normalizePrintElement) : [],
     charts: Array.isArray(cfg.charts) ? cfg.charts.slice(0, 20).map(normalizePrintChart) : [],
     customVars: Array.isArray(cfg.customVars) ? cfg.customVars : [],
     manualPageBreaks: Array.isArray(cfg.manualPageBreaks) ? cfg.manualPageBreaks : [],
     ...(cfg.honorRollConfig
       ? { honorRollConfig: normalizeHonorRollConfig(cfg.honorRollConfig) }
+      : {}),
+    ...(cfg.pageNumberConfig
+      ? { pageNumberConfig: normalizePageNumberConfig(cfg.pageNumberConfig) }
       : {}),
   };
 }

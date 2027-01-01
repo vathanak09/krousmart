@@ -1,6 +1,26 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ChevronRight, X } from 'lucide-react';
+
+/**
+ * Shared reactive mobile breakpoint hook (`< 640px`) with resize listener
+ * so popovers/menus adapt cleanly when rotating or resizing viewports.
+ */
+export function useIsMobile(breakpointPx = 640): boolean {
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < breakpointPx : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsMobile(window.innerWidth < breakpointPx);
+    onResize();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [breakpointPx]);
+
+  return isMobile;
+}
 
 interface CompactAccordionProps {
   title: string;
@@ -122,15 +142,30 @@ export const CompactSelectMenu: React.FC<CompactSelectMenuProps> = ({
   });
 
   const current = options.find((o) => o.value === value) || options[0];
-  const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
+  const isMobile = useIsMobile(640);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open]);
 
   const handleOpen = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     const r = e.currentTarget.getBoundingClientRect();
-    const w = Math.max(180, Math.min(260, r.width + 40));
+    const w = Math.max(180, Math.min(260, r.width + 56));
     const estH = Math.min(300, options.length * 36 + 24);
     const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left));
-    const top = Math.max(8, Math.min(window.innerHeight - estH - 8, r.bottom + 4));
+    const fitsBelow = r.bottom + 4 + estH <= window.innerHeight - 8;
+    const top = fitsBelow
+      ? Math.max(8, r.bottom + 4)
+      : Math.max(8, Math.min(window.innerHeight - estH - 8, r.top - estH - 4));
     setAnchor({ left, top, width: w });
     setOpen(true);
   };
@@ -194,9 +229,10 @@ export const CompactSelectMenu: React.FC<CompactSelectMenuProps> = ({
       <button
         type="button"
         onClick={handleOpen}
+        aria-expanded={open}
         className={`w-full inline-flex items-center justify-between gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-2 h-7 text-[11px] font-bold text-slate-800 transition min-w-0 ${buttonClassName}`}
       >
-        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+        <span className="inline-flex items-center gap-1.5 min-w-0 whitespace-nowrap">
           {current?.swatch && (
             <span
               className="h-3 w-3 rounded border border-slate-200 shrink-0"

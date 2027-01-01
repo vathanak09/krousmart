@@ -53,6 +53,8 @@ interface PrintDataPanelProps {
   onChangeCustomVars: (vars: PrintCustomVar[]) => void;
   /** Merged Header controls (ចំណងជើង, កាលបរិច្ឆេទខ្មែរ, ក្បាលឆ្វេង, គ្រូបន្ទុកថ្នាក់, នាយក) */
   headerControls?: React.ReactNode;
+  /** Hide TextBox Layers manager when unified Layers tab is active */
+  hideLayersSection?: boolean;
 }
 
 const REGION_META: Array<{ id: PrintRegionId; label: string }> = [
@@ -85,6 +87,7 @@ export const PrintDataPanel: React.FC<PrintDataPanelProps> = ({
   onReorderTextbox,
   onChangeCustomVars,
   headerControls,
+  hideLayersSection = false,
 }) => {
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState<string>('all');
@@ -474,6 +477,7 @@ export const PrintDataPanel: React.FC<PrintDataPanelProps> = ({
       </div>
 
       {/* TextBox Layers Manager */}
+      {!hideLayersSection && (
       <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <p className="text-[10.5px] font-extrabold text-slate-800 flex items-center gap-1">
@@ -583,6 +587,7 @@ export const PrintDataPanel: React.FC<PrintDataPanelProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Custom Variables Manager */}
       <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">

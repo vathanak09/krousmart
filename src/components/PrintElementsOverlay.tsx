@@ -16,6 +16,8 @@ interface PrintElementsOverlayProps {
   elements: PrintElementObject[];
   selectedId: string | null;
   layerFilter?: 'behind' | 'front';
+  anchorMode?: 'page' | 'after_table';
+  paperHeightMm?: number;
   paperRef: React.RefObject<HTMLDivElement | null>;
   bw: boolean;
   hideChrome?: boolean;
@@ -30,16 +32,20 @@ interface PrintElementsOverlayProps {
   onCommitDrag: () => void;
 }
 
+const PX_PER_MM = 96 / 25.4;
+
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
 interface DragState {
   id: string;
   mode: 'move' | 'resize' | 'rotate';
+  isAfterTable: boolean;
   handle?: ResizeHandle;
   startX: number;
   startY: number;
   startXPct: number;
   startYPct: number;
+  startOffsetYPx: number;
   startWPct: number;
   startHPct: number;
   aspectRatio: number; // widthPx / heightPx
@@ -47,6 +53,7 @@ interface DragState {
   centerY: number;
   paperW: number;
   paperH: number;
+  containerScale: number;
   keepAspect: boolean;
   moved: boolean;
 }
@@ -71,6 +78,8 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
   elements,
   selectedId,
   layerFilter,
+  anchorMode = 'page',
+  paperHeightMm = 297,
   paperRef,
   bw,
   hideChrome = false,
@@ -87,10 +96,13 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
   const dragRef = useRef<DragState | null>(null);
   const [guides, setGuides] = useState<SnapGuides>({ xPct: null, yPct: null });
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [liveCoordId, setLiveCoordId] = useState<string | null>(null);
 
   const visibleElements = elements.filter((el) => {
     if (el.hidden) return false;
     if (hideChrome && el.autoHideInPrint) return false;
+    const elAnchor = el.anchor === 'after_table' ? 'after_table' : 'page';
+    if (elAnchor !== anchorMode) return false;
     const layer = el.wrapLayer === 'behind' ? 'behind' : 'front';
     if (layerFilter && layer !== layerFilter) return false;
     return true;
@@ -133,6 +145,20 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
         } else if (Math.abs(nextX + d.startWPct - 100) <= xThresh) {
           nextX = 100 - d.startWPct;
           gx = 100;
+        }
+
+        if (d.isAfterTable) {
+          setGuides({ xPct: gx, yPct: null });
+          const nextOffsetY = Math.max(0, Math.min(2000, d.startOffsetYPx + adjDy / (d.containerScale || 1)));
+          onUpdate(
+            d.id,
+            {
+              xPct: Number(Math.max(-50, Math.min(120, nextX)).toFixed(2)),
+              offsetYPx: Number(nextOffsetY.toFixed(1)),
+            },
+            false
+          );
+          return;
         }
 
         if (Math.abs(cy - 50) <= yThresh) {
@@ -223,6 +249,7 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
       if (!d) return;
       dragRef.current = null;
       setGuides({ xPct: null, yPct: null });
+      setLiveCoordId(null);
       if (d.moved) onCommitDrag();
     };
 
@@ -251,22 +278,29 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
     if (el.locked) return;
     const rect = getPaperRect();
     if (!rect) return;
+    const logicalPaperW = paperRef.current?.offsetWidth || rect.width;
+    const containerScale = logicalPaperW > 0 ? rect.width / logicalPaperW : 1;
+    const effectiveH = anchorMode === 'after_table' ? Math.max(200, paperHeightMm * PX_PER_MM * containerScale) : rect.height;
     const wPx = (el.widthPct / 100) * rect.width;
-    const hPx = (el.heightPct / 100) * rect.height;
+    const hPx = (el.heightPct / 100) * effectiveH;
+    setLiveCoordId(el.id);
     dragRef.current = {
       id: el.id,
       mode: 'move',
+      isAfterTable: anchorMode === 'after_table',
       startX: e.clientX,
       startY: e.clientY,
       startXPct: el.xPct,
       startYPct: el.yPct,
+      startOffsetYPx: el.offsetYPx ?? 12,
       startWPct: el.widthPct,
       startHPct: el.heightPct,
       aspectRatio: hPx > 0 ? wPx / hPx : 1,
       centerX: 0,
       centerY: 0,
       paperW: rect.width,
-      paperH: rect.height,
+      paperH: effectiveH,
+      containerScale,
       keepAspect: el.keepAspectRatio !== false,
       moved: false,
     };
@@ -278,23 +312,30 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
     e.preventDefault();
     const rect = getPaperRect();
     if (!rect) return;
+    const logicalPaperW = paperRef.current?.offsetWidth || rect.width;
+    const containerScale = logicalPaperW > 0 ? rect.width / logicalPaperW : 1;
+    const effectiveH = anchorMode === 'after_table' ? Math.max(200, paperHeightMm * PX_PER_MM * containerScale) : rect.height;
     const wPx = (el.widthPct / 100) * rect.width;
-    const hPx = (el.heightPct / 100) * rect.height;
+    const hPx = (el.heightPct / 100) * effectiveH;
+    setLiveCoordId(el.id);
     dragRef.current = {
       id: el.id,
       mode: 'resize',
+      isAfterTable: anchorMode === 'after_table',
       handle,
       startX: e.clientX,
       startY: e.clientY,
       startXPct: el.xPct,
       startYPct: el.yPct,
+      startOffsetYPx: el.offsetYPx ?? 12,
       startWPct: el.widthPct,
       startHPct: el.heightPct,
       aspectRatio: hPx > 0 ? wPx / hPx : 1,
       centerX: 0,
       centerY: 0,
       paperW: rect.width,
-      paperH: rect.height,
+      paperH: effectiveH,
+      containerScale,
       keepAspect: el.keepAspectRatio !== false,
       moved: false,
     };
@@ -307,13 +348,16 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
     const rect = getPaperRect();
     if (!rect) return;
     const bRect = boxEl.getBoundingClientRect();
+    setLiveCoordId(el.id);
     dragRef.current = {
       id: el.id,
       mode: 'rotate',
+      isAfterTable: anchorMode === 'after_table',
       startX: e.clientX,
       startY: e.clientY,
       startXPct: el.xPct,
       startYPct: el.yPct,
+      startOffsetYPx: el.offsetYPx ?? 12,
       startWPct: el.widthPct,
       startHPct: el.heightPct,
       aspectRatio: 1,
@@ -321,6 +365,7 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
       centerY: bRect.top + bRect.height / 2,
       paperW: rect.width,
       paperH: rect.height,
+      containerScale: 1,
       keepAspect: false,
       moved: false,
     };
@@ -328,17 +373,20 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
 
   if (visibleElements.length === 0) return null;
 
+  const isAfterTable = anchorMode === 'after_table';
+  const paperHeightPx = Math.max(200, paperHeightMm * PX_PER_MM);
+
   return (
     <>
       {!hideChrome && guides.xPct !== null && (
         <div
-          className="ks-editor-chrome pointer-events-none absolute top-0 bottom-0 w-px bg-fuchsia-500/80 z-[60]"
+          className="ks-editor-chrome pointer-events-none absolute top-0 bottom-0 w-px bg-fuchsia-500/80 z-30"
           style={{ left: `${guides.xPct}%` }}
         />
       )}
-      {!hideChrome && guides.yPct !== null && (
+      {!hideChrome && !isAfterTable && guides.yPct !== null && (
         <div
-          className="ks-editor-chrome pointer-events-none absolute left-0 right-0 h-px bg-fuchsia-500/80 z-[60]"
+          className="ks-editor-chrome pointer-events-none absolute left-0 right-0 h-px bg-fuchsia-500/80 z-30"
           style={{ top: `calc(var(--ks-overlay-h, 100%) * ${guides.yPct / 100})` }}
         />
       )}
@@ -371,8 +419,15 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
               position: 'absolute',
               left: `${el.xPct}%`,
               width: `${el.widthPct}%`,
-              top: `calc(var(--ks-overlay-h, 100%) * ${Number((el.yPct / 100).toFixed(6))})`,
-              height: `calc(var(--ks-overlay-h, 100%) * ${Number((el.heightPct / 100).toFixed(6))})`,
+              ...(isAfterTable
+                ? {
+                    top: `${el.offsetYPx ?? 12}px`,
+                    height: `${Math.max(24, Math.round((paperHeightPx * Math.max(2, el.heightPct)) / 100))}px`,
+                  }
+                : {
+                    top: `calc(var(--ks-overlay-h, 100%) * ${Number((el.yPct / 100).toFixed(6))})`,
+                    height: `calc(var(--ks-overlay-h, 100%) * ${Number((el.heightPct / 100).toFixed(6))})`,
+                  }),
               transform: el.rotationDeg ? `rotate(${el.rotationDeg}deg)` : undefined,
               transformOrigin: 'center center',
               zIndex: el.zIndex ?? (isBehind ? 1 : 25),
@@ -448,6 +503,17 @@ export const PrintElementsOverlay: React.FC<PrintElementsOverlayProps> = ({
                     title="បង្វិល (Shift = 15°)"
                   >
                     <RotateCw className="w-3 h-3 text-indigo-600" />
+                  </div>
+                )}
+
+                {/* Live Coordinate Pill while dragging/resizing */}
+                {liveCoordId === el.id && (
+                  <div className="ks-editor-chrome pointer-events-none absolute -top-12 left-1/2 -translate-x-1/2 rounded-md bg-slate-900/95 px-1.5 py-0.5 text-[9.5px] font-mono font-bold text-white shadow whitespace-nowrap z-30">
+                    X:{el.xPct.toFixed(1)}% ·{' '}
+                    {isAfterTable
+                      ? `↓${Math.round(el.offsetYPx ?? 12)}px`
+                      : `Y:${el.yPct.toFixed(1)}%`}{' '}
+                    · {el.widthPct.toFixed(0)}×{el.heightPct.toFixed(0)}%
                   </div>
                 )}
 
